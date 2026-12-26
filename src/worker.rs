@@ -3,6 +3,7 @@ use crate::history::{now_epoch, Cause, DisconnectEvent, History};
 use crate::net::{self, AccountInfo, EvictionSignal, NetStatus};
 use crate::notify;
 use crate::state::{now_hms, PersistedState};
+use crate::wifi;
 use cpui::Waker;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,6 +21,7 @@ pub enum Cmd {
     RefreshAccount,
     UpdateConfig(Config),
     ClearHistory,
+    WifiReconnect,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +68,11 @@ pub struct Snapshot {
     pub history: Vec<DisconnectEvent>,
     /// 历史累计守护时长（不含本次进程运行时间）
     pub uptime_sec: u64,
+    // v1.2 Wi-Fi 链路自愈可观测状态
+    pub wifi_connected_ssid: Option<String>,
+    pub wifi_radio_on: bool,
+    pub wifi_profiles: Vec<String>,
+    pub wifi_last_action: String,
 }
 
 impl Default for Snapshot {
@@ -98,6 +105,10 @@ impl Default for Snapshot {
             auth_blocked_reason: String::new(),
             history: Vec::new(),
             uptime_sec: 0,
+            wifi_connected_ssid: None,
+            wifi_radio_on: true,
+            wifi_profiles: Vec::new(),
+            wifi_last_action: String::new(),
         }
     }
 }
@@ -162,6 +173,7 @@ impl Worker {
             pending_evidence: String::new(),
             last_notice_log: String::new(),
             manual_heal: false,
+            wifi_reconnect_at: None,
         };
         std::thread::Builder::new()
             .name("campus-guard".into())
@@ -222,6 +234,7 @@ struct Guard {
     pending_evidence: String,
     last_notice_log: String,
     manual_heal: bool,
+    wifi_reconnect_at: Option<Instant>,
 }
 
 impl Guard {
@@ -613,6 +626,68 @@ impl Guard {
         }
     }
 
+    /// Wi-Fi 链路自愈：仅在链路断开时按独立冷却策略尝试重连已保存的校园网络
+    fn maybe_wifi_reconnect(&mut self, manual: bool) {
+        let st = wifi::status();
+        if let Ok(mut s) = self.snap.write() {
+            s.wifi_connected_ssid = st.connected_ssid.clone();
+            s.wifi_radio_on = st.radio_on;
+            s.wifi_profiles = st.profiles.clone();
+        }
+        if !manual {
+            if !self.cfg.wifi_reconnect {
+                return;
+            }
+            if let Some(until) = self.wifi_reconnect_at {
+                if Instant::now() < until {
+                    return;
+                }
+            }
+            if st.connected_ssid.is_some() || !st.radio_on {
+                return;
+            }
+        }
+        let Some(ssid) = wifi::auto_select_ssid(&st, &self.cfg.wifi_ssid) else {
+            let msg = if !st.available || !st.radio_on {
+                format!("无法重连 Wi-Fi：{}", st.summary())
+            } else {
+                "未识别到可自动重连的校园 Wi-Fi（可在设置中指定 SSID）".to_string()
+            };
+            if manual {
+                self.log(msg.clone());
+                if let Ok(mut s) = self.snap.write() {
+                    s.wifi_last_action = msg;
+                }
+            }
+            return;
+        };
+        self.wifi_reconnect_at = Some(Instant::now() + Duration::from_secs(self.cfg.wifi_reconnect_cooldown_sec));
+        self.log(format!("Wi-Fi 链路自愈：尝试重连「{ssid}」"));
+        match wifi::connect(&ssid) {
+            Ok(msg) => {
+                self.log(format!("Wi-Fi 链路自愈成功：{msg}"));
+                if let Ok(mut s) = self.snap.write() {
+                    s.wifi_connected_ssid = Some(ssid.clone());
+                    s.wifi_last_action = format!("{msg} · {}", now_hms());
+                }
+                if self.cfg.notify {
+                    notify::notify_wifi("Wi-Fi 已重连", &msg);
+                }
+                self.wake();
+            }
+            Err(err) => {
+                self.log(format!("Wi-Fi 链路自愈失败：{err}"));
+                if let Ok(mut s) = self.snap.write() {
+                    s.wifi_last_action = format!("重连「{ssid}」失败：{err} · {}", now_hms());
+                }
+                if self.cfg.notify && manual {
+                    notify::notify_wifi("Wi-Fi 重连失败", &err);
+                }
+                self.wake();
+            }
+        }
+    }
+
     fn cycle(&mut self, manual: bool) {
         if !self.cfg.enabled && !manual {
             if let Ok(mut s) = self.snap.write() {
@@ -748,6 +823,7 @@ impl Guard {
                 let streak = self.snap.read().map(|s| s.linkdown_streak).unwrap_or(0);
                 if streak <= 1 || streak % 6 == 0 {
                     self.log("链路不可达，等待网络恢复（已自动降频探测）".into());
+                    self.maybe_wifi_reconnect(false);
                 }
             }
         }
@@ -884,6 +960,15 @@ impl Guard {
                     self.last_notice_log.clear();
                     self.log("断线记录已清空".into());
                     self.sync_history();
+                    continue;
+                }
+                Ok(Cmd::WifiReconnect) => {
+                    if self.manual_throttled() {
+                        continue;
+                    }
+                    self.log("手动触发 Wi-Fi 链路重连".into());
+                    self.maybe_wifi_reconnect(true);
+                    next_delay = self.schedule_next(None);
                     continue;
                 }
                 Err(RecvTimeoutError::Timeout) => {

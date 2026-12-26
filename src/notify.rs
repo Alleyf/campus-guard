@@ -160,3 +160,11 @@ pub fn notify_recovered(heal: &str, offline: &str) {
         &format!("{heal} · 离线 {offline}，已自动恢复连接"),
     );
 }
+
+/// Wi-Fi 链路自愈事件通知
+pub fn notify_wifi(title: &str, detail: &str) {
+    toast(
+        &format!("{} · {title}", school_short()),
+        detail,
+    );
+}

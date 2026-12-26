@@ -30,6 +30,12 @@ pub struct Config {
     pub jitter: bool,
     #[serde(default = "default_true")]
     pub notify: bool,
+    #[serde(default = "default_true")]
+    pub wifi_reconnect: bool,
+    #[serde(default)]
+    pub wifi_ssid: String,
+    #[serde(default = "default_wifi_cooldown_sec")]
+    pub wifi_reconnect_cooldown_sec: u64,
     pub log_limit: usize,
     pub appearance: u8,
     pub reduce_motion: bool,
@@ -49,6 +55,10 @@ fn default_auth_window_max() -> u32 {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_wifi_cooldown_sec() -> u64 {
+    60
 }
 
 impl Default for Config {
@@ -75,6 +85,9 @@ impl Default for Config {
             auth_window_max: 6,
             jitter: true,
             notify: true,
+            wifi_reconnect: true,
+            wifi_ssid: String::new(),
+            wifi_reconnect_cooldown_sec: 60,
             log_limit: 120,
             appearance: 0,
             reduce_motion: true,
@@ -206,6 +219,8 @@ pub fn clamp(mut cfg: Config) -> Config {
     cfg.max_failures = cfg.max_failures.clamp(1, 50);
     cfg.auth_cooldown_sec = cfg.auth_cooldown_sec.clamp(5, 600);
     cfg.auth_window_max = cfg.auth_window_max.clamp(2, 30);
+    cfg.wifi_reconnect_cooldown_sec = cfg.wifi_reconnect_cooldown_sec.clamp(10, 600);
+    cfg.wifi_ssid = cfg.wifi_ssid.trim().to_string();
     cfg.log_limit = cfg.log_limit.clamp(20, 500);
     if !cfg.portal_base.ends_with('/') {
         cfg.portal_base.push('/');

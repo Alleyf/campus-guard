@@ -5,7 +5,7 @@ Unicode true
 RequestExecutionLevel user
 
 !ifndef PRODUCT_VERSION
-  !define PRODUCT_VERSION "1.1.0"
+  !define PRODUCT_VERSION "1.2.0"
 !endif
 !ifndef PACKAGING_DIR
   !define PACKAGING_DIR "${__FILEDIR__}"
@@ -31,8 +31,11 @@ SetCompressor /SOLID lzma
 SetCompressorDictSize 16
 
 !include "MUI2.nsh"
-!define MUI_ICON "${ASSET_DIR}\app.ico"
-!define MUI_UNICON "${ASSET_DIR}\app.ico"
+!define MUI_ICON "${ASSET_DIR}\brand\brand_icon.ico"
+!define MUI_UNICON "${ASSET_DIR}\brand\brand_icon.ico"
+!define MUI_HEADERIMAGE
+!define MUI_HEADERIMAGE_BITMAP "${ASSET_DIR}\brand\installer_header.bmp"
+!define MUI_HEADERIMAGE_RIGHT
 !define MUI_ABORTWARNING
 !define MUI_UNABORTWARNING
 

@@ -9,6 +9,14 @@ use std::path::PathBuf;
 
 const ICON_SIZES: [u32; 7] = [16, 24, 32, 48, 64, 128, 256];
 
+/// 产品品牌矢量标志（与学校校徽分层呈现）
+pub const BRAND_SVG: &[u8] = include_bytes!("../assets/brand/brand_mark.svg");
+
+pub fn brand_bitmap(size: u32) -> cpui::Bitmap {
+    let rgba = logo_rgba(BRAND_SVG, size).expect("embedded vector brand mark");
+    cpui::Bitmap::from_rgba(size, size, rgba).expect("brand bitmap")
+}
+
 /// SVG / PNG / ICO -> 指定尺寸的直通 RGBA（size×size，等比居中，透明底）
 pub fn logo_rgba(bytes: &[u8], size: u32) -> Option<Vec<u8>> {
     let svg = if bytes.starts_with(b"<") || bytes.starts_with(b"<?xml") {

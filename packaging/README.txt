@@ -1,7 +1,8 @@
-校园网自愈守护 · Campus Guard v1.1.0
+校园网自愈守护 · Campus Guard v1.2.0
 =====================================
 
 功能
+- 全链路自愈：门户会话失效自动认证；无线断开、门户不可达时按冷却策略自动重连已保存的校园 Wi-Fi
 - 后台守护：在线/离线快速探测，断线自动完成认证自愈
 - 防封限流：30 秒认证冷却、滑动窗口限次、指数退避与抖动
 - 系统托盘：实时状态、动态倒计时、一键重连、右键一键重启
@@ -20,6 +21,8 @@
   campus_guard.exe --check             查看当前网络状态与 queryString
   campus_guard.exe --account           查看账号与同账号设备事件
   campus_guard.exe --reconnect         手动发起一次认证
+  campus_guard.exe --wifi              查看无线状态、已保存配置与自动选网结果
+  campus_guard.exe --wifi-connect      手动重连校园 Wi-Fi
   campus_guard.exe --notify-test       系统通知自检
   campus_guard.exe --minimized         仅托盘启动（配合开机自启）
 

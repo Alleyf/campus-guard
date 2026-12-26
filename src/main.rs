@@ -8,6 +8,7 @@ mod notify;
 mod prompt;
 mod schools;
 mod state;
+mod wifi;
 mod worker;
 
 use cpui::{App, AppControl, Appearance, Bitmap, Color, IconName, Options, Theme, Tone, Ui, Window};
@@ -104,6 +105,7 @@ struct GuardApp {
     toast: Option<String>,
     start_minimized: bool,
     logo: Bitmap,
+    brand_logo: Bitmap,
     school_logos: HashMap<String, Bitmap>,
     schools: Vec<SchoolProfile>,
     picker_mode: PickerMode,
@@ -160,6 +162,7 @@ impl GuardApp {
             toast: None,
             start_minimized,
             logo,
+            brand_logo: icons::brand_bitmap(96),
             school_logos,
             schools,
             picker_mode: PickerMode::List,
@@ -1064,6 +1067,16 @@ impl GuardApp {
                         ))
                         .muted()
                         .text_sm();
+                        ui.text(format_args!(
+                            "Wi-Fi：{} · 链路自愈{}",
+                            snap.wifi_connected_ssid
+                                .as_deref()
+                                .map(|ssid| format!("已连接 {ssid}"))
+                                .unwrap_or_else(|| "未连接".into()),
+                            if self.cfg.wifi_reconnect { "已启用" } else { "已关闭" }
+                        ))
+                        .muted()
+                        .text_sm();
                     });
                     ui.spacer();
                     ui.badge(if self.cfg.enabled { "自愈已启用" } else { "自愈已关闭" })
@@ -1450,12 +1463,13 @@ impl GuardApp {
             });
 
             ui.card().w_fill().mt(10).children(|ui| {
-                ui.text(format_args!("学校档案 · 校园网自愈守护 v{}", env!("CARGO_PKG_VERSION")))
+                ui.text(format_args!("品牌与学校档案 · 校园网自愈守护 v{}", env!("CARGO_PKG_VERSION")))
                     .font_semibold();
                 ui.row().w_fill().gap(12).items_center().mt(6).children(|ui| {
+                    ui.image(&self.brand_logo).size(40.0, 40.0);
                     ui.image(&self.logo).size(40.0, 40.0);
                     ui.column().gap(2).children(|ui| {
-                        ui.text(s.name).font_semibold();
+                        ui.text(format_args!("Campus Guard · {}", s.name)).font_semibold();
                         ui.text(&s.en).muted().text_sm();
                         ui.text(format_args!("认证协议 {} · 校徽来源 {}", s.auth_mode, s.logo_source))
                             .muted()
@@ -1581,6 +1595,54 @@ impl GuardApp {
                     match set_autostart(auto) {
                         Ok(()) => self.toast = Some(if auto { "已设置开机自启" } else { "已取消开机自启" }.into()),
                         Err(e) => self.toast = Some(format!("设置自启失败：{e}")),
+                    }
+                }
+            });
+
+            ui.card().w_fill().mt(10).children(|ui| {
+                ui.text("Wi-Fi 链路自愈（v1.2 新增）").font_semibold();
+                ui.text("当本地无线断开、门户不可达时，按独立冷却策略自动重连已保存的校园 Wi-Fi；门户会话失活或被挤掉时不会误触发无线重连。")
+                    .muted()
+                    .text_sm();
+                ui.checkbox(&mut self.draft.wifi_reconnect, "链路断开时自动重连校园 Wi-Fi").mt(6);
+                ui.row().w_fill().gap(12).mt(6).children(|ui| {
+                    ui.column().w_fill().children(|ui| {
+                        ui.text("目标 Wi-Fi 配置（留空自动识别校园关键词）").text_sm().muted();
+                        ui.text_input(&mut self.draft.wifi_ssid).placeholder("例如 HUST-WLAN");
+                    });
+                    ui.column().w(190.0).children(|ui| {
+                        ui.text("重连冷却（秒）").text_sm().muted();
+                        ui.number_input(&mut self.draft.wifi_reconnect_cooldown_sec, 10u64..=600);
+                    });
+                });
+                ui.text(format_args!(
+                    "当前状态：{}",
+                    if snap.wifi_connected_ssid.is_some() || !snap.wifi_profiles.is_empty() {
+                        format!(
+                            "{} · 已保存配置：{}",
+                            snap.wifi_connected_ssid
+                                .as_deref()
+                                .map(|s| format!("已连接 {s}"))
+                                .unwrap_or_else(|| {
+                                    if snap.wifi_radio_on { "未连接".into() } else { "无线开关已关闭".into() }
+                                }),
+                            if snap.wifi_profiles.is_empty() { "无".into() } else { snap.wifi_profiles.join("、") }
+                        )
+                    } else {
+                        "尚未读取到无线接口（启动后自动刷新）".into()
+                    }
+                ))
+                .muted()
+                .text_sm()
+                .mt(6);
+                if !snap.wifi_last_action.is_empty() {
+                    ui.text(format_args!("上次重连：{}", snap.wifi_last_action))
+                        .muted()
+                        .text_sm();
+                }
+                if ui.button("立即重连 Wi-Fi").ghost().small().mt(6).clicked() {
+                    if let Some(w) = &self.worker {
+                        w.send(Cmd::WifiReconnect);
                     }
                 }
             });
@@ -1754,7 +1816,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     if args.iter().any(|a| {
         a == "--check" || a == "--account" || a == "--reconnect" || a == "--notify-test"
-            || a.starts_with("--select-school=")
+            || a == "--wifi" || a == "--wifi-connect" || a.starts_with("--select-school=")
     }) {
         attach_console_for_cli();
     }
@@ -1813,6 +1875,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "通知自检：断线与自动自愈提醒已启用",
         );
         println!("系统通知自检：{}", if ok { "成功" } else { "失败" });
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--wifi") {
+        let st = wifi::status();
+        println!("{}", st.summary());
+        for p in &st.profiles {
+            println!("  配置：{p}");
+        }
+        println!(
+            "自动选择：{}",
+            wifi::auto_select_ssid(&st, &cfg.wifi_ssid)
+                .unwrap_or_else(|| "无（可在设置中指定目标 SSID）".into())
+        );
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--wifi-connect") {
+        let st = wifi::status();
+        if !st.available || !st.radio_on {
+            println!("无法重连：{}", st.summary());
+            return Ok(());
+        }
+        match wifi::auto_select_ssid(&st, &cfg.wifi_ssid) {
+            Some(ssid) => match wifi::connect(&ssid) {
+                Ok(msg) => println!("{msg}"),
+                Err(e) => println!("Wi-Fi 重连失败：{e}"),
+            },
+            None => println!("没有可自动重连的 Wi-Fi 配置，请在设置中指定目标 SSID"),
+        }
         return Ok(());
     }
     // 安装器调用：写入带 AUMID 的开始菜单快捷方式，保证 Toast 权限
