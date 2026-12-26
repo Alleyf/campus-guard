@@ -243,8 +243,9 @@ pub fn set_autostart(enable: bool) -> std::io::Result<()> {
     let path = startup_vbs().ok_or_else(|| std::io::Error::other("APPDATA missing"))?;
     if enable {
         let exe = std::env::current_exe()?;
+        // 开机自启默认展示主窗口，避免用户误以为程序未启动；托盘模式仍可通过 --minimized 手动使用
         let line = format!(
-            "CreateObject(\"WScript.Shell\").Run \"\"\"{}\"\" --minimized\", 0, False\r\n",
+            "CreateObject(\"WScript.Shell\").Run \"\"\"{}\"\"\", 0, False\r\n",
             exe.display()
         );
         std::fs::write(path, line)?;

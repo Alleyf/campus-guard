@@ -168,3 +168,11 @@ pub fn notify_wifi(title: &str, detail: &str) {
         detail,
     );
 }
+
+/// 开机后台自启通知：托盘模式下告知用户守护已在运行
+pub fn notify_started() {
+    toast(
+        &format!("{} · 已开机自启", school_short()),
+        "校园网守护已在后台运行，点击托盘图标可打开主界面",
+    );
+}

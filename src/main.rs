@@ -438,6 +438,8 @@ impl App for GuardApp {
             }
             if !self.start_minimized && self.tray.is_some() {
                 app.open_window(Window::MAIN, self.options());
+            } else if self.start_minimized && self.cfg.school_onboarded && self.cfg.notify {
+                crate::notify::notify_started();
             }
             *self.waker.lock().unwrap() = Some(app.waker());
         }
