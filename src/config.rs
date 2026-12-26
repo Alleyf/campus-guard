@@ -36,6 +36,16 @@ pub struct Config {
     pub wifi_ssid: String,
     #[serde(default = "default_wifi_cooldown_sec")]
     pub wifi_reconnect_cooldown_sec: u64,
+    /// 自助服务系统地址（服务渲染在线设备列表，独立于 ePortal）
+    #[serde(default = "default_self_service_url")]
+    pub self_service_url: String,
+    #[serde(default)]
+    pub self_service_username: String,
+    /// 自助服务密码；留空则不自动查询设备列表（避免误用门户密码触发账号锁定）
+    #[serde(default)]
+    pub self_service_password: String,
+    #[serde(default = "default_device_refresh_sec")]
+    pub device_refresh_sec: u64,
     pub log_limit: usize,
     pub appearance: u8,
     pub reduce_motion: bool,
@@ -59,6 +69,14 @@ fn default_true() -> bool {
 
 fn default_wifi_cooldown_sec() -> u64 {
     60
+}
+
+fn default_self_service_url() -> String {
+    "http://myself.hust.edu.cn:8080/selfservice/".into()
+}
+
+fn default_device_refresh_sec() -> u64 {
+    120
 }
 
 impl Default for Config {
@@ -88,6 +106,10 @@ impl Default for Config {
             wifi_reconnect: true,
             wifi_ssid: String::new(),
             wifi_reconnect_cooldown_sec: 60,
+            self_service_url: default_self_service_url(),
+            self_service_username: String::new(),
+            self_service_password: String::new(),
+            device_refresh_sec: 120,
             log_limit: 120,
             appearance: 0,
             reduce_motion: true,
@@ -221,6 +243,10 @@ pub fn clamp(mut cfg: Config) -> Config {
     cfg.auth_window_max = cfg.auth_window_max.clamp(2, 30);
     cfg.wifi_reconnect_cooldown_sec = cfg.wifi_reconnect_cooldown_sec.clamp(10, 600);
     cfg.wifi_ssid = cfg.wifi_ssid.trim().to_string();
+    cfg.device_refresh_sec = cfg.device_refresh_sec.clamp(30, 1800);
+    cfg.self_service_url = cfg.self_service_url.trim().to_string();
+    cfg.self_service_username = cfg.self_service_username.trim().to_string();
+    cfg.self_service_password = cfg.self_service_password.trim().to_string();
     cfg.log_limit = cfg.log_limit.clamp(20, 500);
     if !cfg.portal_base.ends_with('/') {
         cfg.portal_base.push('/');

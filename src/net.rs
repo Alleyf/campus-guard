@@ -679,7 +679,7 @@ mod tests {
     #[test]
     fn classify_eviction_direction() {
         assert!(matches!(
-            classify_notice("另一台同用户名设备(IP: 10.21.237.113)被抢占下线"),
+            classify_notice("另一台同用户名设备(IP: 10.0.0.12)被抢占下线"),
             EvictionSignal::OtherDeviceEvicted(_)
         ));
         assert!(matches!(

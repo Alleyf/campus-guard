@@ -11,6 +11,7 @@
 /dist/guard_state.json
 /dist/ui_state.json
 /dist/disconnect_history.json
+/dist/devices.json
 /dist/schools.json
 /dist/schools/
 /dist/assets/

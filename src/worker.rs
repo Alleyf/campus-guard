@@ -2,6 +2,7 @@ use crate::config::Config;
 use crate::history::{now_epoch, Cause, DisconnectEvent, History};
 use crate::net::{self, AccountInfo, EvictionSignal, NetStatus};
 use crate::notify;
+use crate::selfservice;
 use crate::state::{now_hms, PersistedState};
 use crate::wifi;
 use cpui::Waker;
@@ -22,6 +23,7 @@ pub enum Cmd {
     UpdateConfig(Config),
     ClearHistory,
     WifiReconnect,
+    RefreshDevices,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +75,8 @@ pub struct Snapshot {
     pub wifi_radio_on: bool,
     pub wifi_profiles: Vec<String>,
     pub wifi_last_action: String,
+    /// 自助服务系统在线设备清单（含无感认证设备）
+    pub devices: selfservice::DeviceCache,
 }
 
 impl Default for Snapshot {
@@ -109,6 +113,7 @@ impl Default for Snapshot {
             wifi_radio_on: true,
             wifi_profiles: Vec::new(),
             wifi_last_action: String::new(),
+            devices: selfservice::DeviceCache::default(),
         }
     }
 }
@@ -146,6 +151,11 @@ impl Worker {
             .and_then(epoch_to_instant)
             .map(|t| t + Duration::from_secs(cfg.auth_cooldown_sec));
         snap.auth_cooldown_total_sec = cfg.auth_cooldown_sec;
+        if let Ok(text) = std::fs::read_to_string(crate::config::data_dir().join("devices.json")) {
+            if let Ok(cache) = serde_json::from_str::<selfservice::DeviceCache>(&text) {
+                snap.devices = cache;
+            }
+        }
         let snap = Arc::new(RwLock::new(snap));
         let shared_cfg = Arc::new(RwLock::new(cfg.clone()));
         let auth_times = st
@@ -174,6 +184,7 @@ impl Worker {
             last_notice_log: String::new(),
             manual_heal: false,
             wifi_reconnect_at: None,
+            last_device_refresh: None,
         };
         std::thread::Builder::new()
             .name("campus-guard".into())
@@ -235,6 +246,7 @@ struct Guard {
     last_notice_log: String,
     manual_heal: bool,
     wifi_reconnect_at: Option<Instant>,
+    last_device_refresh: Option<Instant>,
 }
 
 impl Guard {
@@ -290,6 +302,62 @@ impl Guard {
             s.history = self.history.events.clone();
         }
         self.wake();
+    }
+
+    /// 从自助服务系统同步同账号在线设备清单（失败自动冷却，避免账号锁定）
+    fn maybe_refresh_devices(&mut self, manual: bool) {
+        if self.cfg.self_service_password.trim().is_empty() {
+            return;
+        }
+        if !manual {
+            let due = self
+                .last_device_refresh
+                .map(|t| t.elapsed().as_secs() >= self.cfg.device_refresh_sec)
+                .unwrap_or(true);
+            if !due {
+                return;
+            }
+        }
+        if self
+            .snap
+            .read()
+            .map(|s| s.status != NetStatus::Online)
+            .unwrap_or(true)
+        {
+            if manual {
+                self.log("当前不在在线状态，暂无法同步自助服务设备列表".into());
+                self.wake();
+            }
+            return;
+        }
+        self.last_device_refresh = Some(Instant::now());
+        match selfservice::fetch_devices(&self.cfg) {
+            Ok(devs) => {
+                let cache = selfservice::DeviceCache {
+                    devices: devs.clone(),
+                    fetched_at: now_hms(),
+                    source: "校园网自助服务系统".into(),
+                    error: String::new(),
+                };
+                if let Ok(text) = serde_json::to_string_pretty(&cache) {
+                    let _ = std::fs::write(crate::config::data_dir().join("devices.json"), text);
+                }
+                if let Ok(mut s) = self.snap.write() {
+                    s.devices = cache;
+                }
+                if manual {
+                    self.log(format!("已从自助服务同步 {} 台在线设备", devs.len()));
+                }
+                self.wake();
+            }
+            Err(err) => {
+                if let Ok(mut s) = self.snap.write() {
+                    s.devices.error = err.clone();
+                }
+                self.log(format!("自助服务设备同步失败：{err}"));
+                self.wake();
+            }
+        }
     }
 
     /// 记录门户下发的同账号活动：分清「本机挤掉别人」与「本机被挤掉」
@@ -971,8 +1039,13 @@ impl Guard {
                     next_delay = self.schedule_next(None);
                     continue;
                 }
+                Ok(Cmd::RefreshDevices) => {
+                    self.maybe_refresh_devices(true);
+                    continue;
+                }
                 Err(RecvTimeoutError::Timeout) => {
                     self.cycle(false);
+                    self.maybe_refresh_devices(false);
                     next_delay = self.schedule_next(None);
                 }
                 Err(RecvTimeoutError::Disconnected) => break,

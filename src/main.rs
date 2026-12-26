@@ -7,6 +7,7 @@ mod net;
 mod notify;
 mod prompt;
 mod schools;
+mod selfservice;
 mod state;
 mod wifi;
 mod worker;
@@ -1339,23 +1340,91 @@ impl GuardApp {
                 }
             });
 
-            ui.card().w_fill().mt(12).children(|ui| {
-                ui.text("关于多设备管理").font_semibold();
-                ui.text("当前学校门户（锐捷 SAM+ ePortal）未开放「查询同账号在线设备列表」或「远程下线指定设备」的接口，本应用不会伪造不存在的设备清单。检测到同账号其他设备登录/抢占时，会在上方显示门户下发的事件与对方 IP。完整在线终端管理请使用学校自助服务。")
+            let has_self_pwd = !self.cfg.self_service_password.is_empty();
+            let mut go_settings = false;
+            ui.text("同账号在线设备（自助服务）").font_semibold().mt(12);
+            ui.card().w_fill().mt(6).children(|ui| {
+                let cache = &snap.devices;
+                if cache.devices.is_empty() {
+                    if !has_self_pwd {
+                        ui.text("尚未启用在线设备同步。")
+                            .font_semibold()
+                            .text_sm();
+                        ui.text("学校设备清单由「校园网自助服务系统」提供，与 ePortal 认证接口相互独立。为避免用门户密码误试导致自助服务/CAS 账号锁定，请在「设置 → 自助服务设备同步」填写自助服务密码后启用；未启用时不会伪造设备列表。")
+                            .muted()
+                            .text_sm();
+                    } else {
+                        ui.text(format_args!(
+                            "暂无设备数据 · {}",
+                            if cache.fetched_at.is_empty() { "等待首次同步" } else { cache.fetched_at.as_str() }
+                        ))
+                        .muted()
+                        .text_sm();
+                    }
+                } else {
+                    let sessions = cache.devices.iter().filter(|d| d.kind == selfservice::DeviceKind::Session).count();
+                    let nosense = cache.devices.len() - sessions;
+                    ui.text(format_args!(
+                        "在线会话 {} 台 · 无感认证 {} 台 · 同步于 {}",
+                        sessions, nosense,
+                        if cache.fetched_at.is_empty() { "-" } else { &cache.fetched_at }
+                    ))
                     .muted()
                     .text_sm();
-                if s.device_api.is_some() {
-                    ui.text("该校已配置设备查询接口，后续版本可直接展示设备列表。").muted().text_sm();
+                    for dev in &cache.devices {
+                        let is_self = a
+                            .map(|x| !x.user_ip.is_empty() && x.user_ip == dev.identifier)
+                            .unwrap_or(false);
+                        ui.row().w_fill().items_center().gap(8).py(6).children(|ui| {
+                            ui.text(if dev.kind == selfservice::DeviceKind::Session { "●" } else { "◇" })
+                                .text_color(if is_self { Color::hex(0x16A34A) } else { Color::hex(0x0EA5C6) });
+                            ui.column().w_fill().gap(2).children(|ui| {
+                                ui.text(format_args!("{} · {} · {}", dev.name, dev.category, dev.kind.label()))
+                                    .font_semibold()
+                                    .text_sm();
+                                ui.text(format_args!("{} · {}", dev.identifier, dev.time))
+                                    .mono()
+                                    .text_sm()
+                                    .muted();
+                            });
+                            if is_self {
+                                ui.badge("本机");
+                            }
+                        });
+                    }
+                }
+                if !cache.error.is_empty() {
+                    ui.text(format_args!("同步提示：{}", cache.error))
+                        .muted()
+                        .text_sm()
+                        .mt(6);
                 }
                 ui.row().gap(8).mt(10).children(|ui| {
-                    ui.button("打开学校自助服务").primary().clicked().then(|| open_url(&s.self_service));
-                    ui.button("刷新设备信息").clicked().then(|| {
+                    if !has_self_pwd {
+                        if ui.button("去设置填写自助服务密码").primary().small().clicked() {
+                            go_settings = true;
+                        }
+                    } else if ui.button("立即刷新设备").primary().small().clicked() {
+                        if let Some(w) = &self.worker {
+                            w.send(Cmd::RefreshDevices);
+                        }
+                    }
+                    ui.button("打开学校自助服务").ghost().small().clicked().then(|| open_url(&s.self_service));
+                    ui.button("刷新本机会话").ghost().small().clicked().then(|| {
                         if let Some(w) = &self.worker {
                             w.send(Cmd::RefreshAccount);
                         }
                     });
                 });
             });
+            if go_settings {
+                self.tab = Tab::Settings;
+            }
+            if s.device_api.is_some() {
+                ui.text("该校档案已配置设备查询接口，后续版本可直接对接。")
+                    .muted()
+                    .text_sm();
+            }
         });
     }
 
@@ -1647,6 +1716,52 @@ impl GuardApp {
                 }
             });
 
+            ui.card().w_fill().mt(10).children(|ui| {
+                ui.text("自助服务设备同步").font_semibold();
+                ui.text("ePortal 仅返回本机会话；同账号在线设备清单来自学校自助服务系统（onlinedevice_list_hk.jsf）。填写自助服务密码后自动同步，留空则不尝试登录，避免与门户密码不同导致账号锁定；登录失败后冷却 15 分钟。")
+                    .muted()
+                    .text_sm();
+                ui.row().w_fill().gap(12).mt(6).children(|ui| {
+                    ui.column().w_fill().children(|ui| {
+                        ui.text("自助服务地址").text_sm().muted();
+                        ui.text_input(&mut self.draft.self_service_url);
+                    });
+                    ui.column().w(180.0).children(|ui| {
+                        ui.text("同步间隔（秒）").text_sm().muted();
+                        ui.number_input(&mut self.draft.device_refresh_sec, 30u64..=1800);
+                    });
+                });
+                ui.row().w_fill().gap(12).mt(6).children(|ui| {
+                    ui.column().w_fill().children(|ui| {
+                        ui.text("自助服务用户名（留空用校园网账号）").text_sm().muted();
+                        ui.text_input(&mut self.draft.self_service_username);
+                    });
+                    ui.column().w_fill().children(|ui| {
+                        ui.text("自助服务密码（仅保存在本机）").text_sm().muted();
+                        ui.text_input(&mut self.draft.self_service_password).password();
+                    });
+                });
+                ui.text(format_args!(
+                    "最近同步：{} · {} 台设备{}",
+                    if snap.devices.fetched_at.is_empty() { "尚未同步" } else { &snap.devices.fetched_at },
+                    snap.devices.devices.len(),
+                    if snap.devices.error.is_empty() { String::new() } else { format!(" · {}", snap.devices.error) }
+                ))
+                .muted()
+                .text_sm()
+                .mt(6);
+                ui.row().gap(8).mt(6).children(|ui| {
+                    if ui.button("立即同步设备").ghost().small().clicked() {
+                        if let Some(w) = &self.worker {
+                            w.send(Cmd::RefreshDevices);
+                        }
+                    }
+                    if ui.button("打开自助服务").ghost().small().clicked() {
+                        open_url(&s.self_service);
+                    }
+                });
+            });
+
             ui.row().w_fill().gap(8).mt(12).children(|ui| {
                 if ui.button("保存配置并生效").primary().clicked() {
                     let mut cfg = self.draft.clone();
@@ -1816,7 +1931,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     if args.iter().any(|a| {
         a == "--check" || a == "--account" || a == "--reconnect" || a == "--notify-test"
-            || a == "--wifi" || a == "--wifi-connect" || a.starts_with("--select-school=")
+            || a == "--wifi" || a == "--wifi-connect" || a == "--devices" || a.starts_with("--select-school=")
     }) {
         attach_console_for_cli();
     }
@@ -1902,6 +2017,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Err(e) => println!("Wi-Fi 重连失败：{e}"),
             },
             None => println!("没有可自动重连的 Wi-Fi 配置，请在设置中指定目标 SSID"),
+        }
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--devices") {
+        match selfservice::fetch_devices(&cfg) {
+            Ok(devs) => {
+                println!("自助服务在线设备 {} 台：", devs.len());
+                for d in devs {
+                    println!(
+                        "  [{}] {} | {} | {} | {} | MAC={}",
+                        d.kind.label(),
+                        d.name,
+                        d.identifier,
+                        d.time,
+                        d.category,
+                        if d.mac.is_empty() { "-" } else { &d.mac }
+                    );
+                }
+            }
+            Err(e) => println!("设备同步失败：{e}"),
         }
         return Ok(());
     }
