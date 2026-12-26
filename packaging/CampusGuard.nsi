@@ -89,7 +89,8 @@ Section "开机自启（推荐，登录 Windows 时后台自启）" SEC_AUTOSTAR
 SectionEnd
 
 Section "Uninstall"
-  ; 卸载时直接移除用户级开机自启，不调用即将被删除的程序
+  ; 卸载时直接移除用户级登录计划任务与旧版 Startup 脚本，不调用即将被删除的程序
+  nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "Unregister-ScheduledTask -TaskName \'CampusGuard Autostart\' -Confirm:0 -ErrorAction SilentlyContinue"'
   Delete "$SMSTARTUP\CampusGuard.vbs"
   Delete "$APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\CampusGuard.vbs"
   Delete "$SMPROGRAMS\CampusGuard.lnk"

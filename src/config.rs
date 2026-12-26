@@ -235,22 +235,66 @@ pub fn startup_vbs() -> Option<PathBuf> {
     )
 }
 
+const AUTOSTART_TASK: &str = "CampusGuard Autostart";
+
+fn ps_exec(script: &str) -> std::io::Result<()> {
+    let out = std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            script,
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other("PowerShell 自启配置命令执行失败"))
+    }
+}
+
 pub fn autostart_enabled() -> bool {
-    startup_vbs().map(|p| p.exists()).unwrap_or(false)
+    // 计划任务优先；旧版 Startup 文件夹脚本仍兼容识别
+    let task = ps_exec(&format!(
+        "$t = Get-ScheduledTask -TaskName '{}' -ErrorAction Stop; if ($t.State -eq 'Disabled') {{ exit 1 }}",
+        AUTOSTART_TASK
+    ))
+    .is_ok();
+    task || startup_vbs().map(|p| p.exists()).unwrap_or(false)
 }
 
 pub fn set_autostart(enable: bool) -> std::io::Result<()> {
-    let path = startup_vbs().ok_or_else(|| std::io::Error::other("APPDATA missing"))?;
+    let legacy = startup_vbs();
     if enable {
         let exe = std::env::current_exe()?;
-        // 开机自启默认展示主窗口，避免用户误以为程序未启动；托盘模式仍可通过 --minimized 手动使用
-        let line = format!(
-            "CreateObject(\"WScript.Shell\").Run \"\"\"{}\"\"\", 0, False\r\n",
-            exe.display()
+        let exe = exe.to_string_lossy().replace('\'', "''");
+        // 使用用户级登录计划任务：不依赖 WScript/Startup 文件夹脚本宿主，登录时直接启动 exe 并显示主窗口
+        let script = format!(
+            "$a = New-ScheduledTaskAction -Execute '{exe}'; \
+             $t = New-ScheduledTaskTrigger -AtLogOn -User \"$env:USERDOMAIN\\$env:USERNAME\"; \
+             $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable; \
+             Register-ScheduledTask -TaskName '{AUTOSTART_TASK}' -Action $a -Trigger $t -Settings $s -Force | Out-Null"
         );
-        std::fs::write(path, line)?;
-    } else if path.exists() {
-        std::fs::remove_file(path)?;
+        ps_exec(&script)?;
+        // 清理旧版 Startup 脚本，避免重复拉起
+        if let Some(p) = legacy {
+            if p.exists() {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    } else {
+        let _ = ps_exec(&format!(
+            "Unregister-ScheduledTask -TaskName '{AUTOSTART_TASK}' -Confirm:$false -ErrorAction SilentlyContinue"
+        ));
+        if let Some(p) = legacy {
+            if p.exists() {
+                std::fs::remove_file(p)?;
+            }
+        }
     }
     Ok(())
 }

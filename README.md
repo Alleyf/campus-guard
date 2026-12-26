@@ -49,7 +49,7 @@ campus_guard.exe --notify-test                      # 系统通知自检
 campus_guard.exe --minimized         # 仅托盘启动（配合开机自启）
 ```
 
-开机自启：双击 `install_autostart.bat`（用户级，无需管理员）；取消自启：`uninstall_autostart.bat`。
+开机自启采用用户级登录计划任务 `CampusGuard Autostart`（登录后直接启动主程序并显示主窗口，不依赖 Startup 文件夹的 VBS 脚本宿主；旧版 `CampusGuard.vbs` 会自动清理）。双击 `install_autostart.bat`（用户级，无需管理员）启用；`uninstall_autostart.bat` 关闭。可在「任务计划程序 → 任务计划程序库」查看该任务的「上次运行结果」确认登录自启是否成功。
 
 ## 品牌与视觉素材
 
