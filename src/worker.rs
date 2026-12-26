@@ -1,0 +1,897 @@
+use crate::config::Config;
+use crate::history::{now_epoch, Cause, DisconnectEvent, History};
+use crate::net::{self, AccountInfo, EvictionSignal, NetStatus};
+use crate::notify;
+use crate::state::{now_hms, PersistedState};
+use cpui::Waker;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const AUTH_WINDOW: Duration = Duration::from_secs(300);
+const MIN_MANUAL_INTERVAL: Duration = Duration::from_secs(3);
+static JITTER_SEED: AtomicU64 = AtomicU64::new(0x9E37_79B9_7F4A_7C15);
+
+pub enum Cmd {
+    Check,
+    Reconnect,
+    RefreshAccount,
+    UpdateConfig(Config),
+    ClearHistory,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProbeMode {
+    Immediate,
+    Idle,
+    Offline,
+    Backoff,
+    Cooldown,
+    Paused,
+    Disabled,
+}
+
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    pub status: NetStatus,
+    pub label: String,
+    pub detail: String,
+    pub last_check: String,
+    pub last_auth: String,
+    pub account: Option<AccountInfo>,
+    pub account_at: String,
+    pub checks: u64,
+    pub heals: u64,
+    pub failures: u32,
+    pub keepalives: u64,
+    pub paused: bool,
+    pub logs: Vec<String>,
+    // 实时调度计时器：截止时刻由 worker 维护，UI 逐秒计算剩余时间
+    pub started_at: Instant,
+    pub next_probe_at: Option<Instant>,
+    pub probe_total_sec: u64,
+    pub probe_mode: ProbeMode,
+    pub next_keepalive_at: Option<Instant>,
+    pub keepalive_total_sec: u64,
+    pub last_probe_ms: u64,
+    // 防封策略可观测状态
+    pub linkdown_streak: u32,
+    pub auth_window_count: u32,
+    pub auth_cooldown_at: Option<Instant>,
+    pub auth_cooldown_total_sec: u64,
+    pub auth_blocked_reason: String,
+    /// 持久化的断线记录（含原因分类与恢复耗时），最新在前
+    pub history: Vec<DisconnectEvent>,
+    /// 历史累计守护时长（不含本次进程运行时间）
+    pub uptime_sec: u64,
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Self {
+            status: NetStatus::LinkDown,
+            label: "启动中".into(),
+            detail: "等待首次探测".into(),
+            last_check: String::new(),
+            last_auth: String::new(),
+            account: None,
+            account_at: String::new(),
+            checks: 0,
+            heals: 0,
+            failures: 0,
+            keepalives: 0,
+            paused: false,
+            logs: VecDeque::new().into(),
+            started_at: Instant::now(),
+            next_probe_at: None,
+            probe_total_sec: 0,
+            probe_mode: ProbeMode::Immediate,
+            next_keepalive_at: None,
+            keepalive_total_sec: 0,
+            last_probe_ms: 0,
+            linkdown_streak: 0,
+            auth_window_count: 0,
+            auth_cooldown_at: None,
+            auth_cooldown_total_sec: 0,
+            auth_blocked_reason: String::new(),
+            history: Vec::new(),
+            uptime_sec: 0,
+        }
+    }
+}
+
+pub struct Worker {
+    pub cmd: Sender<Cmd>,
+    pub snap: Arc<RwLock<Snapshot>>,
+    pub cfg: Arc<RwLock<Config>>,
+}
+
+fn epoch_to_instant(epoch: u64) -> Option<Instant> {
+    let age = now_epoch().saturating_sub(epoch);
+    Instant::now().checked_sub(Duration::from_secs(age))
+}
+
+impl Worker {
+    pub fn start(cfg: Config, waker: Arc<Mutex<Option<Waker>>>) -> Self {
+        let (cmd, rx) = mpsc::channel();
+        let st = PersistedState::load();
+        let mut snap = Snapshot::default();
+        snap.checks = st.checks;
+        snap.heals = st.heals;
+        snap.failures = st.failures;
+        snap.keepalives = st.keepalives;
+        snap.last_check = st.last_check.clone();
+        snap.last_auth = st.last_auth.clone();
+        snap.account = st.account.clone();
+        snap.account_at = st.account_at.clone();
+        snap.logs = st.logs.iter().take(cfg.log_limit).cloned().collect();
+        snap.linkdown_streak = st.linkdown_streak;
+        snap.uptime_sec = st.uptime_sec;
+        snap.auth_window_count = st.auth_times.len() as u32;
+        snap.auth_cooldown_at = st
+            .last_auth_epoch
+            .and_then(epoch_to_instant)
+            .map(|t| t + Duration::from_secs(cfg.auth_cooldown_sec));
+        snap.auth_cooldown_total_sec = cfg.auth_cooldown_sec;
+        let snap = Arc::new(RwLock::new(snap));
+        let shared_cfg = Arc::new(RwLock::new(cfg.clone()));
+        let auth_times = st
+            .auth_times
+            .iter()
+            .filter(|&&e| now_epoch().saturating_sub(e) <= AUTH_WINDOW.as_secs())
+            .filter_map(|&e| epoch_to_instant(e))
+            .collect();
+        let mut guard = Guard {
+            cfg,
+            snap: snap.clone(),
+            shared_cfg: shared_cfg.clone(),
+            waker,
+            last_keepalive: st.last_keepalive_epoch.and_then(epoch_to_instant),
+            keepalive_retry_at: None,
+            keepalive_failures: 0,
+            auth_times,
+            last_auth_attempt: st.last_auth_epoch.and_then(epoch_to_instant),
+            cooldown_until: None,
+            probe_hold_until: None,
+            last_manual_cmd: None,
+            history: History::load(),
+            open_disconnect_id: None,
+            was_online: false,
+            pending_evidence: String::new(),
+            last_notice_log: String::new(),
+            manual_heal: false,
+        };
+        std::thread::Builder::new()
+            .name("campus-guard".into())
+            .stack_size(256 * 1024)
+            .spawn(move || guard.run(rx))
+            .expect("worker thread");
+        Self { cmd, snap, cfg: shared_cfg }
+    }
+
+    pub fn send(&self, c: Cmd) {
+        let _ = self.cmd.send(c);
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        self.snap.read().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    pub fn current_config(&self) -> Config {
+        self.cfg.read().map(|c| c.clone()).unwrap_or_default()
+    }
+}
+
+/// 抖动只延后调度（0% ~ +10%），绝不提前，避免固定节拍被风控识别
+fn jitter_delay(delay: Duration, enabled: bool) -> Duration {
+    if !enabled || delay.is_zero() {
+        return delay;
+    }
+    let seed = JITTER_SEED.load(Ordering::Relaxed)
+        ^ SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .subsec_nanos() as u64;
+    let mut x = if seed == 0 { 1 } else { seed };
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    JITTER_SEED.store(x, Ordering::Relaxed);
+    let max_extra = (delay.as_millis() as u64) / 10;
+    delay + Duration::from_millis(x % (max_extra.max(1) + 1))
+}
+
+struct Guard {
+    cfg: Config,
+    snap: Arc<RwLock<Snapshot>>,
+    shared_cfg: Arc<RwLock<Config>>,
+    waker: Arc<Mutex<Option<Waker>>>,
+    last_keepalive: Option<Instant>,
+    keepalive_retry_at: Option<Instant>,
+    keepalive_failures: u32,
+    auth_times: VecDeque<Instant>,
+    last_auth_attempt: Option<Instant>,
+    cooldown_until: Option<Instant>,
+    probe_hold_until: Option<Instant>,
+    last_manual_cmd: Option<Instant>,
+    history: History,
+    open_disconnect_id: Option<u64>,
+    was_online: bool,
+    pending_evidence: String,
+    last_notice_log: String,
+    manual_heal: bool,
+}
+
+impl Guard {
+    fn wake(&self) {
+        if let Ok(guard) = self.waker.lock() {
+            if let Some(w) = guard.as_ref() {
+                w.wake();
+            }
+        }
+    }
+
+    fn log(&self, line: String) {
+        if let Ok(mut s) = self.snap.write() {
+            s.logs.push(format!("[{}] {}", now_hms(), line));
+            while s.logs.len() > self.cfg.log_limit {
+                s.logs.remove(0);
+            }
+        }
+        self.persist();
+    }
+
+    /// 运行态单文件落盘：计数、日志、账号元信息、防封窗口与保活节拍
+    fn persist(&self) {
+        let now = now_epoch();
+        let Ok(s) = self.snap.read() else { return };
+        let to_epoch = |t: Instant| -> u64 {
+            let age = t.elapsed().as_secs();
+            now.saturating_sub(age)
+        };
+        let st = PersistedState {
+            version: 1,
+            saved_epoch: now,
+            checks: s.checks,
+            heals: s.heals,
+            failures: s.failures,
+            keepalives: s.keepalives,
+            last_check: s.last_check.clone(),
+            last_auth: s.last_auth.clone(),
+            account: s.account.clone(),
+            account_at: s.account_at.clone(),
+            logs: s.logs.iter().cloned().collect(),
+            linkdown_streak: s.linkdown_streak,
+            auth_times: self.auth_times.iter().map(|&t| to_epoch(t)).collect(),
+            last_auth_epoch: self.last_auth_attempt.map(to_epoch),
+            last_keepalive_epoch: self.last_keepalive.map(to_epoch),
+            uptime_sec: s.uptime_sec.saturating_add(s.started_at.elapsed().as_secs()),
+        };
+        st.save();
+    }
+
+    fn sync_history(&self) {
+        if let Ok(mut s) = self.snap.write() {
+            s.history = self.history.events.clone();
+        }
+        self.wake();
+    }
+
+    /// 记录门户下发的同账号活动：分清「本机挤掉别人」与「本机被挤掉」
+    fn note_notice(&mut self, text: &str) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() || trimmed == self.last_notice_log {
+            return;
+        }
+        match net::classify_notice(trimmed) {
+            EvictionSignal::SelfEvicted(ev) => {
+                self.pending_evidence = ev.clone();
+                self.last_notice_log = trimmed.to_string();
+                self.log(format!("同账号活动 · 本机被挤掉预警：{ev}"));
+                if let Some(id) = self.open_disconnect_id {
+                    if self.history.enrich(
+                        id,
+                        Cause::Evicted,
+                        "同账号其他设备登录导致本机会话被抢占".into(),
+                        ev,
+                    ) {
+                        self.sync_history();
+                    }
+                }
+            }
+            EvictionSignal::OtherDeviceEvicted(ev) => {
+                self.last_notice_log = trimmed.to_string();
+                self.log(format!("同账号活动 · 本机认证挤下线其他设备：{ev}"));
+            }
+            EvictionSignal::None => {}
+        }
+    }
+
+    /// 断线事件状态机：仅在确认过在线之后记录，恢复后自动回填离线时长与自愈方式
+    fn track_disconnect(&mut self, status: &NetStatus, qs: &str, detail: &str, prev_label: &str) {
+        if *status == NetStatus::Online {
+            self.was_online = true;
+            // 进程重启后若存在上一轮未闭合的记录，首次确认在线时核销，避免永久「进行中」
+            let stale: Vec<u64> = self
+                .history
+                .events
+                .iter()
+                .filter(|e| e.id != self.open_disconnect_id.unwrap_or(0) && e.is_open())
+                .map(|e| e.id)
+                .collect();
+            for id in stale {
+                let info = self
+                    .history
+                    .close(id, "重启后确认在线")
+                    .map(|ev| (ev.cause.label(), ev.offline_sec.unwrap_or(0)));
+                if let Some((label, dur)) = info {
+                    self.log(format!(
+                        "断线记录 #{} 已核销 · {} · 离线 {} · 重启后确认在线",
+                        id,
+                        label,
+                        crate::fmt_duration(dur)
+                    ));
+                }
+                self.sync_history();
+            }
+            if let Some(id) = self.open_disconnect_id.take() {
+                let heal = if self.manual_heal {
+                    "手动重连"
+                } else if prev_label == "防封冷却" {
+                    "冷却结束后自动自愈"
+                } else {
+                    "自动自愈"
+                };
+                self.manual_heal = false;
+                let recovered = self
+                    .history
+                    .close(id, heal)
+                    .map(|ev| (ev.cause.label(), ev.offline_sec.unwrap_or(0)));
+                if let Some((label, dur)) = recovered {
+                    let offline = crate::fmt_duration(dur);
+                    self.log(format!(
+                        "断线记录 #{} 已恢复 · {} · 离线 {} · {}",
+                        id,
+                        label,
+                        offline,
+                        heal
+                    ));
+                    if self.cfg.notify {
+                        notify::notify_recovered(heal, &offline);
+                    }
+                }
+                self.sync_history();
+            }
+            return;
+        }
+        if !self.was_online {
+            return;
+        }
+        if self.open_disconnect_id.is_some() {
+            return;
+        }
+        let mut evidence = std::mem::take(&mut self.pending_evidence);
+        if evidence.is_empty() && *status == NetStatus::Portal {
+            let (signal, raw) = net::disconnect_evidence(&self.cfg, qs);
+            match signal {
+                EvictionSignal::SelfEvicted(ev) => evidence = ev,
+                EvictionSignal::OtherDeviceEvicted(_) => self.note_notice(&raw),
+                EvictionSignal::None => {}
+            }
+        }
+        let (cause, desc) = if net::classify_notice(&evidence) == EvictionSignal::None {
+            match status {
+                NetStatus::LinkDown => (Cause::LinkDown, format!("本地链路/DNS 不可达：{detail}")),
+                _ => (
+                    Cause::SessionExpired,
+                    format!("门户拦截，未发现同账号抢占证据（{detail}）"),
+                ),
+            }
+        } else {
+            (
+                Cause::Evicted,
+                "同账号其他设备登录，本机会话被抢占下线".into(),
+            )
+        };
+        let id = self.history.open(cause, desc.clone(), evidence.clone()).id;
+        self.open_disconnect_id = Some(id);
+        self.log(format!(
+            "断线记录 #{id} · {} · {}{}",
+            cause.label(),
+            desc,
+            if evidence.is_empty() {
+                String::new()
+            } else {
+                format!(" · 门户证据：{evidence}")
+            }
+        ));
+        if self.cfg.notify {
+            notify::notify_disconnect(cause.label(), &desc);
+        }
+        self.sync_history();
+    }
+
+    fn keepalive_deadline(&self) -> Option<Instant> {
+        if !self.cfg.enabled || !self.cfg.keepalive {
+            return None;
+        }
+        if let Some(retry) = self.keepalive_retry_at {
+            return Some(retry);
+        }
+        self.last_keepalive
+            .map(|t| t + Duration::from_secs(self.cfg.keepalive_interval_sec))
+    }
+
+    /// 认证防封闸门：最小认证间隔 + 5 分钟频次窗口 + 超限长冷却
+    fn auth_gate(&mut self) -> Result<(), String> {
+        let now = Instant::now();
+        while self
+            .auth_times
+            .front()
+            .map(|t| now.duration_since(*t) >= AUTH_WINDOW)
+            .unwrap_or(false)
+        {
+            self.auth_times.pop_front();
+        }
+        let min_gap = Duration::from_secs(self.cfg.auth_cooldown_sec);
+        let remain = |until: Instant| until.saturating_duration_since(now).as_secs().saturating_add(1);
+
+        let reason = if let Some(until) = self.cooldown_until {
+            if now < until {
+                Some(format!(
+                    "触发 {} 秒内 {} 次认证上限，防封冷却剩余 {}s",
+                    AUTH_WINDOW.as_secs(),
+                    self.cfg.auth_window_max,
+                    remain(until)
+                ))
+            } else {
+                self.cooldown_until = None;
+                None
+            }
+        } else {
+            None
+        };
+        let reason = reason.or_else(|| {
+            self.last_auth_attempt
+                .map(|t| t + min_gap)
+                .filter(|&until| now < until)
+                .map(|until| {
+                    format!(
+                        "最小认证间隔 {}s 防封限制，剩余 {}s",
+                        self.cfg.auth_cooldown_sec,
+                        remain(until)
+                    )
+                })
+        });
+        let reason = reason.or_else(|| {
+            if self.auth_times.len() as u32 >= self.cfg.auth_window_max {
+                let until = now + AUTH_WINDOW;
+                self.cooldown_until = Some(until);
+                self.probe_hold_until = Some(until);
+                Some(format!(
+                    "{} 秒内认证已达 {} 次上限，进入 {}s 防封冷却",
+                    AUTH_WINDOW.as_secs(),
+                    self.cfg.auth_window_max,
+                    AUTH_WINDOW.as_secs()
+                ))
+            } else {
+                None
+            }
+        });
+
+        if let Some(reason) = reason {
+            let until = self.cooldown_until.or_else(|| self.last_auth_attempt.map(|t| t + min_gap));
+            if let Some(until) = until {
+                if self.probe_hold_until.map(|h| h < until).unwrap_or(true) {
+                    self.probe_hold_until = Some(until);
+                }
+            }
+            if let Ok(mut s) = self.snap.write() {
+                s.auth_cooldown_at = until;
+                s.auth_cooldown_total_sec = until.map(|t| t.saturating_duration_since(now).as_secs()).unwrap_or(0);
+                s.auth_blocked_reason = reason.clone();
+            }
+            self.wake();
+            Err(reason)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn auth_record(&mut self) {
+        let now = Instant::now();
+        self.auth_times.push_back(now);
+        self.last_auth_attempt = Some(now);
+        self.cooldown_until = None;
+        let cooldown = Duration::from_secs(self.cfg.auth_cooldown_sec);
+        if let Ok(mut s) = self.snap.write() {
+            s.auth_window_count = self.auth_times.len() as u32;
+            s.auth_cooldown_at = Some(now + cooldown);
+            s.auth_cooldown_total_sec = cooldown.as_secs();
+            s.auth_blocked_reason.clear();
+        }
+    }
+
+    fn compute_delay(&self) -> (Duration, ProbeMode) {
+        let s = self.snap.read().unwrap_or_else(|e| e.into_inner());
+        if !self.cfg.enabled {
+            return (Duration::from_secs(60), ProbeMode::Disabled);
+        }
+        if s.paused {
+            return (Duration::from_secs(60), ProbeMode::Paused);
+        }
+        match s.status {
+            NetStatus::Online => (Duration::from_secs(self.cfg.idle_interval_sec), ProbeMode::Idle),
+            NetStatus::LinkDown => {
+                // 链路长时间不通时逐级降频，减少无效请求
+                let step = (s.linkdown_streak / 6).min(3);
+                let sec = self
+                    .cfg
+                    .offline_interval_sec
+                    .saturating_mul(1 + step as u64)
+                    .min(self.cfg.max_backoff_sec);
+                (Duration::from_secs(sec), ProbeMode::Offline)
+            }
+            NetStatus::Portal => {
+                let exp = s.failures.saturating_sub(1).min(6);
+                let sec = self
+                    .cfg
+                    .offline_interval_sec
+                    .saturating_mul(1u64 << exp)
+                    .min(self.cfg.max_backoff_sec);
+                (Duration::from_secs(sec), ProbeMode::Backoff)
+            }
+        }
+    }
+
+    fn schedule_next(&mut self, override_delay: Option<Duration>) -> Duration {
+        let (mut delay, mut mode) = self.compute_delay();
+        if let Some(d) = override_delay {
+            delay = d;
+            mode = ProbeMode::Immediate;
+        }
+        let now = Instant::now();
+        if let Some(hold) = self.probe_hold_until {
+            if hold > now {
+                delay = delay.max(hold.saturating_duration_since(now));
+                mode = ProbeMode::Cooldown;
+            } else {
+                self.probe_hold_until = None;
+            }
+        }
+        delay = jitter_delay(delay, self.cfg.jitter);
+        let active = !matches!(mode, ProbeMode::Paused | ProbeMode::Disabled);
+        if let Ok(mut s) = self.snap.write() {
+            s.next_probe_at = active.then_some(now + delay);
+            s.probe_total_sec = if active { delay.as_secs().max(1) } else { 0 };
+            s.probe_mode = mode;
+            s.next_keepalive_at = if active { self.keepalive_deadline() } else { None };
+            s.keepalive_total_sec = self.cfg.keepalive_interval_sec;
+        }
+        self.wake();
+        delay
+    }
+
+    fn do_keepalive(&mut self) {
+        if !self.cfg.keepalive {
+            return;
+        }
+        match net::keepalive(&self.cfg) {
+            Ok((msg, acc)) => {
+                self.last_keepalive = Some(Instant::now());
+                self.keepalive_retry_at = None;
+                self.keepalive_failures = 0;
+                for ev in &acc.events {
+                    self.note_notice(ev);
+                }
+                if let Ok(mut s) = self.snap.write() {
+                    s.keepalives += 1;
+                    s.account = Some(acc);
+                    s.account_at = now_hms();
+                    s.next_keepalive_at = self.keepalive_deadline();
+                    s.keepalive_total_sec = self.cfg.keepalive_interval_sec;
+                }
+                self.log(format!("会话保活完成 · {msg}"));
+                self.wake();
+            }
+            Err(err) => {
+                self.keepalive_failures = self.keepalive_failures.saturating_add(1);
+                let exp = (self.keepalive_failures - 1).min(4);
+                let sec = 60u64
+                    .saturating_mul(1u64 << exp)
+                    .min(600)
+                    .min(self.cfg.keepalive_interval_sec.max(60));
+                self.keepalive_retry_at = Some(Instant::now() + Duration::from_secs(sec));
+                if let Ok(mut s) = self.snap.write() {
+                    s.next_keepalive_at = self.keepalive_retry_at;
+                }
+                self.log(format!("保活失败：{err}，退避 {sec}s 后重试"));
+                self.wake();
+            }
+        }
+    }
+
+    fn cycle(&mut self, manual: bool) {
+        if !self.cfg.enabled && !manual {
+            if let Ok(mut s) = self.snap.write() {
+                if s.label != "自愈已关闭" {
+                    s.label = "自愈已关闭".into();
+                    s.paused = true;
+                    self.wake();
+                }
+            }
+            return;
+        }
+        if !manual {
+            self.manual_heal = false;
+        }
+        let t0 = Instant::now();
+        let (status, qs, detail) = net::probe(&self.cfg);
+        let probe_ms = t0.elapsed().as_millis().min(99999) as u64;
+        let prev = self
+            .snap
+            .read()
+            .map(|s| (s.label.clone(), s.failures))
+            .unwrap_or_default();
+        {
+            if let Ok(mut s) = self.snap.write() {
+                s.status = status.clone();
+                s.detail = detail.clone();
+                s.last_check = now_hms();
+                s.last_probe_ms = probe_ms;
+                s.checks += 1;
+                if status == NetStatus::Online {
+                    s.label = "在线".into();
+                    s.failures = 0;
+                    s.paused = false;
+                    s.linkdown_streak = 0;
+                } else {
+                    if status == NetStatus::LinkDown {
+                        s.linkdown_streak = s.linkdown_streak.saturating_add(1);
+                    } else {
+                        s.linkdown_streak = 0;
+                    }
+                    s.label = match status {
+                        NetStatus::Portal => "门户拦截".into(),
+                        _ => "链路中断".into(),
+                    };
+                }
+            }
+        }
+        let mut changed = prev.0 != self.snap.read().map(|s| s.label.clone()).unwrap_or_default();
+        self.track_disconnect(&status, &qs, &detail, &prev.0);
+
+        match status {
+            NetStatus::Online => {
+                let due = self
+                    .keepalive_retry_at
+                    .map(|t| Instant::now() >= t)
+                    .unwrap_or(true)
+                    && self
+                        .last_keepalive
+                        .map(|t| t.elapsed() >= Duration::from_secs(self.cfg.keepalive_interval_sec))
+                        .unwrap_or(true);
+                if self.cfg.keepalive && due {
+                    self.do_keepalive();
+                }
+            }
+            NetStatus::Portal => {
+                let paused = !manual && prev.1 >= self.cfg.max_failures;
+                if paused {
+                    if let Ok(mut s) = self.snap.write() {
+                        s.paused = true;
+                        s.label = "已暂停重试".into();
+                    }
+                    self.log(format!(
+                        "连续失败 {} 次，已暂停自动重试（可手动重连）",
+                        prev.1
+                    ));
+                    changed = true;
+                } else if let Err(reason) = self.auth_gate() {
+                    self.note_notice(&reason);
+                    if let Ok(mut s) = self.snap.write() {
+                        s.label = "防封冷却".into();
+                        s.detail = reason.clone();
+                    }
+                    self.log(format!("防封策略拦截认证：{reason}"));
+                    changed = true;
+                } else {
+                    self.auth_record();
+                    {
+                        if let Ok(mut s) = self.snap.write() {
+                            s.label = "自愈中".into();
+                            s.paused = false;
+                        }
+                    }
+                    changed = true;
+                    match net::login(&self.cfg, &qs) {
+                        Ok(msg) => {
+                            let (s2, _, d2) = net::probe(&self.cfg);
+                            if let Ok(mut s) = self.snap.write() {
+                                s.last_auth = now_hms();
+                                s.heals += 1;
+                                s.failures = 0;
+                                s.paused = false;
+                                s.status = s2.clone();
+                                s.label = if s2 == NetStatus::Online {
+                                    "在线".into()
+                                } else {
+                                    "复核中".into()
+                                };
+                                s.detail = format!("自愈成功 · {d2}");
+                            }
+                            self.log(format!("自动重连成功：{msg}"));
+                            self.track_disconnect(&s2, "", &d2, &prev.0);
+                            self.last_keepalive = None;
+                            self.do_keepalive();
+                        }
+                        Err(err) => {
+                            self.note_notice(&err);
+                            let failures = prev.1 + 1;
+                            if let Ok(mut s) = self.snap.write() {
+                                s.last_auth = now_hms();
+                                s.failures = failures;
+                                s.detail = format!("认证失败：{err}");
+                                s.paused = !manual && failures >= self.cfg.max_failures;
+                                if s.paused {
+                                    s.label = "已暂停重试".into();
+                                }
+                            }
+                            self.log(format!("认证失败（第 {failures} 次）：{err}"));
+                        }
+                    }
+                }
+            }
+            NetStatus::LinkDown => {
+                let streak = self.snap.read().map(|s| s.linkdown_streak).unwrap_or(0);
+                if streak <= 1 || streak % 6 == 0 {
+                    self.log("链路不可达，等待网络恢复（已自动降频探测）".into());
+                }
+            }
+        }
+        if changed {
+            self.wake();
+        }
+        self.persist();
+    }
+
+    fn manual_throttled(&mut self) -> bool {
+        let now = Instant::now();
+        if let Some(last) = self.last_manual_cmd {
+            if now.duration_since(last) < MIN_MANUAL_INTERVAL {
+                return true;
+            }
+        }
+        self.last_manual_cmd = Some(now);
+        false
+    }
+
+    fn run(&mut self, rx: Receiver<Cmd>) {
+        let mut next_delay = self.schedule_next(Some(Duration::from_secs(1)));
+        loop {
+            match rx.recv_timeout(next_delay) {
+                Ok(Cmd::UpdateConfig(new_cfg)) => {
+                    self.cfg = new_cfg;
+                    *self.shared_cfg.write().unwrap_or_else(|e| e.into_inner()) = self.cfg.clone();
+                    if let Ok(mut s) = self.snap.write() {
+                        s.paused = !self.cfg.enabled;
+                        s.auth_cooldown_total_sec = self.cfg.auth_cooldown_sec;
+                    }
+                    self.log("配置已保存并生效".into());
+                    next_delay = self.schedule_next(Some(Duration::from_secs(1)));
+                    continue;
+                }
+                Ok(Cmd::Reconnect) => {
+                    if self.manual_throttled() {
+                        continue;
+                    }
+                    self.manual_heal = true;
+                    self.log("手动触发立即重连".into());
+                    let t0 = Instant::now();
+                    let (status, _, _) = net::probe(&self.cfg);
+                    if let Ok(mut s) = self.snap.write() {
+                        s.last_probe_ms = t0.elapsed().as_millis().min(99999) as u64;
+                    }
+                    if status == NetStatus::Online {
+                        match self.auth_gate() {
+                            Err(reason) => {
+                                self.manual_heal = false;
+                                self.note_notice(&reason);
+                                self.log(format!("防封策略拦截手动重连：{reason}"));
+                            }
+                            Ok(()) => {
+                                self.auth_record();
+                                match net::login(&self.cfg, "") {
+                                    Ok(msg) => {
+                                        if let Ok(mut s) = self.snap.write() {
+                                            s.last_auth = now_hms();
+                                            s.heals += 1;
+                                            s.failures = 0;
+                                            s.paused = false;
+                                        }
+                                        self.log(format!("手动重连成功：{msg}"));
+                                        self.track_disconnect(
+                                            &NetStatus::Online,
+                                            "",
+                                            "手动重连成功",
+                                            "手动重连",
+                                        );
+                                        self.last_keepalive = None;
+                                        self.do_keepalive();
+                                    }
+                                    Err(err) => {
+                                        self.log(format!("手动重连失败：{err}"));
+                                    }
+                                }
+                            }
+                        }
+                        self.wake();
+                    } else {
+                        self.cycle(true);
+                    }
+                    next_delay = self.schedule_next(None);
+                    continue;
+                }
+                Ok(Cmd::Check) => {
+                    if self.manual_throttled() {
+                        continue;
+                    }
+                    self.cycle(false);
+                    next_delay = self.schedule_next(None);
+                    continue;
+                }
+                Ok(Cmd::RefreshAccount) => {
+                    // 先做只读出口探测：会话已掉线时不要盲目打 getOnlineUserInfo
+                    let (status, _, detail) = net::probe(&self.cfg);
+                    if status != NetStatus::Online {
+                        self.log(format!(
+                            "当前不在在线状态（{detail}），无法获取账号信息；等待自动自愈或手动重连"
+                        ));
+                        if status == NetStatus::Portal {
+                            self.cycle(false);
+                        }
+                    } else {
+                        match net::get_online_info(&self.cfg) {
+                            Ok((_, acc)) => {
+                                for ev in &acc.events {
+                                    self.note_notice(ev);
+                                }
+                                if let Ok(mut s) = self.snap.write() {
+                                    s.account = Some(acc);
+                                    s.account_at = now_hms();
+                                }
+                                self.log("账号与设备信息已刷新".into());
+                            }
+                            Err(err) => {
+                                let cached = self.snap.read().map(|s| s.account.is_some()).unwrap_or(false);
+                                self.log(format!(
+                                    "刷新账号信息暂不可用：{err}{}",
+                                    if cached { "（保留上次同步的信息）" } else { "" }
+                                ));
+                            }
+                        }
+                    }
+                    self.wake();
+                    next_delay = self.schedule_next(None);
+                    self.persist();
+                    continue;
+                }
+                Ok(Cmd::ClearHistory) => {
+                    self.history.clear();
+                    self.open_disconnect_id = None;
+                    self.last_notice_log.clear();
+                    self.log("断线记录已清空".into());
+                    self.sync_history();
+                    continue;
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    self.cycle(false);
+                    next_delay = self.schedule_next(None);
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    }
+}

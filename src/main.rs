@@ -1,0 +1,1830 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+mod config;
+mod history;
+mod icons;
+mod net;
+mod notify;
+mod prompt;
+mod schools;
+mod state;
+mod worker;
+
+use cpui::{App, AppControl, Appearance, Bitmap, Color, IconName, Options, Theme, Tone, Ui, Window};
+use cpui_desktop::{Acquired, SingleInstance, Tray, TrayEvent, TrayItem, TrayMenu};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use config::{autostart_enabled, clamp, set_autostart, Config};
+use history::{Cause, DisconnectEvent};
+use net::NetStatus;
+use schools::SchoolProfile;
+use state::UiState;
+use worker::{Cmd, ProbeMode, Snapshot, Worker};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Overview,
+    Account,
+    Devices,
+    History,
+    Settings,
+    Logs,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PickerMode {
+    List,
+    Add,
+    Prompt,
+    Login,
+}
+
+#[derive(Clone, Debug)]
+enum LoginState {
+    Idle,
+    Checking,
+    Failed(String),
+}
+
+#[derive(Clone)]
+struct SchoolForm {
+    name: String,
+    short: String,
+    en: String,
+    primary: String,
+    accent: String,
+    portal_base: String,
+    portal_url: String,
+    self_service: String,
+    check_targets: String,
+    online_marker: String,
+    logo_path: String,
+    logo_source: String,
+}
+
+impl SchoolForm {
+    fn blank() -> Self {
+        Self {
+            name: String::new(),
+            short: String::new(),
+            en: String::new(),
+            primary: "0x004B84".into(),
+            accent: "0xD20B17".into(),
+            portal_base: String::new(),
+            portal_url: String::new(),
+            self_service: String::new(),
+            check_targets: "http://www.msftconnecttest.com/connecttest.txt\nhttp://www.baidu.com".into(),
+            online_marker: "Microsoft Connect Test".into(),
+            logo_path: String::new(),
+            logo_source: String::new(),
+        }
+    }
+}
+
+fn parse_hex_color(s: &str, fallback: u32) -> u32 {
+    let t = s.trim().trim_start_matches("0x").trim_start_matches('#');
+    u32::from_str_radix(t, 16).unwrap_or(fallback)
+}
+
+struct GuardApp {
+    instance: Option<SingleInstance>,
+    cfg: Config,
+    draft: Config,
+    targets_text: String,
+    show_pwd: bool,
+    tab: Tab,
+    appearance: Appearance,
+    tray: Option<Tray>,
+    tray_init: bool,
+    last_tray_label: String,
+    worker: Option<Worker>,
+    waker: Arc<Mutex<Option<cpui::Waker>>>,
+    toast: Option<String>,
+    start_minimized: bool,
+    logo: Bitmap,
+    school_logos: HashMap<String, Bitmap>,
+    schools: Vec<SchoolProfile>,
+    picker_mode: PickerMode,
+    school_form: SchoolForm,
+    login_portal: String,
+    login_url: String,
+    login_user: String,
+    login_pwd: String,
+    login_show_pwd: bool,
+    login_state: LoginState,
+    login_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    prompt_copied: bool,
+    pending_restart: bool,
+    history_filter: Option<Cause>,
+    clear_armed: bool,
+    ui_state: UiState,
+}
+
+impl GuardApp {
+    fn new(instance: Option<SingleInstance>, cfg: Config, start_minimized: bool, tab: Tab) -> Self {
+        notify::init_app_id();
+        let appearance = match cfg.appearance {
+            1 => Appearance::Light,
+            2 => Appearance::Dark,
+            _ => Appearance::System,
+        };
+        let targets_text = cfg.check_targets.join("\n");
+        let ui_state = UiState::load();
+        let history_filter = ui_state.history_filter;
+        let schools = schools::load_all();
+        let mut school_logos = HashMap::new();
+        for s in &schools {
+            school_logos.insert(s.id.clone(), icons::logo_bitmap(s, 96));
+        }
+        let logo = school_logos
+            .get(&cfg.school_id)
+            .cloned()
+            .unwrap_or_else(|| icons::logo_bitmap(&schools[0], 96));
+        Self {
+            instance,
+            draft: cfg.clone(),
+            cfg: cfg.clone(),
+            targets_text,
+            show_pwd: false,
+            tab,
+            appearance,
+            tray: None,
+            tray_init: false,
+            last_tray_label: String::new(),
+            worker: None,
+            waker: Arc::new(Mutex::new(None)),
+            toast: None,
+            start_minimized,
+            logo,
+            school_logos,
+            schools,
+            picker_mode: PickerMode::List,
+            school_form: SchoolForm::blank(),
+            login_portal: cfg.portal_base.clone(),
+            login_url: cfg.portal_url.clone(),
+            login_user: cfg.username.clone(),
+            login_pwd: cfg.password.clone(),
+            login_show_pwd: false,
+            login_state: LoginState::Idle,
+            login_rx: None,
+            prompt_copied: false,
+            pending_restart: false,
+            history_filter,
+            clear_armed: false,
+            ui_state,
+        }
+    }
+
+    fn school(&self) -> &SchoolProfile {
+        schools::find(&self.schools, &self.cfg.school_id).unwrap_or(&self.schools[0])
+    }
+
+    fn brand_theme(&self, base: Theme) -> Theme {
+        let s = self.school().clone();
+        let dark = base.is_dark();
+        let mut t = base
+            .with_accent(Color::hex(s.primary))
+            .with_radius(12.0)
+            .compact();
+        t.background = if dark { Color::hex(0x0C1424) } else { Color::hex(0xF2F5FA) };
+        t.surface = if dark { Color::hex(0x142036) } else { Color::hex(0xFFFFFF) };
+        t.muted = if dark { Color::hex(0x1B2A44) } else { Color::hex(0xE9EFF7) };
+        t.border = if dark { Color::hex(0x273A57) } else { Color::hex(0xDCE5F1) };
+        t.ring = Color::hex(s.primary);
+        if self.cfg.reduce_motion {
+            t.motion = 0.0;
+        }
+        t
+    }
+
+    fn options(&self) -> Options {
+        Options::new(format!("校园网自愈守护 · {}", self.school().name))
+            .size(780, 620)
+            .min_size(620, 480)
+            .centered()
+            .appearance(self.appearance)
+            .icon(self.logo.clone())
+            .themes(self.brand_theme(Theme::light()), self.brand_theme(Theme::dark()))
+    }
+
+    fn apply_appearance(&mut self, ui: &mut Ui<'_>) {
+        self.appearance = match self.cfg.appearance {
+            1 => Appearance::Light,
+            2 => Appearance::Dark,
+            _ => Appearance::System,
+        };
+        ui.set_appearance(self.appearance);
+    }
+
+    fn save_cfg(&mut self, cfg: Config) {
+        if let Err(e) = cfg.save() {
+            self.toast = Some(format!("保存失败：{e}"));
+            return;
+        }
+        self.cfg = cfg.clone();
+        if let Some(w) = &self.worker {
+            w.send(Cmd::UpdateConfig(cfg));
+        }
+        self.toast = Some("配置已保存并立即生效".into());
+    }
+
+    /// 切换学校或手动重启：释放单实例后拉起当前学校专属图标的 exe
+    fn restart(&mut self, app: &mut AppControl<'_>) {
+        self.tray.take();
+        self.instance.take();
+        let profile = self.school().clone();
+        let exe = icons::ensure_school_exe(&profile)
+            .unwrap_or_else(|| std::env::current_exe().unwrap_or_default());
+        let mut cmd = std::process::Command::new(&exe);
+        let tab_key = match self.tab {
+            Tab::Overview => "overview",
+            Tab::Account => "account",
+            Tab::Devices => "devices",
+            Tab::History => "history",
+            Tab::Settings => "settings",
+            Tab::Logs => "logs",
+        };
+        cmd.arg(format!("--tab={tab_key}"));
+        if self.start_minimized {
+            cmd.arg("--minimized");
+        }
+        if let Err(e) = cmd.spawn() {
+            eprintln!("重启失败：{e}");
+        }
+        app.quit();
+    }
+
+    fn refresh_school_brand(&mut self) {
+        let s = self.school().clone();
+        self.logo = self
+            .school_logos
+            .get(&s.id)
+            .cloned()
+            .unwrap_or_else(|| icons::logo_bitmap(&s, 96));
+    }
+}
+
+fn status_tone(label: &str) -> Tone {
+    match label {
+        "在线" => Tone::Success,
+        "自愈中" | "启动中" | "复核中" | "防封冷却" => Tone::Warning,
+        "自愈已关闭" | "已暂停重试" => Tone::Neutral,
+        _ => Tone::Danger,
+    }
+}
+
+fn fmt_duration(secs: u64) -> String {
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    if h > 0 {
+        format!("{h:02}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
+
+fn fmt_countdown(deadline: Option<Instant>) -> String {
+    match deadline {
+        Some(at) => fmt_duration(at.saturating_duration_since(Instant::now()).as_secs()),
+        None => "--:--".into(),
+    }
+}
+
+fn progress_fraction(deadline: Option<Instant>, total: u64) -> Option<f64> {
+    if total == 0 {
+        return None;
+    }
+    let remain = deadline?.saturating_duration_since(Instant::now()).as_secs_f64();
+    Some((1.0 - remain / total as f64).clamp(0.0, 1.0))
+}
+
+fn probe_mode_label(mode: ProbeMode, failures: u32) -> String {
+    match mode {
+        ProbeMode::Immediate => "即将首次探测".into(),
+        ProbeMode::Idle => "在线周期探测".into(),
+        ProbeMode::Offline => "离线快速重试（缩短间隔，等待链路恢复）".into(),
+        ProbeMode::Backoff => format!("认证失败指数退避（连续失败 {failures} 次）"),
+        ProbeMode::Cooldown => "防封冷却中，暂停认证直到冷却结束".into(),
+        ProbeMode::Paused => "已达失败上限，自动重试已暂停（可手动重连）".into(),
+        ProbeMode::Disabled => "自动感知与自愈已关闭".into(),
+    }
+}
+
+fn keepalive_label(cfg: &Config, snap: &Snapshot) -> String {
+    if !cfg.enabled {
+        "自愈已关闭，暂不保活".into()
+    } else if !cfg.keepalive {
+        "会话保活已在配置中关闭".into()
+    } else if snap.next_keepalive_at.is_none() {
+        match snap.status {
+            NetStatus::Online => "保活失败，下轮在线探测时重试".into(),
+            _ => "离线状态暂不保活，恢复在线后自动开启".into(),
+        }
+    } else {
+        format!("在线每 {} 秒保活一次，并顺带刷新账号信息", cfg.keepalive_interval_sec)
+    }
+}
+
+fn tray_icon_for(label: &str, profile: &SchoolProfile) -> (Bitmap, &'static str, u8) {
+    let (color, tip, kind) = match label {
+        "在线" => ([22, 163, 74, 255], "校园网守护 · 在线", 1),
+        "自愈中" | "启动中" | "复核中" | "防封冷却" => ([245, 158, 11, 255], "校园网守护 · 正在自愈", 3),
+        "自愈已关闭" | "已暂停重试" => ([100, 116, 139, 255], "校园网守护 · 已暂停", 3),
+        _ => ([220, 38, 38, 255], "校园网守护 · 需要重连", 2),
+    };
+    (icons::tray_bitmap(profile, color), tip, kind)
+}
+
+fn open_url(url: &str) {
+    let _ = std::process::Command::new("cmd")
+        .args(["/C", "start", "", url])
+        .spawn();
+}
+
+impl App for GuardApp {
+    fn update(&mut self, app: &mut AppControl<'_>) {
+        if self.pending_restart {
+            self.pending_restart = false;
+            self.restart(app);
+            return;
+        }
+        // 界面标签与断线筛选持久化；状态变化时即刻落盘
+        let tab_key = match self.tab {
+            Tab::Overview => "overview",
+            Tab::Account => "account",
+            Tab::Devices => "devices",
+            Tab::History => "history",
+            Tab::Settings => "settings",
+            Tab::Logs => "logs",
+        };
+        if self.ui_state.tab != tab_key || self.ui_state.history_filter != self.history_filter {
+            self.ui_state.tab = tab_key.into();
+            self.ui_state.history_filter = self.history_filter;
+            self.ui_state.save();
+        }
+
+        if let Some(instance) = &mut self.instance {
+            instance.wake_with(app.waker());
+            for _ in instance.activations() {
+                app.open_window(Window::MAIN, self.options());
+            }
+        }
+
+        if !self.tray_init {
+            self.tray_init = true;
+            match Tray::new(
+                "com.campusguard.tray",
+                &icons::tray_bitmap(self.school(), [100, 116, 139, 255]),
+            ) {
+                Ok(tray) => {
+                    tray.wake_with(app.waker());
+                    tray.set_tooltip("校园网自愈守护");
+                    tray.set_menu(
+                        &TrayMenu::new()
+                            .item(TrayItem::new("open", "打开主界面"))
+                            .item(TrayItem::new("reconnect", "立即重连"))
+                            .item(TrayItem::new("check", "立即检测"))
+                            .separator()
+                            .item(TrayItem::new("restart", "一键重启应用"))
+                            .item(TrayItem::new("quit", "退出")),
+                    );
+                    self.tray = Some(tray);
+                }
+                Err(_) => app.open_window(Window::MAIN, self.options()),
+            }
+            if !self.start_minimized && self.tray.is_some() {
+                app.open_window(Window::MAIN, self.options());
+            }
+            *self.waker.lock().unwrap() = Some(app.waker());
+        }
+
+        // 首次登录验证完成：持久化账号与门户到自愈配置，并重启到当前学校图标的守护进程
+        let login_done = self.login_rx.as_ref().and_then(|rx| rx.try_recv().ok());
+        if let Some(result) = login_done {
+            self.login_rx = None;
+            match result {
+                Ok(msg) => {
+                    let mut cfg = self.cfg.clone();
+                    cfg.portal_base = self.login_portal.clone();
+                    cfg.portal_url = self.login_url.clone();
+                    cfg.username = self.login_user.clone();
+                    cfg.password = self.login_pwd.clone();
+                    cfg.school_onboarded = true;
+                    self.save_cfg(cfg);
+                    self.toast = Some(format!("登录成功：{msg}，配置已持久化"));
+                    // 若当前 exe 还不是该校专属图标版本，则重启切换进程图标；否则直接启用守护线程
+                    let expect = format!("campus_guard_{}.exe", schools::safe_id(&self.cfg.school_id));
+                    self.pending_restart = std::env::current_exe()
+                        .ok()
+                        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                        != Some(expect);
+                    return;
+                }
+                Err(e) => self.login_state = LoginState::Failed(e),
+            }
+        }
+
+        // 只有首次登录成功并完成配置后才启动自愈守护线程
+        if self.cfg.school_onboarded && self.worker.is_none() {
+            self.worker = Some(Worker::start(self.cfg.clone(), self.waker.clone()));
+        }
+
+        let events: Vec<_> = self.tray.iter().flat_map(Tray::events).collect();
+        for ev in events {
+            match ev {
+                TrayEvent::Clicked => app.open_window(Window::MAIN, self.options()),
+                TrayEvent::Menu(id) if id == "open" => {
+                    app.open_window(Window::MAIN, self.options());
+                }
+                TrayEvent::Menu(id) if id == "reconnect" => {
+                    if let Some(w) = &self.worker {
+                        w.send(Cmd::Reconnect);
+                    }
+                }
+                TrayEvent::Menu(id) if id == "check" => {
+                    if let Some(w) = &self.worker {
+                        w.send(Cmd::Check);
+                    }
+                }
+                TrayEvent::Menu(id) if id == "restart" => {
+                    self.restart(app);
+                    return;
+                }
+                TrayEvent::Menu(id) if id == "quit" => {
+                    self.tray.take();
+                    app.quit();
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        if let Some(w) = &self.worker {
+            self.cfg = w.current_config();
+            let snap = w.snapshot();
+            if snap.label != self.last_tray_label {
+                self.last_tray_label = snap.label.clone();
+                let (bitmap, tip, _) = tray_icon_for(&snap.label, self.school());
+                if let Some(tray) = &self.tray {
+                    tray.set_icon(&bitmap);
+                    tray.set_tooltip(&format!("{tip} · {}", snap.last_check));
+                }
+            }
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        let snap = self.worker.as_ref().map(|w| w.snapshot()).unwrap_or_default();
+        self.apply_appearance(ui);
+        let s = self.school().clone();
+
+        if !self.cfg.school_onboarded {
+            self.school_picker(ui);
+            return;
+        }
+
+        // 仅在窗口可见时按整秒请求重绘，驱动倒计时；隐藏到托盘后 CPUI 不再绘制，零额外开销
+        let sub_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_millis())
+            .unwrap_or(0);
+        ui.request_repaint_after(Duration::from_millis((1000 - sub_ms).max(20) as u64));
+
+        // 顶栏：校徽 + 学校品牌 + 状态胶囊
+        ui.row().w_fill().px(20).py(14).gap(12).items_center().children(|ui| {
+            ui.image(&self.logo).size(36.0, 36.0);
+            ui.column().gap(2).children(|ui| {
+                ui.heading(format!("校园网自愈守护 · {}", s.short));
+                ui.text(s.en).muted().text_sm();
+            });
+            ui.spacer();
+            ui.badge(&snap.label).tone(status_tone(&snap.label));
+            ui.button("切换学校").ghost().small().clicked().then(|| {
+                self.cfg.school_onboarded = false;
+                self.picker_mode = PickerMode::List;
+                let _ = self.cfg.save();
+            });
+            ui.button("隐藏到托盘").ghost().small().clicked().then(|| ui.hide_window());
+        });
+
+        ui.tabs(
+            &mut self.tab,
+            &[
+                (Tab::Overview, "总览"),
+                (Tab::Account, "账号信息"),
+                (Tab::Devices, "设备管理"),
+                (Tab::History, "断线记录"),
+                (Tab::Settings, "自愈配置"),
+                (Tab::Logs, "运行日志"),
+            ],
+        );
+
+        match self.tab {
+            Tab::Overview => self.overview(ui, &snap),
+            Tab::Account => self.account(ui, &snap),
+            Tab::Devices => self.devices(ui, &snap),
+            Tab::History => self.history(ui, &snap),
+            Tab::Settings => self.settings(ui),
+            Tab::Logs => self.logs(ui, &snap),
+        }
+
+        if let Some(msg) = self.toast.take() {
+            ui.alert(&msg).success();
+        }
+    }
+}
+
+impl GuardApp {
+    /// 启动选校 / 切换学校：支持内置学校、手动添加学校与复制 Agent 自动配置提示词
+    fn school_picker(&mut self, ui: &mut Ui<'_>) {
+        match self.picker_mode {
+            PickerMode::List => self.picker_list(ui),
+            PickerMode::Add => self.picker_add(ui),
+            PickerMode::Prompt => self.picker_prompt(ui),
+            PickerMode::Login => self.picker_login(ui),
+        }
+    }
+
+    fn picker_list(&mut self, ui: &mut Ui<'_>) {
+        let schools: Vec<SchoolProfile> = self.schools.clone();
+        let logos: Vec<Bitmap> = schools
+            .iter()
+            .map(|s| self.school_logos.get(&s.id).cloned().unwrap_or_else(|| icons::logo_bitmap(s, 96)))
+            .collect();
+        let current_id = self.cfg.school_id.clone();
+        let onboarded = self.cfg.school_onboarded;
+        let mut selected: Option<String> = None;
+        let mut deleted: Option<String> = None;
+
+        ui.scroll().w_fill().h_fill().px(28).py(22).children(|ui| {
+            ui.column().gap(4).children(|ui| {
+                ui.text("欢迎使用 · 校园网自愈守护").muted().text_sm();
+                ui.heading("选择你的学校");
+                ui.text("当前学校决定应用窗口、托盘与进程图标；不同高校的认证地址与规则不同，可手动新增学校或交给 Agent 自动适配。")
+                    .muted()
+                    .text_sm();
+            });
+
+            for (s, logo) in schools.iter().zip(logos.iter()) {
+                let is_active = s.id == current_id;
+                ui.card().w_fill().mt(12).p(18).children(|ui| {
+                    ui.row().w_fill().gap(16).items_center().children(|ui| {
+                        ui.image(logo).size(76.0, 76.0);
+                        ui.column().gap(4).children(|ui| {
+                            ui.row().gap(8).items_center().children(|ui| {
+                                ui.heading(&s.name);
+                                ui.badge(if s.custom { "自定义" } else { "内置适配" })
+                                    .when(!s.custom, |b| b.success());
+                                if is_active && onboarded {
+                                    ui.badge("当前使用").primary();
+                                }
+                            });
+                            if !s.en.is_empty() {
+                                ui.text(&s.en).muted().text_sm();
+                            }
+                            ui.text(format_args!(
+                                "认证门户 {} · 标准色 #{:06X} / #{:06X} · 协议 {}",
+                                s.portal_base, s.primary, s.accent, s.auth_mode
+                            ))
+                            .muted()
+                            .text_sm();
+                            if !s.logo_source.is_empty() {
+                                ui.text(format_args!("校徽来源：{}", s.logo_source)).muted().text_sm();
+                            }
+                        });
+                        ui.spacer();
+                        if ui.button(if is_active && onboarded { "重新登录" } else { "选择并登录" })
+                            .primary()
+                            .clicked()
+                        {
+                            selected = Some(s.id.clone());
+                        }
+                        if s.custom && ui.button("删除").ghost().small().danger().clicked() {
+                            deleted = Some(s.id.clone());
+                        }
+                    });
+                });
+            }
+
+            ui.card().w_fill().mt(12).p(16).children(|ui| {
+                ui.row().w_fill().items_center().gap(12).children(|ui| {
+                    ui.column().gap(4).children(|ui| {
+                        ui.text("新增学校 / Agent 自动适配").font_semibold();
+                        ui.text("可手动填写门户参数与 SVG 校徽；也可复制下方提示词发给 AI Agent，自动抓包分析并生成学校档案。")
+                            .muted()
+                            .text_sm();
+                    });
+                    ui.spacer();
+                    if ui.button("手动添加学校").clicked() {
+                        self.picker_mode = PickerMode::Add;
+                    }
+                    if ui.button("复制 Agent 提示词").primary().clicked() {
+                        self.prompt_copied = icons::copy_to_clipboard(prompt::AGENT_SETUP_PROMPT);
+                        self.picker_mode = PickerMode::Prompt;
+                    }
+                });
+            });
+
+            ui.spacer();
+            ui.text("校徽版权归各高校所有，本应用仅做本地身份识别展示。").muted().text_sm();
+        });
+
+        if let Some(id) = deleted {
+            self.schools.retain(|s| s.id != id);
+            self.school_logos.remove(&id);
+            if let Err(e) = schools::save_custom(&self.schools) {
+                self.toast = Some(format!("删除学校失败：{e}"));
+            }
+            if self.cfg.school_id == id {
+                let mut cfg = self.cfg.clone();
+                cfg.apply_school("hust", &self.schools);
+                cfg.school_onboarded = false;
+                let _ = cfg.save();
+                self.cfg = cfg;
+                self.refresh_school_brand();
+            }
+            self.toast = Some("已删除自定义学校".into());
+        }
+        if let Some(id) = selected {
+            let mut cfg = self.cfg.clone();
+            if id != self.cfg.school_id {
+                cfg.apply_school(&id, &self.schools);
+                self.login_portal = cfg.portal_base.clone();
+                self.login_url = cfg.portal_url.clone();
+                self.draft = cfg.clone();
+                self.targets_text = cfg.check_targets.join("\n");
+                self.save_cfg(cfg.clone());
+                self.refresh_school_brand();
+                self.pending_restart = true;
+            }
+            cfg.school_onboarded = false;
+            self.save_cfg(cfg);
+            self.login_state = LoginState::Idle;
+            self.picker_mode = PickerMode::Login;
+        }
+    }
+
+    fn picker_add(&mut self, ui: &mut Ui<'_>) {
+        let mut save = false;
+        let f = &mut self.school_form;
+        ui.scroll().w_fill().h_fill().px(28).py(20).children(|ui| {
+            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                ui.heading("手动添加学校");
+                ui.spacer();
+                if ui.button("返回列表").ghost().clicked() {
+                    self.picker_mode = PickerMode::List;
+                }
+            });
+            ui.text("填写学校门户信息；校徽支持 SVG 矢量图（推荐）或 PNG 路径，保存后会同步为应用与进程图标。")
+                .muted()
+                .text_sm()
+                .mt(4);
+
+            ui.card().w_fill().mt(10).p(16).children(|ui| {
+                ui.text("基本信息").font_semibold();
+                ui.row().w_fill().gap(10).mt(6).children(|ui| {
+                    ui.column().w_fill().children(|ui| {
+                        ui.text("学校全称 *").muted().text_sm();
+                        ui.text_input(&mut f.name).placeholder("例如：XX大学");
+                    });
+                    ui.column().w(160.0).children(|ui| {
+                        ui.text("界面简称").muted().text_sm();
+                        ui.text_input(&mut f.short).placeholder("例如：XX大");
+                    });
+                });
+                ui.text("英文名（可选）").muted().text_sm().mt(8);
+                ui.text_input(&mut f.en).placeholder("English name");
+                ui.row().w_fill().gap(10).mt(8).children(|ui| {
+                    ui.column().w_fill().children(|ui| {
+                        ui.text("主色 HEX").muted().text_sm();
+                        ui.text_input(&mut f.primary).placeholder("0x004B84");
+                    });
+                    ui.column().w_fill().children(|ui| {
+                        ui.text("强调色 HEX").muted().text_sm();
+                        ui.text_input(&mut f.accent).placeholder("0xD20B17");
+                    });
+                });
+            });
+
+            ui.card().w_fill().mt(10).p(16).children(|ui| {
+                ui.text("认证与探测").font_semibold();
+                ui.text("门户基础地址 *（含末尾 /）").muted().text_sm().mt(6);
+                ui.text_input(&mut f.portal_base).placeholder("http://172.18.18.61:8080/eportal/");
+                ui.text("完整认证链接（无 302 跳转时兜底）").muted().text_sm().mt(8);
+                ui.text_input(&mut f.portal_url).mono();
+                ui.text("外网探测目标（每行一个，仅 HTTP）").muted().text_sm().mt(8);
+                ui.text_input(&mut f.check_targets).multiline(3).mono().max_rows(3);
+                ui.text("在线判据（响应中包含的文本）").muted().text_sm().mt(8);
+                ui.text_input(&mut f.online_marker);
+                ui.text("自助服务地址（可选）").muted().text_sm().mt(8);
+                ui.text_input(&mut f.self_service);
+            });
+
+            ui.card().w_fill().mt(10).p(16).children(|ui| {
+                ui.text("校徽（SVG 矢量图推荐）").font_semibold();
+                ui.text("本地 SVG / PNG 文件路径；留空则使用默认几何校徽").muted().text_sm().mt(6);
+                ui.text_input(&mut f.logo_path).placeholder("例如：assets/my_university_logo.svg");
+                ui.text("校徽来源 URL（例如 urongda 学校页）").muted().text_sm().mt(8);
+                ui.text_input(&mut f.logo_source).placeholder("https://www.urongda.com/logos/...");
+            });
+
+            ui.row().w_fill().gap(8).mt(12).children(|ui| {
+                if ui.button("保存并启用该学校").primary().clicked() {
+                    save = true;
+                }
+                if ui.button("复制 Agent 提示词").clicked() {
+                    self.prompt_copied = icons::copy_to_clipboard(prompt::AGENT_SETUP_PROMPT);
+                    self.toast = Some("Agent 自动配置提示词已复制".into());
+                }
+                if ui.button("取消").ghost().clicked() {
+                    self.picker_mode = PickerMode::List;
+                }
+            });
+        });
+
+        if save {
+            let f = &self.school_form;
+            let name = f.name.trim();
+            let portal_base = f.portal_base.trim();
+            if name.is_empty() || portal_base.is_empty() {
+                self.toast = Some("请至少填写学校全称与门户基础地址".into());
+                return;
+            }
+            let id = format!("custom_{}", std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() % 100000)
+                .unwrap_or(0));
+            let mut portal_base = portal_base.to_string();
+            if !portal_base.ends_with('/') {
+                portal_base.push('/');
+            }
+            let targets: Vec<String> = f.check_targets
+                .lines()
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .map(str::to_string)
+                .collect();
+            let profile = SchoolProfile {
+                id: id.clone(),
+                name: name.to_string(),
+                short: if f.short.trim().is_empty() { name.to_string() } else { f.short.trim().to_string() },
+                en: f.en.trim().to_string(),
+                primary: parse_hex_color(&f.primary, 0x004B84),
+                accent: parse_hex_color(&f.accent, 0xD20B17),
+                portal_base,
+                portal_url: f.portal_url.trim().to_string(),
+                self_service: f.self_service.trim().to_string(),
+                check_targets: if targets.is_empty() { vec!["http://www.msftconnecttest.com/connecttest.txt".into()] } else { targets },
+                online_marker: f.online_marker.trim().to_string(),
+                logo_source: f.logo_source.trim().to_string(),
+                logo_path: if f.logo_path.trim().is_empty() { None } else { Some(f.logo_path.trim().to_string()) },
+                auth_mode: "eportal".into(),
+                device_api: None,
+                custom: true,
+            };
+            let bitmap = icons::logo_bitmap(&profile, 96);
+            self.schools.push(profile);
+            self.school_logos.insert(id.clone(), bitmap);
+            if let Err(e) = schools::save_custom(&self.schools) {
+                self.toast = Some(format!("学校档案保存失败：{e}"));
+                return;
+            }
+            let mut cfg = self.cfg.clone();
+            cfg.apply_school(&id, &self.schools);
+            self.draft = cfg.clone();
+            self.targets_text = cfg.check_targets.join("\n");
+            self.save_cfg(cfg.clone());
+            self.refresh_school_brand();
+            self.login_portal = cfg.portal_base.clone();
+            self.login_url = cfg.portal_url.clone();
+            self.login_state = LoginState::Idle;
+            self.school_form = SchoolForm::blank();
+            self.picker_mode = PickerMode::Login;
+        }
+    }
+
+    fn picker_prompt(&mut self, ui: &mut Ui<'_>) {
+        ui.column().w_fill().h_fill().px(28).py(20).gap(10).children(|ui| {
+            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                ui.heading("Agent 自动配置提示词");
+                ui.spacer();
+                if ui.button("复制提示词").primary().clicked() {
+                    self.prompt_copied = icons::copy_to_clipboard(prompt::AGENT_SETUP_PROMPT);
+                    self.toast = Some(if self.prompt_copied {
+                        "已复制到剪贴板，可直接粘贴给 AI Agent".into()
+                    } else {
+                        "剪贴板不可用，请从 dist/AGENT_SETUP_PROMPT.txt 复制".into()
+                    });
+                }
+                if ui.button("返回列表").ghost().clicked() {
+                    self.picker_mode = PickerMode::List;
+                }
+            });
+            ui.text("不同高校的认证地址、加密算法与会话接口不同。把这段提示词发给 AI Agent，并补上你的学校名称与认证入口，Agent 会自动抓包分析、生成学校档案并验证自愈流程。")
+                .muted()
+                .text_sm();
+            ui.scroll().w_fill().h_fill().p(14).bg(Color::hex(0x0F172A)).rounded_md().children(|ui| {
+                ui.text(prompt::AGENT_SETUP_PROMPT)
+                    .mono()
+                    .text_sm()
+                    .text_color(Color::hex(0xCBD5E1));
+            });
+        });
+    }
+
+    /// 首次使用（或切换学校/重新登录）：填写门户与账号并真实登录验证，
+    /// 成功后一次性持久化到自愈配置，后续启动无需重复登录。
+    fn picker_login(&mut self, ui: &mut Ui<'_>) {
+        let school = self.school().clone();
+        let logo = self
+            .school_logos
+            .get(&school.id)
+            .cloned()
+            .unwrap_or_else(|| icons::logo_bitmap(&school, 96));
+        let mut portal = self.login_portal.clone();
+        let mut url = self.login_url.clone();
+        let mut user = self.login_user.clone();
+        let mut pwd = self.login_pwd.clone();
+        let mut show = self.login_show_pwd;
+        let state = self.login_state.clone();
+        let checking = matches!(state, LoginState::Checking);
+        let mut submit = false;
+        let mut offline_enter = false;
+        let mut back = false;
+
+        ui.scroll().w_fill().h_fill().px(28).py(20).children(|ui| {
+            ui.row().w_fill().items_center().gap(12).children(|ui| {
+                ui.image(&logo).size(52.0, 52.0);
+                ui.column().gap(4).children(|ui| {
+                    ui.text("首次登录 · 自动持久化").muted().text_sm();
+                    ui.heading(format!("登录 {}", school.name));
+                });
+                ui.spacer();
+                if ui.button("返回选校").ghost().clicked() {
+                    back = true;
+                }
+            });
+            ui.text("填写校园网认证门户与账号密码，点击登录验证；成功后配置自动保存到自愈配置（config.json），以后启动直接进入守护，无需反复登录。")
+                .muted()
+                .text_sm()
+                .mt(8);
+
+            ui.card().w_fill().mt(12).p(16).children(|ui| {
+                ui.text("门户地址与账号").font_semibold();
+                ui.text("认证门户基础地址 *").muted().text_sm().mt(6);
+                ui.text_input(&mut portal).placeholder("http://172.18.18.61:8080/eportal/").mono();
+                ui.text("完整认证链接（无自动跳转时填写）").muted().text_sm().mt(8);
+                ui.text_input(&mut url).mono();
+                ui.row().w_fill().gap(10).mt(8).children(|ui| {
+                    ui.column().w_fill().children(|ui| {
+                        ui.text("用户名 *").muted().text_sm();
+                        ui.text_input(&mut user).placeholder("校园网账号");
+                    });
+                    ui.column().w_fill().children(|ui| {
+                        ui.text("密码 *").muted().text_sm();
+                        let mut field = ui.text_input(&mut pwd).placeholder("校园网密码");
+                        if !show {
+                            field = field.password();
+                        }
+                        let _ = field;
+                    });
+                });
+                if ui.button(if show { "隐藏密码" } else { "显示密码" }).ghost().small().clicked() {
+                    show = !show;
+                }
+            });
+
+            match &state {
+                LoginState::Checking => {
+                    ui.card().w_fill().mt(10).p(12).children(|ui| {
+                        ui.text("正在连接校园网门户验证账号，请稍候…").font_semibold();
+                    });
+                }
+                LoginState::Failed(err) => {
+                    ui.card().w_fill().mt(10).p(12).children(|ui| {
+                        ui.text(format!("登录失败：{err}"))
+                            .text_color(Color::hex(0xDC2626))
+                            .text_sm();
+                        let offline = err.contains("无法连接")
+                            || err.contains("超时")
+                            || err.contains("链路")
+                            || err.contains("不可达");
+                        if offline {
+                            ui.text("当前不在校园网内，仍可先保存配置；连上校园网后会自动登录自愈。")
+                                .muted()
+                                .text_sm()
+                                .mt(4);
+                            if ui.button("离线暂存配置并进入").ghost().small().mt(6).clicked() {
+                                offline_enter = true;
+                            }
+                        }
+                    });
+                }
+                LoginState::Idle => {}
+            }
+
+            ui.row().w_fill().gap(10).mt(12).children(|ui| {
+                if ui.button("登录并进入守护").primary().disabled(checking).clicked() {
+                    submit = true;
+                }
+                if ui.button("复制 Agent 提示词").clicked() {
+                    self.prompt_copied = icons::copy_to_clipboard(prompt::AGENT_SETUP_PROMPT);
+                    self.toast = Some("Agent 自动配置提示词已复制".into());
+                }
+            });
+        });
+
+        self.login_portal = portal;
+        self.login_url = url;
+        self.login_user = user;
+        self.login_pwd = pwd;
+        self.login_show_pwd = show;
+        if back {
+            self.login_state = LoginState::Idle;
+            self.picker_mode = PickerMode::List;
+            return;
+        }
+        if offline_enter {
+            let mut cfg = self.cfg.clone();
+            cfg.portal_base = self.login_portal.clone();
+            cfg.portal_url = self.login_url.clone();
+            cfg.username = self.login_user.clone();
+            cfg.password = self.login_pwd.clone();
+            cfg.school_onboarded = true;
+            self.save_cfg(cfg);
+            let expect = format!("campus_guard_{}.exe", schools::safe_id(&self.cfg.school_id));
+            self.pending_restart = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                != Some(expect);
+            return;
+        }
+        if submit {
+            if self.login_portal.trim().is_empty()
+                || self.login_user.trim().is_empty()
+                || self.login_pwd.is_empty()
+            {
+                self.login_state = LoginState::Failed("请填写认证门户地址、用户名和密码".into());
+                return;
+            }
+            let mut cfg = self.cfg.clone();
+            cfg.portal_base = self.login_portal.trim().to_string();
+            if !cfg.portal_base.ends_with('/') {
+                cfg.portal_base.push('/');
+            }
+            cfg.portal_url = self.login_url.trim().to_string();
+            cfg.username = self.login_user.trim().to_string();
+            cfg.password = self.login_pwd.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let waker = self.waker.clone();
+            self.login_rx = Some(rx);
+            self.login_state = LoginState::Checking;
+            std::thread::spawn(move || {
+                let (status, qs, detail) = net::probe(&cfg);
+                let result = if status == NetStatus::LinkDown {
+                    Err(format!("无法连接校园网门户（{detail}）"))
+                } else {
+                    net::login(&cfg, &qs)
+                };
+                let _ = tx.send(result);
+                if let Some(w) = waker.lock().unwrap().as_ref() {
+                    w.wake();
+                }
+            });
+        }
+    }
+
+    fn overview(&mut self, ui: &mut Ui<'_>, snap: &Snapshot) {
+        let t = ui.theme();
+        let s = self.school().clone();
+        let (_, _, kind) = tray_icon_for(&snap.label, &s);
+        let status_color = match kind {
+            1 => t.success,
+            3 => t.warning,
+            _ => t.danger,
+        };
+        let welcome = snap
+            .account
+            .as_ref()
+            .map(|a| a.welcome_tip.clone())
+            .unwrap_or_default();
+        let probe_cd = fmt_countdown(snap.next_probe_at);
+        let keepalive_cd = fmt_countdown(snap.next_keepalive_at);
+        let probe_mode = probe_mode_label(snap.probe_mode, snap.failures);
+        let keepalive_desc = keepalive_label(&self.cfg, snap);
+        let uptime = fmt_duration(snap.uptime_sec.saturating_add(snap.started_at.elapsed().as_secs()));
+        let (evicted_n, expired_n, link_n) = snap.history.iter().fold((0, 0, 0), |mut acc, e| {
+            match e.cause {
+                Cause::Evicted => acc.0 += 1,
+                Cause::SessionExpired => acc.1 += 1,
+                Cause::LinkDown => acc.2 += 1,
+            }
+            acc
+        });
+
+        ui.scroll().w_fill().h_fill().px(16).py(8).children(|ui| {
+            ui.card().w_fill().p(16).children(|ui| {
+                ui.row().w_fill().gap(14).items_center().children(|ui| {
+                    ui.image(&self.logo).size(48.0, 48.0);
+                    ui.column().gap(4).children(|ui| {
+                        ui.text(format_args!(
+                            "{}{}",
+                            s.name,
+                            if welcome.is_empty() { String::new() } else { format!(" · {welcome}") }
+                        ))
+                        .font_bold();
+                        ui.text(format_args!("当前状态：{}", snap.label))
+                            .text_color(status_color)
+                            .font_semibold();
+                        ui.text(&snap.detail).muted().text_sm();
+                        ui.text(format_args!(
+                            "上次探测 {} · 上次认证 {} · 下次探测 {} · 下次保活 {}",
+                            if snap.last_check.is_empty() { "-" } else { &snap.last_check },
+                            if snap.last_auth.is_empty() { "-" } else { &snap.last_auth },
+                            probe_cd,
+                            keepalive_cd,
+                        ))
+                        .muted()
+                        .text_sm();
+                        ui.text(format_args!(
+                            "累计断线 {} 次 · 被挤掉 {} · 自动失活 {} · 链路中断 {}",
+                            snap.history.len(), evicted_n, expired_n, link_n
+                        ))
+                        .muted()
+                        .text_sm();
+                    });
+                    ui.spacer();
+                    ui.badge(if self.cfg.enabled { "自愈已启用" } else { "自愈已关闭" })
+                        .when(self.cfg.enabled, |b| b.success());
+                });
+                ui.row().w_fill().gap(8).mt(12).children(|ui| {
+                    if ui.button("立即重连").icon(IconName::Refresh).primary().clicked() {
+                        if let Some(w) = &self.worker {
+                            w.send(Cmd::Reconnect);
+                        }
+                    }
+                    if ui.button("立即检测").clicked() {
+                        if let Some(w) = &self.worker {
+                            w.send(Cmd::Check);
+                        }
+                    }
+                    if ui.button("查看账号").ghost().clicked() {
+                        self.tab = Tab::Account;
+                    }
+                    if ui.button("设备与自助服务").ghost().clicked() {
+                        self.tab = Tab::Devices;
+                    }
+                    if ui.button(format!("断线记录（{}）", snap.history.len())).ghost().clicked() {
+                        self.tab = Tab::History;
+                    }
+                });
+            });
+
+            // 实时倒计时卡：探测 / 保活 / 退避均由 worker 的截止时刻逐秒计算
+            ui.card().w_fill().mt(12).p(16).children(|ui| {
+                ui.row().w_fill().items_center().gap(8).children(|ui| {
+                    ui.text("定时任务 · 实时倒计时").font_semibold();
+                    ui.spacer();
+                    ui.text(format_args!("已守护 {uptime}"))
+                        .muted()
+                        .mono()
+                        .text_sm();
+                });
+
+                ui.row().w_fill().gap(14).items_center().mt(10).children(|ui| {
+                    ui.column().w(150.0).gap(2).children(|ui| {
+                        ui.text("下次网络探测").muted().text_sm();
+                        ui.heading(&probe_cd).mono();
+                    });
+                    ui.column().w_fill().gap(4).children(|ui| {
+                        ui.text(&probe_mode).text_sm();
+                        ui.text(format_args!(
+                            "本轮间隔 {}s · 上次探测耗时 {} ms",
+                            snap.probe_total_sec, snap.last_probe_ms
+                        ))
+                        .muted()
+                        .text_sm();
+                        if let Some(f) = progress_fraction(snap.next_probe_at, snap.probe_total_sec) {
+                            ui.progress(f);
+                        }
+                    });
+                });
+
+                ui.row().w_fill().gap(14).items_center().mt(10).children(|ui| {
+                    ui.column().w(150.0).gap(2).children(|ui| {
+                        ui.text("下次会话保活").muted().text_sm();
+                        ui.heading(&keepalive_cd).mono();
+                    });
+                    ui.column().w_fill().gap(4).children(|ui| {
+                        ui.text(&keepalive_desc).text_sm();
+                        ui.text(format_args!(
+                            "保活周期 {}s · 累计保活 {} 次",
+                            self.cfg.keepalive_interval_sec, snap.keepalives
+                        ))
+                        .muted()
+                        .text_sm();
+                        if let Some(f) = progress_fraction(snap.next_keepalive_at, snap.keepalive_total_sec) {
+                            ui.progress(f);
+                        }
+                    });
+                });
+
+                let auth_cd = fmt_countdown(snap.auth_cooldown_at);
+                ui.row().w_fill().gap(14).items_center().mt(10).children(|ui| {
+                    ui.column().w(150.0).gap(2).children(|ui| {
+                        ui.text("认证冷却").muted().text_sm();
+                        ui.heading(&auth_cd).mono();
+                    });
+                    ui.column().w_fill().gap(4).children(|ui| {
+                        ui.text(if snap.auth_blocked_reason.is_empty() {
+                            "防封策略生效中 · 未触发限流"
+                        } else {
+                            &snap.auth_blocked_reason
+                        })
+                        .text_sm();
+                        ui.text(format_args!(
+                            "近 5 分钟认证 {}/{} 次 · 最小间隔 {}s · 随机抖动{}",
+                            snap.auth_window_count,
+                            self.cfg.auth_window_max,
+                            self.cfg.auth_cooldown_sec,
+                            if self.cfg.jitter { "开" } else { "关" },
+                        ))
+                        .muted()
+                        .text_sm();
+                        if let Some(f) = progress_fraction(snap.auth_cooldown_at, snap.auth_cooldown_total_sec) {
+                            ui.progress(f);
+                        }
+                    });
+                });
+            });
+
+            ui.grid(150).gap(12).mt(12).children(|ui| {
+                for (name, value) in [
+                    ("探测次数", snap.checks.to_string()),
+                    ("自愈次数", snap.heals.to_string()),
+                    ("连续失败", snap.failures.to_string()),
+                    ("保活次数", snap.keepalives.to_string()),
+                    ("在线探测", format!("{} 秒", self.cfg.idle_interval_sec)),
+                    ("离线重试", format!("{} 秒", self.cfg.offline_interval_sec)),
+                ] {
+                    ui.card().children(|ui| {
+                        ui.text(name).muted().text_sm();
+                        ui.heading(value);
+                    });
+                }
+            });
+
+            ui.card().w_fill().mt(12).children(|ui| {
+                ui.text("低资源策略").font_semibold();
+                ui.text("无 WebView / 无浏览器内核；外网探针只读数百字节、命中关键字即断开，不是认证请求；认证走最小间隔 + 5 分钟频次上限 + 指数退避 + 失败熔断 + 随机抖动，双重防封；界面倒计时只在窗口可见时按秒刷新，隐藏到托盘后零重绘。")
+                    .muted()
+                    .text_sm();
+            });
+        });
+    }
+
+    fn account(&mut self, ui: &mut Ui<'_>, snap: &Snapshot) {
+        ui.scroll().w_fill().h_fill().px(16).children(|ui| {
+            ui.row().w_fill().items_center().gap(8).mb(10).children(|ui| {
+                ui.text("当前认证账号").font_semibold();
+                ui.spacer();
+                ui.text(format_args!(
+                    "更新于 {}",
+                    if snap.account_at.is_empty() { "-" } else { &snap.account_at }
+                ))
+                .muted()
+                .text_sm();
+                if ui.button("刷新信息").small().clicked() {
+                    if let Some(w) = &self.worker {
+                        w.send(Cmd::RefreshAccount);
+                    }
+                }
+            });
+
+            let Some(a) = &snap.account else {
+                ui.card().w_fill().children(|ui| {
+                    ui.text("暂无账号元信息").font_semibold();
+                    ui.text("在线保活或点击「刷新信息」后，将从门户读取当前账号信息。")
+                        .muted()
+                        .text_sm();
+                });
+                return;
+            };
+
+            ui.card().w_fill().p(16).children(|ui| {
+                ui.row().w_fill().gap(14).items_center().children(|ui| {
+                    ui.image(&self.logo).size(48.0, 48.0);
+                    ui.column().gap(4).children(|ui| {
+                        ui.heading(if a.user_name.is_empty() { "未登录" } else { &a.user_name });
+                        ui.text(format_args!("账号 {} · {}", a.user_id, a.user_group))
+                            .muted()
+                            .text_sm();
+                    });
+                    ui.spacer();
+                    ui.badge(if a.synced { "计费信息已同步" } else { "计费信息同步中" })
+                        .when(a.synced, |b| b.success());
+                });
+            });
+
+            ui.text("套餐与账户").font_semibold().mt(12);
+            ui.grid(150).gap(10).mt(6).children(|ui| {
+                for (k, v) in [
+                    ("套餐", if a.user_package.is_empty() { "-" } else { &a.user_package }),
+                    ("余额", if a.account_fee.is_empty() { "同步中" } else { &a.account_fee }),
+                    ("剩余时长", if a.max_leaving_time.is_empty() { "同步中" } else { &a.max_leaving_time }),
+                    ("所属分组", if a.user_group.is_empty() { "-" } else { &a.user_group }),
+                ] {
+                    ui.card().children(|ui| {
+                        ui.text(k).muted().text_sm();
+                        ui.text(v).font_semibold();
+                    });
+                }
+            });
+
+            ui.text("会话与网络标识").font_semibold().mt(12);
+            ui.card().w_fill().mt(6).children(|ui| {
+                for (k, v) in [
+                    ("登录 IP", &a.user_ip),
+                    ("终端 MAC", &a.user_mac),
+                    ("登录方式", &a.login_type),
+                    ("SSID", &a.ssid),
+                    ("AP MAC", &a.ap_mac),
+                    ("VLAN ID", &a.vlan_id),
+                    ("认证门户 IP", &a.portal_ip),
+                    ("认证后跳转", &a.user_url),
+                ] {
+                    ui.row().w_fill().py(4).gap(8).children(|ui| {
+                        ui.text(k).muted().text_sm().w(110.0);
+                        ui.text(if v.is_empty() { "-" } else { v }).mono().text_sm();
+                    });
+                }
+            });
+        });
+    }
+
+    fn devices(&mut self, ui: &mut Ui<'_>, snap: &Snapshot) {
+        let s = self.school().clone();
+        ui.scroll().w_fill().h_fill().px(16).children(|ui| {
+            ui.text("本机当前会话").font_semibold();
+            let a = snap.account.as_ref();
+            let get = |k: &str| -> &str {
+                a.and_then(|x| match k {
+                    "ip" => Some(x.user_ip.as_str()),
+                    "mac" => Some(x.user_mac.as_str()),
+                    "ssid" => Some(x.ssid.as_str()),
+                    "ap" => Some(x.ap_mac.as_str()),
+                    "vlan" => Some(x.vlan_id.as_str()),
+                    "type" => Some(x.login_type.as_str()),
+                    "mab" => Some(x.mab_allowed.as_str()),
+                    "mabmax" => Some(x.mab_max_count.as_str()),
+                    _ => None,
+                }).unwrap_or("-")
+            };
+            ui.card().w_fill().mt(6).children(|ui| {
+                for (k, v) in [
+                    ("登录 IP", get("ip")),
+                    ("终端 MAC", get("mac")),
+                    ("SSID", get("ssid")),
+                    ("接入 AP", get("ap")),
+                    ("VLAN", get("vlan")),
+                    ("登录方式", get("type")),
+                    ("MAB 绑定许可", get("mab")),
+                    ("MAB 上限", get("mabmax")),
+                ] {
+                    ui.row().w_fill().py(3).gap(8).children(|ui| {
+                        ui.text(k).muted().text_sm().w(110.0);
+                        ui.text(if v.is_empty() { "-" } else { v }).mono().text_sm();
+                    });
+                }
+            });
+
+            ui.text("同账号登录活动").font_semibold().mt(12);
+            ui.card().w_fill().mt(6).children(|ui| {
+                let events = a.map(|x| x.events.as_slice()).unwrap_or(&[]);
+                if events.is_empty() {
+                    ui.text("暂无同账号抢占/登录提示。").muted().text_sm();
+                } else {
+                    let dot_color = ui.theme().warning;
+                    for ev in events {
+                        ui.row().w_fill().gap(8).py(4).children(|ui| {
+                            ui.text("●").text_color(dot_color);
+                            ui.text(ev).text_sm();
+                        });
+                    }
+                }
+            });
+
+            ui.card().w_fill().mt(12).children(|ui| {
+                ui.text("关于多设备管理").font_semibold();
+                ui.text("当前学校门户（锐捷 SAM+ ePortal）未开放「查询同账号在线设备列表」或「远程下线指定设备」的接口，本应用不会伪造不存在的设备清单。检测到同账号其他设备登录/抢占时，会在上方显示门户下发的事件与对方 IP。完整在线终端管理请使用学校自助服务。")
+                    .muted()
+                    .text_sm();
+                if s.device_api.is_some() {
+                    ui.text("该校已配置设备查询接口，后续版本可直接展示设备列表。").muted().text_sm();
+                }
+                ui.row().gap(8).mt(10).children(|ui| {
+                    ui.button("打开学校自助服务").primary().clicked().then(|| open_url(&s.self_service));
+                    ui.button("刷新设备信息").clicked().then(|| {
+                        if let Some(w) = &self.worker {
+                            w.send(Cmd::RefreshAccount);
+                        }
+                    });
+                });
+            });
+        });
+    }
+
+    fn history(&mut self, ui: &mut Ui<'_>, snap: &Snapshot) {
+        let all = &snap.history;
+        let (evicted, expired, link) = all.iter().fold((0, 0, 0), |mut acc, e| {
+            match e.cause {
+                Cause::Evicted => acc.0 += 1,
+                Cause::SessionExpired => acc.1 += 1,
+                Cause::LinkDown => acc.2 += 1,
+            }
+            acc
+        });
+        let filters: [(Option<Cause>, &str, usize); 4] = [
+            (None, "全部", all.len()),
+            (Some(Cause::Evicted), "被挤掉", evicted),
+            (Some(Cause::SessionExpired), "自动失活", expired),
+            (Some(Cause::LinkDown), "链路中断", link),
+        ];
+
+        ui.scroll().w_fill().h_fill().px(16).py(8).children(|ui| {
+            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                ui.text("断线记录").font_semibold();
+                ui.spacer();
+                ui.text(format_args!(
+                    "共 {} 条 · 持久化保存，重启不丢失",
+                    all.len()
+                ))
+                .muted()
+                .text_sm();
+            });
+
+            ui.row().w_fill().gap(6).mt(8).children(|ui| {
+                for (cause, name, count) in filters {
+                    let active = self.history_filter == cause;
+                    let mut b = ui.button(format!("{name} ({count})")).small();
+                    b = if active { b.primary() } else { b.ghost() };
+                    if b.clicked() {
+                        self.history_filter = cause;
+                        self.clear_armed = false;
+                    }
+                }
+                ui.spacer();
+                let label = if self.clear_armed { "再次点击确认清空" } else { "清空记录" };
+                if ui.button(label).small().danger().clicked() {
+                    if self.clear_armed {
+                        self.clear_armed = false;
+                        if let Some(w) = &self.worker {
+                            w.send(Cmd::ClearHistory);
+                        }
+                        self.toast = Some("断线记录已清空".into());
+                    } else {
+                        self.clear_armed = true;
+                        self.toast = Some("请再点一次「再次点击确认清空」".into());
+                    }
+                }
+            });
+
+            ui.card().w_fill().mt(10).p(12).children(|ui| {
+                ui.text("判定口径").font_semibold();
+                ui.text("「被其他设备挤掉」仅在门户下发同账号抢占/强制下线证据时认定；其余门户拦截归为「会话自动失活」（网关定时下线、计费到期或会话超时）；外网完全不可达归为「链路中断」。本机登录挤下线其他设备只会写入运行日志，不会误记为自身断线。")
+                    .muted()
+                    .text_sm();
+            });
+
+            let shown: Vec<_> = all
+                .iter()
+                .filter(|e| self.history_filter.map(|c| e.cause == c).unwrap_or(true))
+                .collect();
+            if shown.is_empty() {
+                ui.card().w_fill().mt(10).p(16).children(|ui| {
+                    ui.text("暂无断线记录").font_semibold();
+                    ui.text("守护进程确认在线后，后续发生的每次断线都会记录原因、门户证据、离线时长与自愈结果。")
+                        .muted()
+                        .text_sm();
+                });
+            } else {
+                for ev in shown {
+                    disconnect_card(ui, ev, &snap.label);
+                }
+            }
+        });
+    }
+
+    fn settings(&mut self, ui: &mut Ui<'_>) {
+        let snap = self.worker.as_ref().map(|w| w.snapshot()).unwrap_or_default();
+        let probe_cd = fmt_countdown(snap.next_probe_at);
+        let keepalive_cd = fmt_countdown(snap.next_keepalive_at);
+        ui.scroll().w_fill().h_fill().px(16).children(|ui| {
+            let s = self.school().clone();
+            ui.card().w_fill().children(|ui| {
+                ui.text("当前调度状态").font_semibold();
+                ui.text(format_args!(
+                    "{} · 下次探测 {probe_cd}（间隔 {}s）· 下次保活 {keepalive_cd}（周期 {}s）· 认证冷却 {} · 近 5 分钟认证 {}/{} 次 · 已守护 {}",
+                    probe_mode_label(snap.probe_mode, snap.failures),
+                    snap.probe_total_sec,
+                    self.cfg.keepalive_interval_sec,
+                    fmt_countdown(snap.auth_cooldown_at),
+                    snap.auth_window_count,
+                    self.cfg.auth_window_max,
+                    fmt_duration(snap.uptime_sec.saturating_add(snap.started_at.elapsed().as_secs())),
+                ))
+                .muted()
+                .text_sm();
+            });
+
+            ui.card().w_fill().mt(10).children(|ui| {
+                ui.text("学校档案").font_semibold();
+                ui.row().w_fill().gap(12).items_center().mt(6).children(|ui| {
+                    ui.image(&self.logo).size(40.0, 40.0);
+                    ui.column().gap(2).children(|ui| {
+                        ui.text(s.name).font_semibold();
+                        ui.text(format_args!("认证协议 {} · 校徽来源 {}", s.auth_mode, s.logo_source))
+                            .muted()
+                            .text_sm();
+                    });
+                    ui.spacer();
+                    if ui.button("复制 Agent 提示词").ghost().small().clicked() {
+                        self.prompt_copied = icons::copy_to_clipboard(prompt::AGENT_SETUP_PROMPT);
+                        self.toast = Some(if self.prompt_copied {
+                            "Agent 自动配置提示词已复制".into()
+                        } else {
+                            "剪贴板不可用，请打开 dist/AGENT_SETUP_PROMPT.txt 复制".into()
+                        });
+                    }
+                    if ui.button("一键重启").ghost().small().clicked() {
+                        self.pending_restart = true;
+                    }
+                    ui.button("切换学校").ghost().small().clicked().then(|| {
+                        self.cfg.school_onboarded = false;
+                        self.picker_mode = PickerMode::List;
+                        let _ = self.cfg.save();
+                    });
+                });
+            });
+
+            ui.card().w_fill().mt(10).children(|ui| {
+                ui.text("校园网账号").font_semibold();
+                ui.row().w_fill().gap(8).children(|ui| {
+                    ui.text_input(&mut self.draft.username).placeholder("学号 / 校园网账号");
+                    ui.button(if self.show_pwd { "隐藏密码" } else { "显示密码" })
+                        .ghost()
+                        .clicked()
+                        .then(|| self.show_pwd = !self.show_pwd);
+                });
+                if self.show_pwd {
+                    ui.text_input(&mut self.draft.password).placeholder("校园网密码");
+                } else {
+                    ui.text("••••••••（点击「显示密码」可查看或修改）").muted().text_sm();
+                }
+                ui.text("门户地址").mt(8);
+                ui.text_input(&mut self.draft.portal_base).placeholder(s.portal_base);
+                ui.text("备用认证链接（无跳转时兜底）").mt(8);
+                ui.text_input(&mut self.draft.portal_url).mono();
+            });
+
+            ui.card().w_fill().mt(10).children(|ui| {
+                ui.text("探测与自愈流程").font_semibold();
+                ui.checkbox(&mut self.draft.enabled, "启用自动感知与自愈");
+                ui.text("外网探测目标（每行一个，仅 HTTP）").mt(8);
+                ui.text_input(&mut self.targets_text).multiline(3).mono().max_rows(3);
+                ui.text("在线判据（响应中包含的文本）").mt(8);
+                ui.text_input(&mut self.draft.online_marker);
+
+                ui.row().w_fill().gap(12).mt(10).children(|ui| {
+                    ui.column().w_fill().children(|ui| {
+                        ui.text("在线探测间隔（秒）").text_sm().muted();
+                        ui.number_input(&mut self.draft.idle_interval_sec, 5..=3600);
+                    });
+                    ui.column().w_fill().children(|ui| {
+                        ui.text("离线重试间隔（秒）").text_sm().muted();
+                        ui.number_input(&mut self.draft.offline_interval_sec, 2..=300);
+                    });
+                    ui.column().w_fill().children(|ui| {
+                        ui.text("退避上限（秒）").text_sm().muted();
+                        ui.number_input(&mut self.draft.max_backoff_sec, 3..=900);
+                    });
+                });
+                ui.row().w_fill().gap(12).mt(8).children(|ui| {
+                    ui.column().w_fill().children(|ui| {
+                        ui.text("探针超时（秒）").text_sm().muted();
+                        ui.number_input(&mut self.draft.timeout_sec, 1..=20);
+                    });
+                    ui.column().w_fill().children(|ui| {
+                        ui.text("最大连续失败").text_sm().muted();
+                        ui.number_input(&mut self.draft.max_failures, 1u32..=50);
+                    });
+                    ui.column().w_fill().children(|ui| {
+                        ui.text("日志保留条数").text_sm().muted();
+                        ui.number_input(&mut self.draft.log_limit, 20..=500);
+                    });
+                });
+                ui.text("防封策略").font_semibold().mt(10);
+                ui.text("外网探针与认证分离，认证另受最小间隔、频次窗口、指数退避与随机抖动保护。")
+                    .muted()
+                    .text_sm();
+                ui.row().w_fill().gap(12).mt(6).children(|ui| {
+                    ui.column().w_fill().children(|ui| {
+                        ui.text("最小认证间隔（秒）").text_sm().muted();
+                        ui.number_input(&mut self.draft.auth_cooldown_sec, 5..=600);
+                    });
+                    ui.column().w_fill().children(|ui| {
+                        ui.text("5 分钟内认证上限").text_sm().muted();
+                        ui.number_input(&mut self.draft.auth_window_max, 2u32..=30);
+                    });
+                    ui.column().w_fill().children(|ui| {
+                        ui.text("调度随机抖动").text_sm().muted();
+                        ui.checkbox(&mut self.draft.jitter, "开启（0~10% 延迟）");
+                    });
+                });
+            });
+
+            ui.card().w_fill().mt(10).children(|ui| {
+                ui.text("会话保活与外观").font_semibold();
+                ui.checkbox(&mut self.draft.keepalive, "在线时定期保活（同时刷新账号元信息）");
+                ui.row().w_fill().gap(12).mt(6).children(|ui| {
+                    ui.column().w_fill().children(|ui| {
+                        ui.text("保活间隔（秒）").text_sm().muted();
+                        ui.number_input(&mut self.draft.keepalive_interval_sec, 60..=7200)
+                            .disabled(!self.draft.keepalive);
+                    });
+                    ui.column().w_fill().children(|ui| {
+                        ui.text("外观").text_sm().muted();
+                        ui.select(
+                            &mut self.draft.appearance,
+                            &[(0, "跟随系统"), (1, "浅色"), (2, "深色")],
+                        );
+                    });
+                });
+                ui.checkbox(&mut self.draft.reduce_motion, "关闭动效（进一步降低 CPU 消耗）");
+                ui.checkbox(&mut self.draft.notify, "断线与自愈成功时发送 Windows 系统通知");
+                let mut auto = autostart_enabled();
+                if ui.checkbox(&mut auto, "登录 Windows 时自动后台启动").changed() {
+                    match set_autostart(auto) {
+                        Ok(()) => self.toast = Some(if auto { "已设置开机自启" } else { "已取消开机自启" }.into()),
+                        Err(e) => self.toast = Some(format!("设置自启失败：{e}")),
+                    }
+                }
+            });
+
+            ui.row().w_fill().gap(8).mt(12).children(|ui| {
+                if ui.button("保存配置并生效").primary().clicked() {
+                    let mut cfg = self.draft.clone();
+                    cfg.check_targets = self
+                        .targets_text
+                        .lines()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    let cfg = clamp(cfg);
+                    if cfg.check_targets.is_empty() {
+                        self.toast = Some("至少保留一个探测目标".into());
+                    } else {
+                        self.save_cfg(cfg);
+                    }
+                }
+                if ui.button("恢复当前值").clicked() {
+                    self.draft = self.cfg.clone();
+                    self.targets_text = self.cfg.check_targets.join("\n");
+                }
+                if ui.button("重置为默认").ghost().clicked() {
+                    self.draft = clamp(Config::default());
+                    self.targets_text = self.draft.check_targets.join("\n");
+                }
+            });
+        });
+    }
+
+    fn logs(&mut self, ui: &mut Ui<'_>, snap: &Snapshot) {
+        ui.column().w_fill().h_fill().px(16).py(8).children(|ui| {
+            ui.row().w_fill().gap(8).mb(8).children(|ui| {
+                ui.text(format_args!("最近 {} 条（最多 {} 条）", snap.logs.len(), self.cfg.log_limit))
+                    .muted();
+                ui.spacer();
+                if ui.button("立即重连").small().primary().clicked() {
+                    if let Some(w) = &self.worker {
+                        w.send(Cmd::Reconnect);
+                    }
+                }
+            });
+            let text = snap.logs.join("\n");
+            ui.scroll().w_fill().h_fill().p(12).bg(Color::hex(0x0F172A)).rounded_md().children(|ui| {
+                ui.text(if text.is_empty() { "暂无日志" } else { &text })
+                    .mono()
+                    .text_sm()
+                    .text_color(Color::hex(0xCBD5E1));
+            });
+        });
+    }
+}
+
+fn disconnect_card(ui: &mut Ui<'_>, ev: &DisconnectEvent, current_label: &str) {
+    ui.card().w_fill().mt(8).p(12).children(|ui| {
+        ui.row().w_fill().items_center().gap(8).children(|ui| {
+            match ev.cause {
+                Cause::Evicted => {
+                    ui.badge(&ev.label).danger();
+                }
+                Cause::SessionExpired => {
+                    ui.badge(&ev.label).warning();
+                }
+                Cause::LinkDown => {
+                    ui.badge(&ev.label);
+                }
+            }
+            ui.text(format_args!("#{} · {}", ev.id, ev.started_at))
+                .mono()
+                .text_sm();
+            ui.spacer();
+            if let Some(sec) = ev.offline_sec {
+                ui.badge(format!("离线 {}", fmt_duration(sec)));
+            } else {
+                ui.badge(format!("进行中 · {current_label}")).warning();
+            }
+        });
+        ui.text(&ev.detail).mt(6).text_sm();
+        if !ev.evidence.is_empty() {
+            ui.text(format_args!("门户证据：{}", ev.evidence))
+                .mt(4)
+                .muted()
+                .text_sm();
+        }
+        ui.text(if let Some(at) = &ev.recovered_at {
+            format!("恢复于 {at} · {}", ev.heal)
+        } else {
+            "尚未恢复，守护进程正在自愈".into()
+        })
+        .mt(4)
+        .muted()
+        .text_sm();
+    });
+}
+
+fn arg_value(args: &[String], prefix: &str) -> Option<String> {
+    args.iter().find_map(|a| a.strip_prefix(prefix).map(str::to_string))
+}
+
+fn tab_from_arg(args: &[String], fallback: Tab) -> Tab {
+    match arg_value(args, "--tab=").as_deref() {
+        Some("overview") => Tab::Overview,
+        Some("account") => Tab::Account,
+        Some("devices") => Tab::Devices,
+        Some("history") => Tab::History,
+        Some("settings") => Tab::Settings,
+        Some("logs") => Tab::Logs,
+        _ => fallback,
+    }
+}
+
+fn default_tab(ui: &UiState) -> Tab {
+    match ui.tab.as_str() {
+        "account" => Tab::Account,
+        "devices" => Tab::Devices,
+        "history" => Tab::History,
+        "settings" => Tab::Settings,
+        "logs" => Tab::Logs,
+        _ => Tab::Overview,
+    }
+}
+
+/// GUI 子系统程序仍需让命令行模式（--check/--account/--reconnect）输出可见，
+/// 但不为普通双击创建任何控制台窗口。
+#[cfg(windows)]
+fn attach_console_for_cli() {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(process_id: u32) -> i32;
+        fn AllocConsole() -> i32;
+        fn CreateFileW(
+            name: *const u16,
+            access: u32,
+            share: u32,
+            sec: *const c_void,
+            disp: u32,
+            flags: u32,
+            tmpl: *mut c_void,
+        ) -> *mut c_void;
+        fn SetStdHandle(n: u32, h: *mut c_void) -> i32;
+    }
+    unsafe {
+        if AttachConsole(0xFFFFFFFF) == 0 {
+            AllocConsole();
+        }
+        let name: Vec<u16> = "CONOUT$\0".encode_utf16().collect();
+        let h = CreateFileW(
+            name.as_ptr(),
+            0xC0000000, // GENERIC_READ | GENERIC_WRITE
+            0x00000003, // FILE_SHARE_READ | FILE_SHARE_WRITE
+            std::ptr::null(),
+            4,          // OPEN_EXISTING
+            0x00000080, // FILE_ATTRIBUTE_NORMAL
+            std::ptr::null_mut(),
+        );
+        if !h.is_null() && h != (-1isize) as *mut c_void {
+            SetStdHandle(11, h); // STD_OUTPUT_HANDLE
+            SetStdHandle(13, h); // STD_ERROR_HANDLE
+        }
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let cfg = clamp(Config::load());
+    let args: Vec<String> = std::env::args().collect();
+    let all_schools = schools::load_all();
+    #[cfg(windows)]
+    if args.iter().any(|a| {
+        a == "--check" || a == "--account" || a == "--reconnect" || a == "--notify-test"
+            || a.starts_with("--select-school=")
+    }) {
+        attach_console_for_cli();
+    }
+
+    // 同步导出可复制的 Agent 自动配置提示词
+    {
+        let dir = config::data_dir();
+        let path = dir.join(prompt::AGENT_PROMPT_FILE);
+        if std::fs::read_to_string(&path).map(|s| s != prompt::AGENT_SETUP_PROMPT).unwrap_or(true) {
+            let _ = std::fs::write(path, prompt::AGENT_SETUP_PROMPT);
+        }
+    }
+
+    if let Some(id) = arg_value(&args, "--select-school=") {
+        let mut c = cfg;
+        if !c.apply_school(&id, &all_schools) {
+            return Err(format!("暂未适配学校：{id}").into());
+        }
+        c.save()?;
+        println!("已选择学校：{}", schools::find(&all_schools, &id).unwrap().name);
+        return Ok(());
+    }
+    // 命令行工具需在单实例互斥之前处理，否则守护进程运行时 --check/--reconnect 会被静默转发
+    if args.iter().any(|a| a == "--check") {
+        let (status, qs, detail) = net::probe(&cfg);
+        println!("状态={status:?} | {detail} | queryString={}", if qs.is_empty() { "无" } else { "有" });
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--reconnect") {
+        let (_, qs, _) = net::probe(&cfg);
+        match net::login(&cfg, &qs) {
+            Ok(msg) => println!("认证成功：{msg}"),
+            Err(e) => println!("认证失败：{e}"),
+        }
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--account") {
+        match net::get_online_info(&cfg) {
+            Ok((_, a)) => println!(
+                "姓名={} 账号={} 分组={} IP={} MAC={} 套餐={} 余额={} 到期={} 同步={} 事件={:?}",
+                a.user_name, a.user_id, a.user_group, a.user_ip, a.user_mac,
+                a.user_package, a.account_fee, a.max_leaving_time, a.synced, a.events
+            ),
+            Err(e) => println!("获取账号信息失败：{e}"),
+        }
+        return Ok(());
+    }
+    // 系统通知自检：不进入守护界面，仅验证 Toast 通道是否可用
+    if args.iter().any(|a| a == "--notify-test") {
+        notify::init_app_id();
+        let ok = notify::toast("校园网自愈守护", "通知自检：断线与自动自愈提醒已启用");
+        println!("系统通知自检：{}", if ok { "成功" } else { "失败" });
+        return Ok(());
+    }
+    // 安装器调用：写入带 AUMID 的开始菜单快捷方式，保证 Toast 权限
+    if args.iter().any(|a| a == "--register-shortcut") {
+        notify::register_shortcut();
+        return Ok(());
+    }
+
+    // 启动器：按当前学校准备对应校徽的专属 exe，保证进程图标与学校一致
+    if let Some(profile) = schools::find(&all_schools, &cfg.school_id) {
+        if let Some(school_exe) = icons::ensure_school_exe(profile) {
+            let mut cmd = std::process::Command::new(school_exe);
+            cmd.args(&args[1..]);
+            cmd.spawn()?;
+            return Ok(());
+        }
+    }
+
+    let instance = match SingleInstance::acquire("com.campusguard.singleton") {
+        Ok(Acquired::Held(i)) => Some(i),
+        Ok(Acquired::Forwarded) => return Ok(()),
+        Err(e) => {
+            eprintln!("单实例检测异常，继续启动：{e}");
+            None
+        }
+    };
+    let minimized = args.iter().any(|a| a == "--minimized");
+    let default_tab = default_tab(&UiState::load());
+    let app = GuardApp::new(instance, cfg, minimized, tab_from_arg(&args, default_tab));
+    cpui::run_in_background(app.options(), app)?;
+    Ok(())
+}

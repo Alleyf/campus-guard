@@ -1,0 +1,17 @@
+/target/
+/assets/hust_logo_96.*
+/assets/hust_logo_512.png
+/assets/hust_urongda_1024.png
+/assets/app.miora
+/dist/campus_guard.exe
+/dist/campus_guard_*.exe
+/dist/*.zip
+/dist/*-Setup.exe
+/dist/config.json
+/dist/guard_state.json
+/dist/ui_state.json
+/dist/disconnect_history.json
+/dist/schools.json
+/dist/schools/
+/dist/assets/
+*.log

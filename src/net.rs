@@ -1,0 +1,694 @@
+use crate::config::Config;
+use num_bigint::BigUint;
+use serde::{Deserialize, Serialize};
+use std::io::{Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::time::Duration;
+
+pub const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) CampusGuard/1.0";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NetStatus {
+    Online,
+    Portal,
+    LinkDown,
+}
+
+#[derive(Clone, Debug)]
+pub struct HttpResp {
+    pub status: u16,
+    pub location: String,
+    pub cookie: String,
+    pub body: Vec<u8>,
+}
+
+fn parse_url(url: &str) -> Result<(String, u16, String), String> {
+    let rest = url
+        .strip_prefix("http://")
+        .ok_or_else(|| "仅支持 http:// 地址（门户为纯 HTTP）".to_string())?;
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    let (host, port) = match authority.rfind(':') {
+        Some(i) => (
+            &authority[..i],
+            authority[i + 1..].parse::<u16>().map_err(|_| "端口无效".to_string())?,
+        ),
+        None => (authority, 80),
+    };
+    if host.is_empty() {
+        return Err("主机名缺失".into());
+    }
+    Ok((host.to_string(), port, path.to_string()))
+}
+
+/// 极简 HTTP/1.1 客户端：只依赖 std，按需读取，不做 TLS，零后台线程
+pub fn http_req(
+    url: &str,
+    method: &str,
+    body: &[u8],
+    extra: &[(&str, &str)],
+    timeout: Duration,
+    max_body: usize,
+) -> Result<HttpResp, String> {
+    let (host, port, path) = parse_url(url)?;
+    let addr = (host.as_str(), port)
+        .to_socket_addrs()
+        .map_err(|e| format!("DNS 失败: {e}"))?
+        .next()
+        .ok_or_else(|| "无法解析地址".to_string())?;
+    let mut stream = TcpStream::connect_timeout(&addr, timeout)
+        .map_err(|e| format!("连接失败: {e}"))?;
+    stream.set_read_timeout(Some(timeout)).ok();
+    stream.set_write_timeout(Some(timeout)).ok();
+    let mut req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {ua}\r\nAccept: */*\r\nConnection: close\r\n",
+        ua = UA
+    );
+    if !body.is_empty() {
+        req.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    for (k, v) in extra {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).map_err(|e| format!("发送失败: {e}"))?;
+    if !body.is_empty() {
+        stream.write_all(body).map_err(|e| format!("发送失败: {e}"))?;
+    }
+
+    let mut raw = Vec::with_capacity(2048);
+    let mut buf = [0u8; 2048];
+    let header_end = loop {
+        let n = stream.read(&mut buf).map_err(|e| format!("读取失败: {e}"))?;
+        if n == 0 {
+            return Err("空响应".into());
+        }
+        raw.extend_from_slice(&buf[..n]);
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        if raw.len() > 32768 {
+            return Err("响应头过大".into());
+        }
+    };
+    let head = String::from_utf8_lossy(&raw[..header_end]);
+    let mut lines = head.lines();
+    let status = lines
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0);
+    let mut location = String::new();
+    let mut cookie = String::new();
+    let mut chunked = false;
+    let mut content_length: Option<usize> = None;
+    for line in lines {
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("location:") {
+            location = line[10..].trim().to_string();
+        } else if lower.starts_with("set-cookie:") {
+            if let Some(v) = line[11..].split(';').next() {
+                if v.starts_with("JSESSIONID=") {
+                    cookie = v.trim().to_string();
+                }
+            }
+        } else if lower.contains("transfer-encoding: chunked") {
+            chunked = true;
+        } else if let Some(v) = lower.strip_prefix("content-length:") {
+            content_length = v.trim().parse().ok();
+        }
+    }
+
+    let mut data = raw[header_end..].to_vec();
+    if max_body > 0 {
+        let limit = content_length.map(|n| n.min(max_body)).unwrap_or(max_body);
+        while data.len() < limit {
+            match stream.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => data.extend_from_slice(&buf[..n.min(limit - data.len())]),
+                Err(_) => break,
+            }
+        }
+        if chunked {
+            data = decode_chunked(&data);
+        }
+        if data.len() > max_body {
+            data.truncate(max_body);
+        }
+    }
+    Ok(HttpResp { status, location, cookie, body: data })
+}
+
+fn decode_chunked(input: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while pos < input.len() {
+        let line_end = match input[pos..].windows(2).position(|w| w == b"\r\n") {
+            Some(i) => pos + i,
+            None => break,
+        };
+        let size_str = String::from_utf8_lossy(&input[pos..line_end]);
+        let size = match usize::from_str_radix(size_str.trim().split(';').next().unwrap_or(""), 16) {
+            Ok(n) => n,
+            Err(_) => break,
+        };
+        pos = line_end + 2;
+        if size == 0 {
+            break;
+        }
+        if pos + size > input.len() {
+            out.extend_from_slice(&input[pos..]);
+            break;
+        }
+        out.extend_from_slice(&input[pos..pos + size]);
+        pos += size + 2;
+    }
+    out
+}
+
+pub fn enc_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+pub fn dq(s: &str) -> String {
+    enc_component(&enc_component(s))
+}
+
+pub fn query_from_url(url: &str) -> String {
+    let q = match url.split_once('?') {
+        Some((_, rest)) => rest.split('#').next().unwrap_or(""),
+        None => "",
+    };
+    if q.contains("wlanuserip=") || q.contains("nasip=") {
+        q.to_string()
+    } else {
+        String::new()
+    }
+}
+
+pub fn param_from_query(query: &str, key: &str) -> String {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return v.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+/// 复刻门户 security.js 的 RSAUtils.encryptedString（无 PKCS#1 填充）
+pub fn rsa_encrypt(plain: &str, exp_hex: &str, mod_hex: &str) -> Result<String, String> {
+    let n = BigUint::parse_bytes(mod_hex.as_bytes(), 16)
+        .ok_or_else(|| "公钥模数无效".to_string())?;
+    let e = BigUint::parse_bytes(exp_hex.as_bytes(), 16)
+        .ok_or_else(|| "公钥指数无效".to_string())?;
+    let chunk_size = 2 * ((((n.bits() + 15) / 16) as usize).saturating_sub(1));
+    if chunk_size == 0 {
+        return Err("公钥长度异常".into());
+    }
+    let chars: Vec<u16> = plain.encode_utf16().collect();
+    let mut blocks = Vec::new();
+    for chunk in chars.chunks(chunk_size) {
+        let mut padded = chunk.to_vec();
+        padded.resize(chunk_size, 0);
+        let bytes: Vec<u8> = padded.iter().rev().map(|&c| c as u8).collect();
+        let m = BigUint::from_bytes_be(&bytes);
+        let c = m.modpow(&e, &n);
+        let width = (((c.bits() + 15) / 16) * 4) as usize;
+        blocks.push(format!("{:0width$x}", c, width = width));
+    }
+    Ok(blocks.join(" "))
+}
+
+/// 一次轻量探测：返回 (状态, 门户 queryString, 描述)
+pub fn probe(cfg: &Config) -> (NetStatus, String, String) {
+    let timeout = Duration::from_secs(cfg.timeout_sec);
+    for target in &cfg.check_targets {
+        if let Ok(resp) = http_req(target, "GET", &[], &[], timeout, 512) {
+            let body_lower = String::from_utf8_lossy(&resp.body).to_ascii_lowercase();
+            let q = query_from_url(&resp.location);
+            let is_portal = !q.is_empty()
+                || resp.location.contains("eportal")
+                || body_lower.contains("eportal")
+                || resp.body.windows(6).any(|w| w == "上网认证".as_bytes());
+            if is_portal {
+                return (NetStatus::Portal, q, "被认证门户拦截".into());
+            }
+            if resp.status == 200 {
+                return (NetStatus::Online, String::new(), format!("出口正常 · {target}"));
+            }
+        }
+    }
+    // 外网不可达时，看门户本身是否可达
+    let portal = format!("{}index.jsp", cfg.portal_base);
+    if let Ok(resp) = http_req(&portal, "GET", &[], &[], timeout, 256) {
+        return (
+            NetStatus::Portal,
+            query_from_url(&resp.location),
+            "外网不通但门户可达".into(),
+        );
+    }
+    (NetStatus::LinkDown, String::new(), "链路/DNS 暂不可达".into())
+}
+
+fn json_str(v: &serde_json::Value, key: &str) -> String {
+    v.get(key)
+        .and_then(|x| x.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
+pub fn login(cfg: &Config, query_string: &str) -> Result<String, String> {
+    let qs = if query_string.is_empty() {
+        query_from_url(&cfg.portal_url)
+    } else {
+        query_string.to_string()
+    };
+    if qs.is_empty() {
+        return Err("缺少 queryString（请手动访问一次门户以刷新备用链接）".into());
+    }
+    let base = cfg.portal_base.trim_end_matches('/').to_string() + "/";
+    let timeout = Duration::from_secs(cfg.timeout_sec);
+    let index_url = format!("{base}index.jsp?{qs}");
+    let index_resp = http_req(&index_url, "GET", &[], &[], timeout, 256)?;
+    let pi_body = format!("queryString={}", dq(&qs));
+    let pi = http_req(
+        &format!("{base}InterFace.do?method=pageInfo"),
+        "POST",
+        pi_body.as_bytes(),
+        &[
+            ("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8"),
+            ("Referer", &index_url),
+            ("Cookie", &index_resp.cookie),
+        ],
+        timeout,
+        16384,
+    )?;
+    let pi_json: serde_json::Value = serde_json::from_slice(&pi.body)
+        .map_err(|_| "pageInfo 响应解析失败".to_string())?;
+    let enc = json_str(&pi_json, "passwordEncrypt").eq_ignore_ascii_case("true");
+    let password = if enc {
+        let mac = param_from_query(&qs, "mac");
+        let mac = if mac.is_empty() { "111111111".to_string() } else { mac };
+        let raw = format!("{}>{}", cfg.password, mac);
+        let reversed: String = raw.chars().rev().collect();
+        rsa_encrypt(
+            &reversed,
+            &json_str(&pi_json, "publicKeyExponent"),
+            &json_str(&pi_json, "publicKeyModulus"),
+        )?
+    } else {
+        cfg.password.clone()
+    };
+    let service = json_str(&pi_json, "service");
+
+    let body = [
+        ("userId", dq(&cfg.username)),
+        ("password", dq(&password)),
+        ("service", dq(&service)),
+        ("queryString", dq(&qs)),
+        ("operatorPwd", String::new()),
+        ("operatorUserId", String::new()),
+        ("validcode", String::new()),
+        ("passwordEncrypt", dq(if enc { "true" } else { "false" })),
+    ]
+    .iter()
+    .map(|(k, v)| format!("{k}={v}"))
+    .collect::<Vec<_>>()
+    .join("&");
+
+    let resp = http_req(
+        &format!("{base}InterFace.do?method=login"),
+        "POST",
+        body.as_bytes(),
+        &[
+            ("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8"),
+            ("Referer", &index_url),
+            ("Cookie", &index_resp.cookie),
+        ],
+        timeout,
+        16384,
+    )?;
+    let res: serde_json::Value = serde_json::from_slice(&resp.body)
+        .map_err(|_| "登录响应解析失败".to_string())?;
+    if json_str(&res, "result").eq_ignore_ascii_case("success") {
+        let msg = json_str(&res, "message");
+        Ok(if msg.is_empty() { "认证成功".into() } else { msg })
+    } else {
+        let msg = json_str(&res, "message");
+        Err(if msg.is_empty() { "认证被拒绝".into() } else { msg })
+    }
+}
+
+/// 当前在线账号的元信息（来自门户 getOnlineUserInfo）
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct AccountInfo {
+    pub user_name: String,
+    pub user_id: String,
+    pub user_group: String,
+    pub user_package: String,
+    pub account_fee: String,
+    pub max_leaving_time: String,
+    pub user_ip: String,
+    pub user_mac: String,
+    pub login_type: String,
+    pub ssid: String,
+    pub ap_mac: String,
+    pub vlan_id: String,
+    pub portal_ip: String,
+    pub welcome_tip: String,
+    pub user_url: String,
+    pub mab_allowed: String,
+    pub mab_max_count: String,
+    /// 门户下发的同账号/设备相关事件，例如"另一台同用户名设备被抢占下线"
+    pub events: Vec<String>,
+    /// 计费与到期信息是否已由 RADIUS 同步完成
+    pub synced: bool,
+}
+
+fn post_json(url: &str, body: &str, timeout: Duration) -> Option<serde_json::Value> {
+    http_req(
+        url,
+        "POST",
+        body.as_bytes(),
+        &[("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")],
+        timeout,
+        16384,
+    )
+    .ok()
+    .and_then(|r| serde_json::from_slice(&r.body).ok())
+}
+
+/// 门户通知分类：区分「本机被挤掉」与「本机登录挤掉另一台设备」
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EvictionSignal {
+    None,
+    SelfEvicted(String),
+    OtherDeviceEvicted(String),
+}
+
+fn clean_notice(s: &str) -> String {
+    let t: String = s
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    t.chars().take(180).collect()
+}
+
+/// 根据门户原文判断抢占方向；避免把「本机挤掉别人」误判成「本机被挤掉」
+pub fn classify_notice(text: &str) -> EvictionSignal {
+    let s = text.trim();
+    if s.is_empty() {
+        return EvictionSignal::None;
+    }
+    let self_markers = [
+        "您的账号已在其他",
+        "账号已在其他",
+        "已在其他设备",
+        "已在其他终端",
+        "已在另一台",
+        "被强制下线",
+        "被迫下线",
+        "被挤下线",
+        "被踢下线",
+        "被挤掉",
+        "重复登录",
+        "已被下线",
+        "当前会话已被",
+        "强制下线",
+        "账号被抢占",
+        "已被抢占",
+        "同账号登录冲突",
+        "同一账号只能",
+        "用户已在线",
+        "账号已在线",
+        "登录人数已达上限",
+        "在线数量已达上限",
+    ];
+    let other_prefix = ["另一台", "其他设备", "其他终端", "其他用户"];
+    let other_action = ["被抢占下线", "被强制下线", "被踢下线", "被挤下线", "下线"];
+    let is_other = other_prefix.iter().any(|k| s.contains(k))
+        && other_action.iter().any(|k| s.contains(k));
+    if is_other && !s.contains("您的账号") && !s.contains("本机") {
+        return EvictionSignal::OtherDeviceEvicted(clean_notice(s));
+    }
+    if self_markers.iter().any(|k| s.contains(k))
+        || (s.contains("被抢占下线") && !is_other)
+    {
+        return EvictionSignal::SelfEvicted(clean_notice(s));
+    }
+    EvictionSignal::None
+}
+
+fn notices_from_json(v: &serde_json::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let msg = json_str(v, "message");
+    if !msg.is_empty() {
+        out.push(msg);
+    }
+    let notify = json_str(v, "notify");
+    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&notify) {
+        if let Some(list) = parsed.as_array() {
+            for item in list {
+                if let Some(s) = item.as_str() {
+                    let t = s.trim();
+                    if !t.is_empty() {
+                        out.push(t.to_string());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 断线后向门户索取一次抢占/下线证据（单次小响应，不触发登录）
+pub fn disconnect_evidence(cfg: &Config, query_string: &str) -> (EvictionSignal, String) {
+    let base = cfg.portal_base.trim_end_matches('/').to_string() + "/";
+    let body = if query_string.is_empty() {
+        "userIndex=".to_string()
+    } else {
+        format!("queryString={}", dq(query_string))
+    };
+    let Some(info) = post_json(
+        &format!("{base}InterFace.do?method=getOnlineUserInfo"),
+        &body,
+        Duration::from_secs(cfg.timeout_sec.min(3)),
+    ) else {
+        return (EvictionSignal::None, String::new());
+    };
+    for notice in notices_from_json(&info) {
+        match classify_notice(&notice) {
+            EvictionSignal::SelfEvicted(text) => {
+                return (EvictionSignal::SelfEvicted(text), clean_notice(&notice));
+            }
+            EvictionSignal::OtherDeviceEvicted(text) => {
+                return (EvictionSignal::OtherDeviceEvicted(text), clean_notice(&notice));
+            }
+            EvictionSignal::None => {}
+        }
+    }
+    (EvictionSignal::None, String::new())
+}
+
+/// 查询当前在线会话，返回 (userIndex, 账号元信息)
+/// 门户在会话刚建立/恢复时可能短暂返回空 userIndex，内置多次轻量重试与 queryString 回退
+pub fn get_online_info(cfg: &Config) -> Result<(String, AccountInfo), String> {
+    get_online_info_with_retry(cfg, 4)
+}
+
+pub fn get_online_info_with_retry(
+    cfg: &Config,
+    attempts: u32,
+) -> Result<(String, AccountInfo), String> {
+    let base = cfg.portal_base.trim_end_matches('/').to_string() + "/";
+    let url = format!("{base}InterFace.do?method=getOnlineUserInfo");
+    let qs = query_from_url(&cfg.portal_url);
+    let timeout = Duration::from_secs(cfg.timeout_sec);
+    let mut last = "getOnlineUserInfo 无响应".to_string();
+    let mut best: Option<(String, AccountInfo)> = None;
+
+    for i in 0..attempts.max(1) {
+        // 首次用最轻的 userIndex=；若门户尚未同步会话，则携带 queryString 与门户会话凭证重试
+        let use_query = i > 0 && !qs.is_empty();
+        let body = if use_query {
+            format!("queryString={}", dq(&qs))
+        } else {
+            "userIndex=".to_string()
+        };
+        let (referer, cookie) = if use_query {
+            http_req(&format!("{base}index.jsp?{qs}"), "GET", &[], &[], timeout, 256)
+                .map(|r| (r.location, r.cookie))
+                .unwrap_or_default()
+        } else {
+            (String::new(), String::new())
+        };
+        let referer = if referer.is_empty() {
+            format!("{base}index.jsp?{qs}")
+        } else {
+            referer
+        };
+        let mut extra: Vec<(&str, &str)> =
+            vec![("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")];
+        if use_query {
+            extra.push(("Referer", &referer));
+            if !cookie.is_empty() {
+                extra.push(("Cookie", &cookie));
+            }
+        }
+        let info = match http_req(&url, "POST", body.as_bytes(), &extra, timeout, 16384) {
+            Ok(r) => serde_json::from_slice::<serde_json::Value>(&r.body)
+                .map_err(|_| "getOnlineUserInfo 响应解析失败".to_string()),
+            Err(e) => Err(format!("getOnlineUserInfo 请求失败：{e}")),
+        };
+        let info = match info {
+            Ok(v) => v,
+            Err(e) => {
+                last = e;
+                if i + 1 < attempts.max(1) {
+                    std::thread::sleep(Duration::from_millis(400 * (i as u64 + 1)));
+                }
+                continue;
+            }
+        };
+        let user_index = json_str(&info, "userIndex");
+        if user_index.is_empty() {
+            let msg = json_str(&info, "message");
+            last = if msg.is_empty() {
+                "未获取到在线会话".to_string()
+            } else {
+                format!("未获取到在线会话（{msg}）")
+            };
+            if i + 1 < attempts.max(1) {
+                std::thread::sleep(Duration::from_millis(400 * (i as u64 + 1)));
+            }
+            continue;
+        }
+        let acc = parse_account(&info);
+        // 门户刚认证时常先返回 `result:"wait"` 且计费字段为空；多试几次拿完整元信息
+        if acc.synced {
+            return Ok((user_index, acc));
+        }
+        if best.is_none() {
+            best = Some((user_index, acc));
+        }
+        last = format!("未获取到在线会话（{}）", json_str(&info, "message"));
+        if i + 1 < attempts.max(1) {
+            std::thread::sleep(Duration::from_millis(400 * (i as u64 + 1)));
+        }
+    }
+    best.ok_or(last)
+}
+
+fn parse_account(info: &serde_json::Value) -> AccountInfo {
+    let mut acc = AccountInfo {
+        user_name: json_str(&info, "userName"),
+        user_id: json_str(&info, "userId"),
+        user_group: json_str(&info, "userGroup"),
+        user_package: json_str(&info, "userPackage"),
+        account_fee: json_str(&info, "accountFee"),
+        max_leaving_time: json_str(&info, "maxLeavingTime"),
+        user_ip: json_str(&info, "userIp"),
+        user_mac: json_str(&info, "userMac"),
+        login_type: json_str(&info, "loginType"),
+        ssid: json_str(&info, "ssid"),
+        ap_mac: json_str(&info, "apMac"),
+        vlan_id: json_str(&info, "vlanId"),
+        portal_ip: json_str(&info, "portalIp"),
+        welcome_tip: json_str(&info, "welcomeTip"),
+        user_url: json_str(&info, "userUrl"),
+        mab_allowed: json_str(&info, "isAlowMab"),
+        mab_max_count: json_str(&info, "mabInfoMaxCount"),
+        synced: !json_str(&info, "accountFee").is_empty()
+            || !json_str(&info, "maxLeavingTime").is_empty(),
+        events: Vec::new(),
+    };
+    let notify = json_str(&info, "notify");
+    if let Ok(arr) = serde_json::from_str::<serde_json::Value>(&notify) {
+        if let Some(list) = arr.as_array() {
+            for v in list {
+                if let Some(s) = v.as_str() {
+                    let t = s.trim();
+                    if !t.is_empty() && (t.contains("设备") || t.contains("下线") || t.contains("登录")) {
+                        acc.events.push(t.to_string());
+                    }
+                }
+            }
+        }
+    }
+    acc
+}
+
+/// 向门户发送一次会话保活；成功时返回 (门户提示消息, 账号元信息)
+pub fn keepalive(cfg: &Config) -> Result<(String, AccountInfo), String> {
+    let base = cfg.portal_base.trim_end_matches('/').to_string() + "/";
+    let (user_index, acc) = get_online_info(cfg)?;
+    let resp = post_json(
+        &format!("{base}InterFace.do?method=keepalive"),
+        &format!("userIndex={}", dq(&user_index)),
+        Duration::from_secs(cfg.timeout_sec),
+    )
+    .ok_or_else(|| "keepalive 接口无响应".to_string())?;
+    if json_str(&resp, "result").eq_ignore_ascii_case("success") {
+        let msg = json_str(&resp, "message");
+        Ok((if msg.is_empty() { "保活成功".into() } else { msg }, acc))
+    } else {
+        Err(format!("keepalive 返回：{}", json_str(&resp, "message")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rsa_matches_portal_js() {
+        // 与 cpui 之前 Python 复刻 + 官方 security.js(Node) 实测向量一致
+        let exp = "10001";
+        let modulus = "94dd2a8675fb779e6b9f7103698634cd400f27a154afa67af6166a43fc26417222a79506d34cacc7641946abda1785b7acf9910ad6a0978c91ec84d40b71d2891379af19ffb333e7517e390bd26ac312fe940c340466b4a5d4af1d65c3b5944078f96a1a51a5a53e4bc302818b7c9f63c4a1b07bd7d874cef1c3d4b2f5eb7871";
+        let raw = "123456>818e406a058b61785560ff1aeadc0803";
+        let reversed: String = raw.chars().rev().collect();
+        let got = rsa_encrypt(&reversed, exp, modulus).unwrap();
+        assert_eq!(
+            got,
+            "1f27a643eaea578b61c30c7e94f1eca6ccc9528bda198df91a980bb50c4d31e7b7ec166b3efdcc7145a29cc0b40c04e69a245711abefa43fa681267daf34ba65e4571f568860bd7a5a399a46fa46480ce42fd24753081dc98811a7849941457c2e7bbe1e71bb8638e02288324edb69944e17a120b7e532957b4577779b7789ba"
+        );
+    }
+
+    #[test]
+    fn double_encode_matches_js() {
+        assert_eq!(dq("abc!~*'()"), "abc!~*'()");
+        assert_eq!(dq("中文"), "%25E4%25B8%25AD%25E6%2596%2587");
+        assert_eq!(dq("a&b=c"), "a%2526b%253Dc");
+    }
+
+    #[test]
+    fn classify_eviction_direction() {
+        assert!(matches!(
+            classify_notice("另一台同用户名设备(IP: 10.21.237.113)被抢占下线"),
+            EvictionSignal::OtherDeviceEvicted(_)
+        ));
+        assert!(matches!(
+            classify_notice("您的账号已在其他设备登录，本机已被强制下线"),
+            EvictionSignal::SelfEvicted(_)
+        ));
+        assert!(matches!(
+            classify_notice("用户信息不完整，请稍后重试"),
+            EvictionSignal::None
+        ));
+    }
+}
