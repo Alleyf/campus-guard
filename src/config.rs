@@ -1,6 +1,12 @@
 use crate::schools;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+/// Windows 下创建子进程时不分配控制台窗口，避免 GUI 程序调用命令行工具时闪烁黑框
+#[cfg(windows)]
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Config {
@@ -238,18 +244,20 @@ pub fn startup_vbs() -> Option<PathBuf> {
 const AUTOSTART_TASK: &str = "CampusGuard Autostart";
 
 fn ps_exec(script: &str) -> std::io::Result<()> {
-    let out = std::process::Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            script,
-        ])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()?;
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+        script,
+    ])
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd.output()?;
     if out.status.success() {
         Ok(())
     } else {

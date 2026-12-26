@@ -15,6 +15,8 @@ mod worker;
 use cpui::{App, AppControl, Appearance, Bitmap, Color, IconName, Options, Theme, Tone, Ui, Window};
 use cpui_desktop::{Acquired, SingleInstance, Tray, TrayEvent, TrayItem, TrayMenu};
 use std::collections::HashMap;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -135,6 +137,8 @@ struct GuardApp {
     captcha_rx: Option<std::sync::mpsc::Receiver<Result<(selfservice::CasChallenge, cpui::Bitmap), String>>>,
     captcha_login_rx: Option<std::sync::mpsc::Receiver<Result<usize, String>>>,
     ui_state: UiState,
+    /// 开机自启状态缓存：避免在界面渲染帧里反复查询计划任务
+    autostart: bool,
 }
 
 impl GuardApp {
@@ -208,6 +212,7 @@ impl GuardApp {
             captcha_rx: None,
             captcha_login_rx: None,
             ui_state,
+            autostart: autostart_enabled(),
         }
     }
 
@@ -377,9 +382,11 @@ fn tray_icon_for(label: &str, profile: &SchoolProfile) -> (Bitmap, String, u8) {
 }
 
 fn open_url(url: &str) {
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", "start", "", url])
-        .spawn();
+    let mut cmd = std::process::Command::new("cmd");
+    cmd.args(["/C", "start", "", url]);
+    #[cfg(windows)]
+    cmd.creation_flags(config::CREATE_NO_WINDOW);
+    let _ = cmd.spawn();
 }
 
 impl App for GuardApp {
@@ -1863,10 +1870,13 @@ impl GuardApp {
                 });
                 ui.checkbox(&mut self.draft.reduce_motion, "关闭动效（进一步降低 CPU 消耗）");
                 ui.checkbox(&mut self.draft.notify, "断线与自愈成功时发送 Windows 系统通知");
-                let mut auto = autostart_enabled();
+                let mut auto = self.autostart;
                 if ui.checkbox(&mut auto, "登录 Windows 时自动后台启动（安装版也可在开始菜单启停）").changed() {
                     match set_autostart(auto) {
-                        Ok(()) => self.toast = Some(if auto { "已设置开机自启" } else { "已取消开机自启" }.into()),
+                        Ok(()) => {
+                            self.autostart = auto;
+                            self.toast = Some(if auto { "已设置开机自启" } else { "已取消开机自启" }.into());
+                        }
                         Err(e) => self.toast = Some(format!("设置自启失败：{e}")),
                     }
                 }
