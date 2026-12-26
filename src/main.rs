@@ -125,6 +125,8 @@ struct GuardApp {
 impl GuardApp {
     fn new(instance: Option<SingleInstance>, cfg: Config, start_minimized: bool, tab: Tab) -> Self {
         notify::init_app_id();
+        // 开始菜单快捷方式始终指向当前学校带校徽的 exe，保证图标与通知归属同步
+        notify::register_shortcut();
         let appearance = match cfg.appearance {
             1 => Appearance::Light,
             2 => Appearance::Dark,
@@ -328,14 +330,18 @@ fn keepalive_label(cfg: &Config, snap: &Snapshot) -> String {
     }
 }
 
-fn tray_icon_for(label: &str, profile: &SchoolProfile) -> (Bitmap, &'static str, u8) {
-    let (color, tip, kind) = match label {
-        "在线" => ([22, 163, 74, 255], "校园网守护 · 在线", 1),
-        "自愈中" | "启动中" | "复核中" | "防封冷却" => ([245, 158, 11, 255], "校园网守护 · 正在自愈", 3),
-        "自愈已关闭" | "已暂停重试" => ([100, 116, 139, 255], "校园网守护 · 已暂停", 3),
-        _ => ([220, 38, 38, 255], "校园网守护 · 需要重连", 2),
+fn tray_icon_for(label: &str, profile: &SchoolProfile) -> (Bitmap, String, u8) {
+    let (color, state, kind) = match label {
+        "在线" => ([22, 163, 74, 255], "在线", 1),
+        "自愈中" | "启动中" | "复核中" | "防封冷却" => ([245, 158, 11, 255], "正在自愈", 3),
+        "自愈已关闭" | "已暂停重试" => ([100, 116, 139, 255], "已暂停", 3),
+        _ => ([220, 38, 38, 255], "需要重连", 2),
     };
-    (icons::tray_bitmap(profile, color), tip, kind)
+    (
+        icons::tray_bitmap(profile, color),
+        format!("{} · 校园网守护 · {state}", profile.short),
+        kind,
+    )
 }
 
 fn open_url(url: &str) {
@@ -380,10 +386,13 @@ impl App for GuardApp {
                 &icons::tray_bitmap(self.school(), [100, 116, 139, 255]),
             ) {
                 Ok(tray) => {
+                    let brand = format!("校园网自愈守护 · {}", self.school().short);
                     tray.wake_with(app.waker());
-                    tray.set_tooltip("校园网自愈守护");
+                    tray.set_tooltip(&brand);
                     tray.set_menu(
                         &TrayMenu::new()
+                            .item(TrayItem::new("brand", &brand).disabled(true))
+                            .separator()
                             .item(TrayItem::new("open", "打开主界面"))
                             .item(TrayItem::new("reconnect", "立即重连"))
                             .item(TrayItem::new("check", "立即检测"))
@@ -1441,11 +1450,13 @@ impl GuardApp {
             });
 
             ui.card().w_fill().mt(10).children(|ui| {
-                ui.text("学校档案").font_semibold();
+                ui.text(format_args!("学校档案 · 校园网自愈守护 v{}", env!("CARGO_PKG_VERSION")))
+                    .font_semibold();
                 ui.row().w_fill().gap(12).items_center().mt(6).children(|ui| {
                     ui.image(&self.logo).size(40.0, 40.0);
                     ui.column().gap(2).children(|ui| {
                         ui.text(s.name).font_semibold();
+                        ui.text(&s.en).muted().text_sm();
                         ui.text(format_args!("认证协议 {} · 校徽来源 {}", s.auth_mode, s.logo_source))
                             .muted()
                             .text_sm();
@@ -1794,7 +1805,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 系统通知自检：不进入守护界面，仅验证 Toast 通道是否可用
     if args.iter().any(|a| a == "--notify-test") {
         notify::init_app_id();
-        let ok = notify::toast("校园网自愈守护", "通知自检：断线与自动自愈提醒已启用");
+        let brand = schools::find(&all_schools, &cfg.school_id)
+            .map(|s| s.short.as_str())
+            .unwrap_or("校园网");
+        let ok = notify::toast(
+            &format!("{brand} · 校园网自愈守护"),
+            "通知自检：断线与自动自愈提醒已启用",
+        );
         println!("系统通知自检：{}", if ok { "成功" } else { "失败" });
         return Ok(());
     }

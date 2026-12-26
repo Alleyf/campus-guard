@@ -3,8 +3,21 @@
 //! 同时在开始菜单创建带 AUMID 的快捷方式，使非商店桌面应用也能正常弹出通知。
 
 pub const APP_ID: &str = "CampusGuard.App";
+pub const BRAND: &str = "校园网自愈守护 · Campus Guard";
 
-/// 供安装器调用：无条件创建/刷新带 AUMID 的开始菜单快捷方式。
+/// 当前学校简称：用于系统通知与快捷方式描述，保持品牌与学校一致
+fn school_short() -> String {
+    let dir = crate::config::data_dir();
+    let cfg: crate::config::Config = std::fs::read_to_string(dir.join("config.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    crate::schools::find(&crate::schools::load_all(), &cfg.school_id)
+        .map(|s| s.short.clone())
+        .unwrap_or_else(|| "校园网".into())
+}
+
+/// 供安装器与每次守护启动调用：创建/刷新带 AUMID 与当前学校图标的开始菜单快捷方式。
 pub fn register_shortcut() {
     #[cfg(windows)]
     ensure_start_shortcut();
@@ -54,11 +67,14 @@ fn ensure_start_shortcut() {
         let link_path = format!("{}\\CampusGuard.lnk", programs_dir);
         let link: IShellLinkW = unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }?;
         let target_h = HSTRING::from(&target);
-        let desc_h = HSTRING::from("校园网自愈守护 · Campus Guard");
+        let desc = format!("{} · {}", BRAND, school_short());
+        let desc_h = HSTRING::from(&desc);
         let path_h = HSTRING::from(&link_path);
         unsafe {
             link.SetPath(PCWSTR(target_h.as_ptr()))?;
             link.SetDescription(PCWSTR(desc_h.as_ptr()))?;
+            // 使用当前学校专属 exe 的图标，让开始菜单与任务栏/进程品牌一致
+            link.SetIconLocation(PCWSTR(target_h.as_ptr()), 0)?;
             let persist: IPersistFile = link.cast()?;
             persist.Save(PCWSTR(path_h.as_ptr()), true)?;
         }
@@ -130,11 +146,17 @@ pub fn toast(title: &str, body: &str) -> bool {
     }
 }
 
-/// 断线 / 自愈事件通知
+/// 断线 / 自愈事件通知（标题带学校简称，保持品牌一致）
 pub fn notify_disconnect(cause: &str, detail: &str) {
-    toast("校园网已断开", &format!("{cause} · {detail}"));
+    toast(
+        &format!("{} · 校园网已断开", school_short()),
+        &format!("{cause} · {detail}"),
+    );
 }
 
 pub fn notify_recovered(heal: &str, offline: &str) {
-    toast("校园网已恢复", &format!("{heal} · 离线 {offline}，已自动恢复连接"));
+    toast(
+        &format!("{} · 校园网已恢复", school_short()),
+        &format!("{heal} · 离线 {offline}，已自动恢复连接"),
+    );
 }

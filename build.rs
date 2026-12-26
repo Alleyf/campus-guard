@@ -51,7 +51,8 @@ fn main() {
     let res = out.join("app.res");
     let ico_path = ico.to_string_lossy().replace('\\', "\\\\");
     let rc_text = format!(
-        "1 ICON \"{ico_path}\"\n\
+        "#pragma code_page(65001)\n\
+         1 ICON \"{ico_path}\"\n\
          1 VERSIONINFO\n\
          FILEVERSION 1,1,0,0\n\
          PRODUCTVERSION 1,1,0,0\n\
@@ -65,12 +66,12 @@ fn main() {
            BEGIN\n\
              BLOCK \"040904b0\"\n\
              BEGIN\n\
-               VALUE \"CompanyName\", \"Campus Guard\"\n\
-               VALUE \"FileDescription\", \"Campus Network Self-Healing Guard (Multi-School)\"\n\
+               VALUE \"CompanyName\", \"校园网自愈守护 Campus Guard\"\n\
+               VALUE \"FileDescription\", \"校园网自愈守护 · 多高校认证自愈助手\"\n\
                VALUE \"FileVersion\", \"1.1.0.0\"\n\
                VALUE \"InternalName\", \"campus_guard\"\n\
                VALUE \"OriginalFilename\", \"campus_guard.exe\"\n\
-               VALUE \"ProductName\", \"Campus Guard\"\n\
+               VALUE \"ProductName\", \"校园网自愈守护 Campus Guard\"\n\
                VALUE \"ProductVersion\", \"1.1.0\"\n\
              END\n\
            END\n\
@@ -80,7 +81,9 @@ fn main() {
            END\n\
          END\n"
     );
-    fs::write(&rc_src, rc_text).expect("write rc");
+    let mut rc_bytes = vec![0xEF, 0xBB, 0xBF];
+    rc_bytes.extend_from_slice(rc_text.as_bytes());
+    fs::write(&rc_src, rc_bytes).expect("write rc");
     let rc_exe = find_rc().expect("Windows SDK rc.exe not found");
     let status = Command::new(rc_exe)
         .arg("/nologo")
