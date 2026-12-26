@@ -24,6 +24,10 @@ pub enum Cmd {
     ClearHistory,
     WifiReconnect,
     RefreshDevices,
+    /// 复刻自助服务设备页写操作：改名 / 强制下线 / 关闭无感认证
+    DeviceAction(selfservice::DeviceAction),
+    /// 导入浏览器已登录会话 Cookie
+    ImportSelfCookie(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -306,7 +310,9 @@ impl Guard {
 
     /// 从自助服务系统同步同账号在线设备清单（失败自动冷却，避免账号锁定）
     fn maybe_refresh_devices(&mut self, manual: bool) {
-        if self.cfg.self_service_password.trim().is_empty() {
+        if self.cfg.self_service_cookie.trim().is_empty()
+            && self.cfg.self_service_password.trim().is_empty()
+        {
             return;
         }
         if !manual {
@@ -338,6 +344,7 @@ impl Guard {
                     fetched_at: now_hms(),
                     source: "校园网自助服务系统".into(),
                     error: String::new(),
+                    session: selfservice::session_status(),
                 };
                 if let Ok(text) = serde_json::to_string_pretty(&cache) {
                     let _ = std::fs::write(crate::config::data_dir().join("devices.json"), text);
@@ -694,14 +701,20 @@ impl Guard {
         }
     }
 
-    /// Wi-Fi 链路自愈：仅在链路断开时按独立冷却策略尝试重连已保存的校园网络
-    fn maybe_wifi_reconnect(&mut self, manual: bool) {
+    /// 同步无线状态与系统已保存配置，供总览与 Wi-Fi 下拉实时展示
+    fn refresh_wifi_status(&self) -> wifi::WifiStatus {
         let st = wifi::status();
         if let Ok(mut s) = self.snap.write() {
             s.wifi_connected_ssid = st.connected_ssid.clone();
             s.wifi_radio_on = st.radio_on;
             s.wifi_profiles = st.profiles.clone();
         }
+        st
+    }
+
+    /// Wi-Fi 链路自愈：仅在链路断开时按独立冷却策略尝试重连已保存的校园网络
+    fn maybe_wifi_reconnect(&mut self, manual: bool) {
+        let st = self.refresh_wifi_status();
         if !manual {
             if !self.cfg.wifi_reconnect {
                 return;
@@ -770,6 +783,8 @@ impl Guard {
         if !manual {
             self.manual_heal = false;
         }
+        // 每次探测同步无线信息：在线时下拉框也能列出系统已保存的 Wi-Fi 配置
+        self.refresh_wifi_status();
         let t0 = Instant::now();
         let (status, qs, detail) = net::probe(&self.cfg);
         let probe_ms = t0.elapsed().as_millis().min(99999) as u64;
@@ -1041,6 +1056,47 @@ impl Guard {
                 }
                 Ok(Cmd::RefreshDevices) => {
                     self.maybe_refresh_devices(true);
+                    continue;
+                }
+                Ok(Cmd::DeviceAction(action)) => {
+                    let label = match &action {
+                        selfservice::DeviceAction::Rename { .. } => "设备改名",
+                        selfservice::DeviceAction::Kick(_) => "强制下线",
+                        selfservice::DeviceAction::CancelNoSense(_) => "关闭无感认证",
+                    };
+                    match selfservice::device_action(&self.cfg, &action) {
+                        Ok(_) => {
+                            self.log(format!("自助服务{label}成功，正在刷新设备列表"));
+                            self.last_device_refresh = None;
+                            self.maybe_refresh_devices(true);
+                        }
+                        Err(err) => {
+                            self.log(format!("自助服务{label}失败：{err}"));
+                            if let Ok(mut s) = self.snap.write() {
+                                s.devices.error = err;
+                            }
+                            self.wake();
+                        }
+                    }
+                    continue;
+                }
+                Ok(Cmd::ImportSelfCookie(raw)) => {
+                    let mut cfg = self.cfg.clone();
+                    match selfservice::import_cookie(&mut cfg, &raw) {
+                        Ok(count) => {
+                            self.cfg = cfg;
+                            self.last_device_refresh = None;
+                            self.log(format!("已导入浏览器自助服务会话，当前 {} 台在线设备", count));
+                            self.maybe_refresh_devices(true);
+                        }
+                        Err(err) => {
+                            self.log(format!("导入浏览器会话失败：{err}"));
+                            if let Ok(mut s) = self.snap.write() {
+                                s.devices.error = err;
+                            }
+                            self.wake();
+                        }
+                    }
                     continue;
                 }
                 Err(RecvTimeoutError::Timeout) => {

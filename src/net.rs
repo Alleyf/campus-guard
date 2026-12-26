@@ -53,13 +53,26 @@ pub fn http_req(
     max_body: usize,
 ) -> Result<HttpResp, String> {
     let (host, port, path) = parse_url(url)?;
-    let addr = (host.as_str(), port)
+    let addrs: Vec<_> = (host.as_str(), port)
         .to_socket_addrs()
         .map_err(|e| format!("DNS 失败: {e}"))?
-        .next()
-        .ok_or_else(|| "无法解析地址".to_string())?;
-    let mut stream = TcpStream::connect_timeout(&addr, timeout)
-        .map_err(|e| format!("连接失败: {e}"))?;
+        .collect();
+    if addrs.is_empty() {
+        return Err("无法解析地址".into());
+    }
+    // 校园网 DNS 常同时返回 IPv6/IPv4，逐个尝试避免单个地址超时导致整次失败
+    let mut connected = None;
+    let mut last_err = String::new();
+    for addr in addrs.iter().take(4) {
+        match TcpStream::connect_timeout(addr, timeout) {
+            Ok(s) => {
+                connected = Some(s);
+                break;
+            }
+            Err(e) => last_err = format!("连接失败: {e}"),
+        }
+    }
+    let mut stream = connected.ok_or_else(|| last_err)?;
     stream.set_read_timeout(Some(timeout)).ok();
     stream.set_write_timeout(Some(timeout)).ok();
     let mut req = format!(

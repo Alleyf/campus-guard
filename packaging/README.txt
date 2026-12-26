@@ -7,7 +7,7 @@
 - 防封限流：30 秒认证冷却、滑动窗口限次、指数退避与抖动
 - 系统托盘：实时状态、动态倒计时、一键重连、右键一键重启
 - 断线记录：区分自动失活 / 被挤掉 / 链路断开，持久化保存
-- 同账号在线设备（v1.3）：从学校自助服务系统同步在线会话与无感认证设备清单，本机高亮；在「设置 → 自助服务设备同步」填写自助服务密码后自动刷新，失败后冷却 15 分钟防账号锁定
+- 同账号在线设备（v1.3）：从学校自助服务系统同步在线会话与无感认证设备清单，本机高亮，并复刻设备改名、强制下线、关闭无感认证；可通过浏览器会话 Cookie 导入或「统一身份认证 · 验证码辅助登录」（应用内显示完整 4 位动态验证码，由本人识别输入一次）建立会话，失败后冷却 15 分钟防账号锁定
 - 系统通知：断线、自愈成功均发送 Windows Toast 提醒
 - 首次使用：选择学校 -> 填写门户与账号 -> 登录后自动持久化，后续免登录
 - 多学校：内置华中科技大学；可手动添加学校，或使用随附的 Agent 配置提示词自动适配
@@ -25,14 +25,17 @@
   campus_guard.exe --wifi              查看无线状态、已保存配置与自动选网结果
   campus_guard.exe --wifi-connect      手动重连校园 Wi-Fi
   campus_guard.exe --devices           同步并打印自助服务在线设备清单
+  campus_guard.exe --captcha-check     验证统一身份认证验证码通道（不提交凭据）
+  campus_guard.exe --autostart=status  查询开机自启状态（on / off 可启停）
   campus_guard.exe --notify-test       系统通知自检
   campus_guard.exe --minimized         仅托盘启动（配合开机自启）
 
 数据与自启
 - 配置文件均保存在 exe 同目录：config.json / guard_state.json / ui_state.json /
   disconnect_history.json / devices.json / schools.json / schools/<学校ID>/
-- 双击 install_autostart.bat 安装用户级开机自启（无需管理员权限）
-- 双击 uninstall_autostart.bat 移除开机自启
+- 安装版：安装向导可选「开机自启」（默认勾选，无需管理员权限）；安装后可通过开始菜单「启用开机自启 / 关闭开机自启」、应用「设置 → 登录 Windows 时自动后台启动」随时启停；卸载时自动移除自启项
+- 便携版：双击 install_autostart.bat 安装开机自启，双击 uninstall_autostart.bat 移除开机自启
+- 命令行：campus_guard.exe --autostart=on / --autostart=off / --autostart=status
 
 提示词
 - AGENT_SETUP_PROMPT.txt 可直接复制给 AI Agent，用于抓包适配新学校门户并生成 schools.json

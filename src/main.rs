@@ -122,6 +122,18 @@ struct GuardApp {
     pending_restart: bool,
     history_filter: Option<Cause>,
     clear_armed: bool,
+    /// 设备页：正在改名的设备 identifier 与输入草稿
+    rename_target: Option<String>,
+    rename_draft: String,
+    /// 设备页：二次确认的危险操作（键 = 设备 identifier + 动作名）
+    confirm_action: Option<(String, selfservice::DeviceAction)>,
+    /// 统一身份认证验证码辅助登录
+    cas_challenge: Option<selfservice::CasChallenge>,
+    captcha_bitmap: Option<cpui::Bitmap>,
+    captcha_input: String,
+    captcha_msg: String,
+    captcha_rx: Option<std::sync::mpsc::Receiver<Result<(selfservice::CasChallenge, cpui::Bitmap), String>>>,
+    captcha_login_rx: Option<std::sync::mpsc::Receiver<Result<usize, String>>>,
     ui_state: UiState,
 }
 
@@ -147,6 +159,13 @@ impl GuardApp {
             .get(&cfg.school_id)
             .cloned()
             .unwrap_or_else(|| icons::logo_bitmap(&schools[0], 96));
+        // 已配置学校时立刻启动守护并加载持久化状态，避免首帧显示「启动中 / 全 0」的默认值
+        let waker = Arc::new(Mutex::new(None));
+        let worker = if cfg.school_onboarded {
+            Some(Worker::start(cfg.clone(), waker.clone()))
+        } else {
+            None
+        };
         Self {
             instance,
             draft: cfg.clone(),
@@ -158,8 +177,8 @@ impl GuardApp {
             tray: None,
             tray_init: false,
             last_tray_label: String::new(),
-            worker: None,
-            waker: Arc::new(Mutex::new(None)),
+            worker,
+            waker,
             toast: None,
             start_minimized,
             logo,
@@ -179,6 +198,15 @@ impl GuardApp {
             pending_restart: false,
             history_filter,
             clear_armed: false,
+            rename_target: None,
+            rename_draft: String::new(),
+            confirm_action: None,
+            cas_challenge: None,
+            captcha_bitmap: None,
+            captcha_input: String::new(),
+            captcha_msg: String::new(),
+            captcha_rx: None,
+            captcha_login_rx: None,
             ui_state,
         }
     }
@@ -434,9 +462,59 @@ impl App for GuardApp {
                         .ok()
                         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
                         != Some(expect);
+                    if !self.pending_restart {
+                        // 已在专属进程中完成登录：立即拉起守护并刷新状态与账号，不等下一轮定时探测
+                        if self.worker.is_none() {
+                            self.worker = Some(Worker::start(self.cfg.clone(), self.waker.clone()));
+                        }
+                        if let Some(w) = &self.worker {
+                            w.send(Cmd::Check);
+                            w.send(Cmd::RefreshAccount);
+                        }
+                    }
                     return;
                 }
                 Err(e) => self.login_state = LoginState::Failed(e),
+            }
+        }
+
+        // 验证码挑战获取完成
+        if let Some(result) = self.captcha_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.captcha_rx = None;
+            match result {
+                Ok((ch, bmp)) => {
+                    let degraded = ch.degraded;
+                    self.cas_challenge = Some(ch);
+                    self.captcha_bitmap = Some(bmp);
+                    self.captcha_input.clear();
+                    self.captcha_msg = if degraded {
+                        "学校自助服务入口暂不可达，已直连统一身份认证获取验证码；请输入完整 4 位，设备同步需等待服务恢复".into()
+                    } else {
+                        "请输入图中完整 4 位验证码后点「登录并保存会话」".into()
+                    };
+                }
+                Err(e) => self.captcha_msg = format!("获取验证码失败：{e}"),
+            }
+        }
+        // 验证码登录提交完成
+        if let Some(result) = self.captcha_login_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.captcha_login_rx = None;
+            match result {
+                Ok(count) => {
+                    self.cas_challenge = None;
+                    self.captcha_bitmap = None;
+                    self.captcha_input.clear();
+                    self.captcha_msg = format!("登录成功，已保存会话并关闭密码试探（{} 台在线设备）", count);
+                    self.toast = Some("统一身份认证成功，设备会话已持久化".into());
+                    self.draft = self.cfg.clone();
+                    if let Some(w) = &self.worker {
+                        w.send(Cmd::UpdateConfig(self.cfg.clone()));
+                        w.send(Cmd::RefreshDevices);
+                    }
+                }
+                Err(e) => {
+                    self.captcha_msg = format!("登录未通过：{e}（可点「换一张」重试）");
+                }
             }
         }
 
@@ -973,6 +1051,15 @@ impl GuardApp {
                 .ok()
                 .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
                 != Some(expect);
+            if !self.pending_restart {
+                if self.worker.is_none() {
+                    self.worker = Some(Worker::start(self.cfg.clone(), self.waker.clone()));
+                }
+                if let Some(w) = &self.worker {
+                    w.send(Cmd::Check);
+                    w.send(Cmd::RefreshAccount);
+                }
+            }
             return;
         }
         if submit {
@@ -1069,11 +1156,18 @@ impl GuardApp {
                         .muted()
                         .text_sm();
                         ui.text(format_args!(
-                            "Wi-Fi：{} · 链路自愈{}",
+                            "Wi-Fi：{} · 目标：{} · 链路自愈{}",
                             snap.wifi_connected_ssid
                                 .as_deref()
                                 .map(|ssid| format!("已连接 {ssid}"))
-                                .unwrap_or_else(|| "未连接".into()),
+                                .unwrap_or_else(|| {
+                                    if snap.wifi_radio_on { "未连接".into() } else { "无线开关已关闭".into() }
+                                }),
+                            if self.cfg.wifi_ssid.trim().is_empty() {
+                                "自动识别"
+                            } else {
+                                self.cfg.wifi_ssid.as_str()
+                            },
                             if self.cfg.wifi_reconnect { "已启用" } else { "已关闭" }
                         ))
                         .muted()
@@ -1340,17 +1434,29 @@ impl GuardApp {
                 }
             });
 
-            let has_self_pwd = !self.cfg.self_service_password.is_empty();
+            let has_self_auth = !self.cfg.self_service_cookie.is_empty()
+                || !self.cfg.self_service_password.is_empty();
             let mut go_settings = false;
+            let mut arm_action: Option<(String, selfservice::DeviceAction)> = None;
+            let mut fire_action: Option<selfservice::DeviceAction> = None;
+            let mut begin_rename: Option<(String, String)> = None;
+            let confirm_key = self.confirm_action.as_ref().map(|(k, _)| k.clone());
+            let rename_target = self.rename_target.clone();
+
             ui.text("同账号在线设备（自助服务）").font_semibold().mt(12);
             ui.card().w_fill().mt(6).children(|ui| {
                 let cache = &snap.devices;
+                if !cache.session.is_empty() {
+                    ui.text(format_args!("会话来源：{}", cache.session))
+                        .muted()
+                        .text_sm();
+                }
                 if cache.devices.is_empty() {
-                    if !has_self_pwd {
-                        ui.text("尚未启用在线设备同步。")
+                    if !has_self_auth {
+                        ui.text("尚未启用在线设备与设备管理。")
                             .font_semibold()
                             .text_sm();
-                        ui.text("学校设备清单由「校园网自助服务系统」提供，与 ePortal 认证接口相互独立。为避免用门户密码误试导致自助服务/CAS 账号锁定，请在「设置 → 自助服务设备同步」填写自助服务密码后启用；未启用时不会伪造设备列表。")
+                        ui.text("设备清单、改名、强制下线与关闭无感认证均复刻自学校「校园网自助服务系统」。可在设置中导入浏览器已登录会话 Cookie，或填写自助服务密码；未配置时不会伪造设备列表。")
                             .muted()
                             .text_sm();
                     } else {
@@ -1371,10 +1477,18 @@ impl GuardApp {
                     ))
                     .muted()
                     .text_sm();
+                    if cache.devices.iter().all(|d| !d.can_rename() && !d.can_kick() && !d.can_cancel_no_sense()) {
+                        ui.text("当前为旧版设备快照，导入浏览器会话并刷新后将启用改名 / 下线 / 关闭无感认证按钮。")
+                            .muted()
+                            .text_sm()
+                            .mt(4);
+                    }
                     for dev in &cache.devices {
                         let is_self = a
                             .map(|x| !x.user_ip.is_empty() && x.user_ip == dev.identifier)
                             .unwrap_or(false);
+                        let key = format!("{}|{}", dev.identifier, dev.kind.label());
+                        let armed = confirm_key.as_deref() == Some(key.as_str());
                         ui.row().w_fill().items_center().gap(8).py(6).children(|ui| {
                             ui.text(if dev.kind == selfservice::DeviceKind::Session { "●" } else { "◇" })
                                 .text_color(if is_self { Color::hex(0x16A34A) } else { Color::hex(0x0EA5C6) });
@@ -1390,6 +1504,36 @@ impl GuardApp {
                             if is_self {
                                 ui.badge("本机");
                             }
+                            ui.row().gap(4).children(|ui| {
+                                if dev.can_rename() && ui.button("改名").ghost().small().clicked() {
+                                    begin_rename = Some((
+                                        dev.identifier.clone(),
+                                        if dev.name == "我的设备" { String::new() } else { dev.name.clone() },
+                                    ));
+                                }
+                                if dev.can_kick() {
+                                    let mut b = ui.button(if armed { "确认下线" } else { "下线" }).small();
+                                    b = if armed { b.danger() } else { b.ghost() };
+                                    if b.clicked() {
+                                        if armed {
+                                            fire_action = Some(selfservice::DeviceAction::Kick(dev.clone()));
+                                        } else {
+                                            arm_action = Some((key.clone(), selfservice::DeviceAction::Kick(dev.clone())));
+                                        }
+                                    }
+                                }
+                                if dev.can_cancel_no_sense() {
+                                    let mut b = ui.button(if armed { "确认关闭" } else { "关闭无感" }).small();
+                                    b = if armed { b.danger() } else { b.ghost() };
+                                    if b.clicked() {
+                                        if armed {
+                                            fire_action = Some(selfservice::DeviceAction::CancelNoSense(dev.clone()));
+                                        } else {
+                                            arm_action = Some((key.clone(), selfservice::DeviceAction::CancelNoSense(dev.clone())));
+                                        }
+                                    }
+                                }
+                            });
                         });
                     }
                 }
@@ -1400,8 +1544,8 @@ impl GuardApp {
                         .mt(6);
                 }
                 ui.row().gap(8).mt(10).children(|ui| {
-                    if !has_self_pwd {
-                        if ui.button("去设置填写自助服务密码").primary().small().clicked() {
+                    if !has_self_auth {
+                        if ui.button("去设置导入会话 / 填密码").primary().small().clicked() {
                             go_settings = true;
                         }
                     } else if ui.button("立即刷新设备").primary().small().clicked() {
@@ -1417,6 +1561,64 @@ impl GuardApp {
                     });
                 });
             });
+
+            // 改名输入面板（独立于列表，避免借用冲突）
+            if let Some(target) = rename_target.as_ref() {
+                let matched = snap.devices.devices.iter().find(|d| &d.identifier == target).cloned();
+                if let Some(dev) = matched {
+                    let mut commit = false;
+                    let mut cancel = false;
+                    ui.card().w_fill().mt(8).children(|ui| {
+                        ui.text(format_args!("修改设备名称 · {} ({})", dev.name, dev.identifier))
+                            .font_semibold()
+                            .text_sm();
+                        ui.row().w_fill().gap(8).mt(6).children(|ui| {
+                            ui.text_input(&mut self.rename_draft).w_fill();
+                            if ui.button("保存").primary().small().clicked() {
+                                commit = true;
+                            }
+                            if ui.button("取消").ghost().small().clicked() {
+                                cancel = true;
+                            }
+                        });
+                        ui.text("留空恢复默认名称「我的设备」；最多 64 字节，不能包含 : & =。")
+                            .muted()
+                            .text_sm()
+                            .mt(4);
+                    });
+                    if commit {
+                        if let Some(w) = &self.worker {
+                            w.send(Cmd::DeviceAction(selfservice::DeviceAction::Rename {
+                                device: dev,
+                                new_name: self.rename_draft.clone(),
+                            }));
+                        }
+                        self.rename_target = None;
+                        self.confirm_action = None;
+                    } else if cancel {
+                        self.rename_target = None;
+                    }
+                } else {
+                    self.rename_target = None;
+                }
+            }
+
+            if let Some((id, draft)) = begin_rename {
+                self.rename_target = Some(id);
+                self.rename_draft = draft;
+                self.confirm_action = None;
+            }
+            if let Some((key, action)) = arm_action {
+                self.confirm_action = Some((key, action));
+                self.toast = Some("再次点击确认执行该操作".into());
+            }
+            if let Some(action) = fire_action {
+                self.confirm_action = None;
+                if let Some(w) = &self.worker {
+                    w.send(Cmd::DeviceAction(action));
+                }
+                self.toast = Some("已提交自助服务操作，请查看日志确认结果".into());
+            }
             if go_settings {
                 self.tab = Tab::Settings;
             }
@@ -1660,7 +1862,7 @@ impl GuardApp {
                 ui.checkbox(&mut self.draft.reduce_motion, "关闭动效（进一步降低 CPU 消耗）");
                 ui.checkbox(&mut self.draft.notify, "断线与自愈成功时发送 Windows 系统通知");
                 let mut auto = autostart_enabled();
-                if ui.checkbox(&mut auto, "登录 Windows 时自动后台启动").changed() {
+                if ui.checkbox(&mut auto, "登录 Windows 时自动后台启动（安装版也可在开始菜单启停）").changed() {
                     match set_autostart(auto) {
                         Ok(()) => self.toast = Some(if auto { "已设置开机自启" } else { "已取消开机自启" }.into()),
                         Err(e) => self.toast = Some(format!("设置自启失败：{e}")),
@@ -1668,6 +1870,31 @@ impl GuardApp {
                 }
             });
 
+            let mut wifi_options: Vec<(String, String)> =
+                vec![(String::new(), "自动识别校园 Wi-Fi（HUST / 校园 / campus / eduroam）".into())];
+            let wifi_live = if snap.wifi_profiles.is_empty() {
+                Some(crate::wifi::status())
+            } else {
+                None
+            };
+            let mut profiles = snap.wifi_profiles.clone();
+            if profiles.is_empty() {
+                profiles = wifi_live.as_ref().map(|s| s.profiles.clone()).unwrap_or_default();
+            }
+            let wifi_radio_on = if let Some(live) = &wifi_live {
+                live.radio_on
+            } else {
+                snap.wifi_radio_on
+            };
+            let wifi_available = wifi_live.as_ref().map(|s| s.available).unwrap_or(true);
+            if !self.draft.wifi_ssid.trim().is_empty()
+                && !profiles.iter().any(|p| p == &self.draft.wifi_ssid)
+            {
+                profiles.insert(0, self.draft.wifi_ssid.clone());
+            }
+            for p in &profiles {
+                wifi_options.push((p.clone(), p.clone()));
+            }
             ui.card().w_fill().mt(10).children(|ui| {
                 ui.text("Wi-Fi 链路自愈（v1.2 新增）").font_semibold();
                 ui.text("当本地无线断开、门户不可达时，按独立冷却策略自动重连已保存的校园 Wi-Fi；门户会话失活或被挤掉时不会误触发无线重连。")
@@ -1676,8 +1903,15 @@ impl GuardApp {
                 ui.checkbox(&mut self.draft.wifi_reconnect, "链路断开时自动重连校园 Wi-Fi").mt(6);
                 ui.row().w_fill().gap(12).mt(6).children(|ui| {
                     ui.column().w_fill().children(|ui| {
-                        ui.text("目标 Wi-Fi 配置（留空自动识别校园关键词）").text_sm().muted();
-                        ui.text_input(&mut self.draft.wifi_ssid).placeholder("例如 HUST-WLAN");
+                        ui.text("目标 Wi-Fi 配置（下拉选择系统已保存配置）").text_sm().muted();
+                        if ui.combobox(&mut self.draft.wifi_ssid, &wifi_options).changed() {
+                            self.cfg.wifi_ssid = self.draft.wifi_ssid.clone();
+                            let _ = self.cfg.save();
+                            if let Some(w) = &self.worker {
+                                w.send(Cmd::UpdateConfig(self.cfg.clone()));
+                            }
+                            self.toast = Some("目标 Wi-Fi 已更新并立即生效".into());
+                        }
                     });
                     ui.column().w(190.0).children(|ui| {
                         ui.text("重连冷却（秒）").text_sm().muted();
@@ -1686,16 +1920,17 @@ impl GuardApp {
                 });
                 ui.text(format_args!(
                     "当前状态：{}",
-                    if snap.wifi_connected_ssid.is_some() || !snap.wifi_profiles.is_empty() {
+                    if wifi_available {
                         format!(
-                            "{} · 已保存配置：{}",
+                            "{} · 已保存配置 {} 个：{}",
                             snap.wifi_connected_ssid
                                 .as_deref()
                                 .map(|s| format!("已连接 {s}"))
                                 .unwrap_or_else(|| {
-                                    if snap.wifi_radio_on { "未连接".into() } else { "无线开关已关闭".into() }
+                                    if wifi_radio_on { "未连接" } else { "无线开关已关闭" }.into()
                                 }),
-                            if snap.wifi_profiles.is_empty() { "无".into() } else { snap.wifi_profiles.join("、") }
+                            profiles.len(),
+                            if profiles.is_empty() { "无".into() } else { profiles.join("、") }
                         )
                     } else {
                         "尚未读取到无线接口（启动后自动刷新）".into()
@@ -1717,8 +1952,8 @@ impl GuardApp {
             });
 
             ui.card().w_fill().mt(10).children(|ui| {
-                ui.text("自助服务设备同步").font_semibold();
-                ui.text("ePortal 仅返回本机会话；同账号在线设备清单来自学校自助服务系统（onlinedevice_list_hk.jsf）。填写自助服务密码后自动同步，留空则不尝试登录，避免与门户密码不同导致账号锁定；登录失败后冷却 15 分钟。")
+                ui.text("自助服务设备管理（网页端完整复刻）").font_semibold();
+                ui.text("已复刻学校自助服务设备页的全部功能：同账号在线会话、无感认证设备、设备改名、强制下线、关闭无感认证。优先使用浏览器会话 Cookie，其次用统一身份认证密码登录；密码登录失败后冷却 15 分钟防锁定。注意：智慧华中大统一身份认证密码可能与校园网 ePortal 密码不同，若提示「用户名或密码输入有误」，请改用统一身份认证密码或导入浏览器 Cookie。")
                     .muted()
                     .text_sm();
                 ui.row().w_fill().gap(12).mt(6).children(|ui| {
@@ -1737,20 +1972,31 @@ impl GuardApp {
                         ui.text_input(&mut self.draft.self_service_username);
                     });
                     ui.column().w_fill().children(|ui| {
-                        ui.text("自助服务密码（仅保存在本机）").text_sm().muted();
+                        ui.text("统一身份认证密码（仅保存在本机）").text_sm().muted();
                         ui.text_input(&mut self.draft.self_service_password).password();
                     });
                 });
+                ui.text("浏览器会话 Cookie（可选，优先使用）").text_sm().muted().mt(6);
+                ui.text_input(&mut self.draft.self_service_cookie).password();
+                ui.text("在 Chrome 打开自助服务设备页 → F12 → Network → 点击设备页请求 → 复制 Request Headers 中的 Cookie（含 JSESSIONID），粘贴后点「导入并验证」，无需再次输入密码。")
+                    .muted()
+                    .text_sm()
+                    .mt(4);
+                let mut import_cookie = false;
                 ui.text(format_args!(
-                    "最近同步：{} · {} 台设备{}",
+                    "最近同步：{} · {} 台设备 · 会话：{}{}",
                     if snap.devices.fetched_at.is_empty() { "尚未同步" } else { &snap.devices.fetched_at },
                     snap.devices.devices.len(),
+                    if snap.devices.session.is_empty() { "未连接" } else { &snap.devices.session },
                     if snap.devices.error.is_empty() { String::new() } else { format!(" · {}", snap.devices.error) }
                 ))
                 .muted()
                 .text_sm()
                 .mt(6);
                 ui.row().gap(8).mt(6).children(|ui| {
+                    if ui.button("导入并验证 Cookie").primary().small().clicked() {
+                        import_cookie = true;
+                    }
                     if ui.button("立即同步设备").ghost().small().clicked() {
                         if let Some(w) = &self.worker {
                             w.send(Cmd::RefreshDevices);
@@ -1760,7 +2006,77 @@ impl GuardApp {
                         open_url(&s.self_service);
                     }
                 });
+                if import_cookie {
+                    let raw = self.draft.self_service_cookie.clone();
+                    self.cfg.self_service_cookie = raw.clone();
+                    if let Some(w) = &self.worker {
+                        w.send(Cmd::ImportSelfCookie(raw));
+                    }
+                    self.toast = Some("正在验证浏览器会话 Cookie…".into());
+                }
             });
+
+            // 统一身份认证验证码辅助登录（由用户本人识别，不绕过验证）
+            let bmp = self.captcha_bitmap.clone();
+            let cap_msg = self.captcha_msg.clone();
+            let mut fetch_cap = false;
+            let mut submit_cap = false;
+            ui.card().w_fill().mt(10).children(|ui| {
+                ui.text("统一身份认证 · 验证码辅助登录").font_semibold();
+                ui.text("学校统一身份认证每次登录都需要 4 位图形验证码（动态 GIF，每帧只清晰显示部分字符）。应用已自动合成全部动画帧以显示完整 4 位，由你本人识别并填写一次；登录成功后自动保存自助服务会话并停止密码试探，之后设备管理无需重复输入验证码。不做 OCR 识别、不绕过人机验证。密码使用上方填写的统一身份认证密码。")
+                    .muted()
+                    .text_sm();
+                if let Some(b) = &bmp {
+                    ui.row().w_fill().gap(12).items_center().mt(8).children(|ui| {
+                        ui.image(b);
+                        ui.column().w_fill().gap(4).children(|ui| {
+                            ui.text("请输入图中验证码").text_sm().muted();
+                            ui.text_input(&mut self.captcha_input);
+                        });
+                    });
+                }
+                if !cap_msg.is_empty() {
+                    ui.text(&cap_msg).text_sm().mt(6);
+                }
+                ui.row().gap(8).mt(8).children(|ui| {
+                    if ui.button("获取验证码").primary().small().clicked() {
+                        fetch_cap = true;
+                    }
+                    if bmp.is_some() && ui.button("登录并保存会话").primary().small().clicked() {
+                        submit_cap = true;
+                    }
+                    if bmp.is_some() && ui.button("换一张").ghost().small().clicked() {
+                        fetch_cap = true;
+                    }
+                });
+            });
+            if fetch_cap {
+                let cfg = self.cfg.clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.captcha_rx = Some(rx);
+                self.captcha_msg = "正在获取验证码…".into();
+                std::thread::spawn(move || {
+                    let res = selfservice::cas_challenge(&cfg).and_then(|ch| {
+                        let bitmap = selfservice::captcha_bitmap(&ch.captcha)?;
+                        Ok((ch, bitmap))
+                    });
+                    let _ = tx.send(res);
+                });
+            }
+            if submit_cap {
+                if let Some(ch) = self.cas_challenge.clone() {
+                    let mut cfg = self.cfg.clone();
+                    cfg.self_service_password = self.draft.self_service_password.clone();
+                    cfg.self_service_username = self.draft.self_service_username.clone();
+                    let code = self.captcha_input.clone();
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    self.captcha_login_rx = Some(rx);
+                    self.captcha_msg = "正在提交统一身份认证…".into();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(selfservice::login_cas_with_code(&mut cfg, &ch, &code));
+                    });
+                }
+            }
 
             ui.row().w_fill().gap(8).mt(12).children(|ui| {
                 if ui.button("保存配置并生效").primary().clicked() {
@@ -1928,10 +2244,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cfg = clamp(Config::load());
     let args: Vec<String> = std::env::args().collect();
     let all_schools = schools::load_all();
+    // 安装版与开始菜单启停入口：必须在学校专属进程转发之前处理，保证自启指向安装目录主程序
+    // on/off 静默执行不弹控制台；仅 status 需要输出
+    if let Some(mode) = arg_value(&args, "--autostart=") {
+        match mode.as_str() {
+            "on" | "enable" | "1" => {
+                let _ = set_autostart(true);
+            }
+            "off" | "disable" | "0" => {
+                let _ = set_autostart(false);
+            }
+            "status" => {
+                println!(
+                    "开机自启：{}",
+                    if autostart_enabled() { "已启用" } else { "未启用" }
+                );
+            }
+            _ => {}
+        }
+        return Ok(());
+    }
     #[cfg(windows)]
     if args.iter().any(|a| {
         a == "--check" || a == "--account" || a == "--reconnect" || a == "--notify-test"
-            || a == "--wifi" || a == "--wifi-connect" || a == "--devices" || a.starts_with("--select-school=")
+            || a == "--wifi" || a == "--wifi-connect" || a == "--devices"
+            || a.starts_with("--device-kick=") || a.starts_with("--device-nosense=")
+            || a.starts_with("--device-rename=") || a.starts_with("--import-cookie=")
+            || a == "--captcha-check" || a == "--autostart=status"
+            || a.starts_with("--select-school=")
     }) {
         attach_console_for_cli();
     }
@@ -2020,20 +2360,86 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         return Ok(());
     }
-    if args.iter().any(|a| a == "--devices") {
+    if args.iter().any(|a| a == "--captcha-check") {
+        match selfservice::cas_challenge(&cfg) {
+            Ok(ch) => {
+                let dec = selfservice::captcha_bitmap(&ch.captcha);
+                println!(
+                    "验证码挑战获取成功：{} 字节，头部={:02X?}，多帧合成解码={}，表单令牌={}",
+                    ch.captcha.len(),
+                    &ch.captcha[..ch.captcha.len().min(4)],
+                    match &dec { Ok(_) => "正常".into(), Err(e) => format!("失败({e})") },
+                    if ch.lt.is_empty() { "缺失" } else { "正常" }
+                );
+            }
+            Err(e) => println!("验证码挑战获取失败：{e}"),
+        }
+        return Ok(());
+    }
+    if let Some(cookie) = arg_value(&args, "--import-cookie=") {
+        let mut c = cfg;
+        match selfservice::import_cookie(&mut c, &cookie) {
+            Ok(n) => println!("浏览器会话导入成功，当前 {} 台在线设备", n),
+            Err(e) => println!("浏览器会话导入失败：{e}"),
+        }
+        return Ok(());
+    }
+    let device_cli = arg_value(&args, "--device-kick=")
+        .map(|v| ("下线", v.to_string(), None))
+        .or_else(|| arg_value(&args, "--device-nosense=").map(|v| ("关闭无感认证", v.to_string(), None)))
+        .or_else(|| arg_value(&args, "--device-rename=").map(|v| ("改名", v.to_string(), Some(true))));
+    if args.iter().any(|a| a == "--devices") || device_cli.is_some() {
         match selfservice::fetch_devices(&cfg) {
             Ok(devs) => {
-                println!("自助服务在线设备 {} 台：", devs.len());
-                for d in devs {
+                println!("自助服务在线设备 {} 台（会话：{}）：", devs.len(), selfservice::session_status());
+                for d in &devs {
+                    let ops = [
+                        if d.can_rename() { "改名" } else { "" },
+                        if d.can_kick() { "下线" } else { "" },
+                        if d.can_cancel_no_sense() { "关闭无感" } else { "" },
+                    ]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("/");
                     println!(
-                        "  [{}] {} | {} | {} | {} | MAC={}",
+                        "  [{}] {} | {} | {} | {} | MAC={} | 操作={}",
                         d.kind.label(),
                         d.name,
                         d.identifier,
                         d.time,
                         d.category,
-                        if d.mac.is_empty() { "-" } else { &d.mac }
+                        if d.mac.is_empty() { "-" } else { &d.mac },
+                        ops
                     );
+                }
+                if let Some((label, arg, is_rename)) = device_cli {
+                    let (target, new_name) = if is_rename.is_some() {
+                        match arg.split_once('=') {
+                            Some((t, n)) => (t, Some(n.to_string())),
+                            None => ("", None),
+                        }
+                    } else {
+                        (arg.as_str(), None)
+                    };
+                    if let Some(dev) = devs.iter().find(|d| d.identifier == target || d.mac.eq_ignore_ascii_case(target)) {
+                        let action = if is_rename.is_some() {
+                            selfservice::DeviceAction::Rename {
+                                device: dev.clone(),
+                                new_name: new_name.unwrap_or_default(),
+                            }
+                        } else if label == "下线" {
+                            selfservice::DeviceAction::Kick(dev.clone())
+                        } else {
+                            selfservice::DeviceAction::CancelNoSense(dev.clone())
+                        };
+                        match selfservice::device_action(&cfg, &action) {
+                            Ok(msg) => println!("{label}成功：{msg}"),
+                            Err(e) => println!("{label}失败：{e}"),
+                        }
+                    } else {
+                        println!("{label}失败：找不到设备 {target}");
+                    }
                 }
             }
             Err(e) => println!("设备同步失败：{e}"),

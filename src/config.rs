@@ -44,6 +44,9 @@ pub struct Config {
     /// 自助服务密码；留空则不自动查询设备列表（避免误用门户密码触发账号锁定）
     #[serde(default)]
     pub self_service_password: String,
+    /// 从已登录浏览器导入的自助服务会话 Cookie（如 JSESSIONID=...），优先于密码登录
+    #[serde(default)]
+    pub self_service_cookie: String,
     #[serde(default = "default_device_refresh_sec")]
     pub device_refresh_sec: u64,
     pub log_limit: usize,
@@ -109,6 +112,7 @@ impl Default for Config {
             self_service_url: default_self_service_url(),
             self_service_username: String::new(),
             self_service_password: String::new(),
+            self_service_cookie: String::new(),
             device_refresh_sec: 120,
             log_limit: 120,
             appearance: 0,
@@ -139,7 +143,29 @@ impl Config {
     pub fn load() -> Self {
         let path = config_path();
         if let Ok(text) = std::fs::read_to_string(&path) {
-            if let Ok(cfg) = serde_json::from_str::<Self>(&text) {
+            if let Ok(mut cfg) = serde_json::from_str::<Self>(&text) {
+                // 「切换学校」会临时置 school_onboarded=false 进入登录页；
+                // 若中途退出且仍保留同一学校的完整凭据，重启后自动恢复，避免开机自启与状态展示失效
+                if !cfg.school_onboarded
+                    && !cfg.username.trim().is_empty()
+                    && !cfg.password.is_empty()
+                    && !cfg.portal_base.trim().is_empty()
+                {
+                    let matches_school = crate::schools::find(
+                        &crate::schools::load_all(),
+                        &cfg.school_id,
+                    )
+                    .map(|s| {
+                        s.portal_base.trim_end_matches('/').eq_ignore_ascii_case(
+                            cfg.portal_base.trim_end_matches('/'),
+                        )
+                    })
+                    .unwrap_or(false);
+                    if matches_school {
+                        cfg.school_onboarded = true;
+                        let _ = cfg.save();
+                    }
+                }
                 return cfg;
             }
         }

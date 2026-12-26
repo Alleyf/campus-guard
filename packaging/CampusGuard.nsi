@@ -40,6 +40,8 @@ SetCompressorDictSize 16
 !define MUI_UNABORTWARNING
 
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_COMPONENTSPAGE_NODESC
+!insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\campus_guard.exe"
@@ -52,7 +54,8 @@ SetCompressorDictSize 16
 !insertmacro MUI_LANGUAGE "SimpChinese"
 !insertmacro MUI_LANGUAGE "English"
 
-Section "Main" SEC_MAIN
+Section "主程序（必需）" SEC_MAIN
+  SectionIn RO
   SetOutPath "$INSTDIR"
   File "${DIST_DIR}\campus_guard.exe"
   File "${DIST_DIR}\AGENT_SETUP_PROMPT.txt"
@@ -64,6 +67,13 @@ Section "Main" SEC_MAIN
   ; 注册带 AUMID 的开始菜单快捷方式（系统通知必要条件），由应用自身以 COM 创建
   ExecWait '"$INSTDIR\campus_guard.exe" --register-shortcut'
 
+  ; 开始菜单提供随时启停开机自启的入口（静默执行，不弹控制台）
+  CreateShortcut "$SMPROGRAMS\启用开机自启.lnk" "$INSTDIR\campus_guard.exe" "--autostart=on" "$INSTDIR\campus_guard.exe"
+  CreateShortcut "$SMPROGRAMS\关闭开机自启.lnk" "$INSTDIR\campus_guard.exe" "--autostart=off" "$INSTDIR\campus_guard.exe"
+
+  ; 先清理旧版自启项（可能指向便携版/旧目录），由下方组件决定是否重新启用
+  ExecWait '"$INSTDIR\campus_guard.exe" --autostart=off'
+
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CampusGuard" "DisplayName" "${APP_NAME} ${APP_EN}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CampusGuard" "DisplayVersion" "${PRODUCT_VERSION}"
@@ -74,10 +84,17 @@ Section "Main" SEC_MAIN
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\CampusGuard" "NoRepair" 1
 SectionEnd
 
+Section "开机自启（推荐，登录 Windows 时后台自启）" SEC_AUTOSTART
+  ExecWait '"$INSTDIR\campus_guard.exe" --autostart=on'
+SectionEnd
+
 Section "Uninstall"
-  ; 尽量先停止运行中的守护进程（不强制杀进程，仅提示若占用）
-  Delete "$SMPROGRAMS\CampusGuard.lnk"
+  ; 卸载时直接移除用户级开机自启，不调用即将被删除的程序
+  Delete "$SMSTARTUP\CampusGuard.vbs"
   Delete "$APPDATA\Microsoft\Windows\Start Menu\Programs\Startup\CampusGuard.vbs"
+  Delete "$SMPROGRAMS\CampusGuard.lnk"
+  Delete "$SMPROGRAMS\启用开机自启.lnk"
+  Delete "$SMPROGRAMS\关闭开机自启.lnk"
   Delete "$INSTDIR\campus_guard.exe"
   Delete "$INSTDIR\AGENT_SETUP_PROMPT.txt"
   Delete "$INSTDIR\campus_guard_*.exe"

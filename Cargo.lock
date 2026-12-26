@@ -472,6 +472,7 @@ dependencies = [
  "cpui",
  "cpui-desktop",
  "encoding_rs",
+ "gif",
  "num-bigint",
  "resvg",
  "serde",
@@ -614,6 +615,7 @@ dependencies = [
  "winit",
  "x11rb",
  "zed-xim",
+ "zune-jpeg",
 ]
 
 [[package]]

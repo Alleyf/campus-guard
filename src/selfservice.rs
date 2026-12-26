@@ -13,11 +13,48 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const FAIL_COOLDOWN: Duration = Duration::from_secs(900);
+const SESSION_TTL: Duration = Duration::from_secs(1200);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_BODY: usize = 256 * 1024;
 
 /// 同一失败原因在冷却期内不再重试登录，防止自助服务/CAS 连续失败锁定账号
 static LAST_LOGIN_FAIL: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+
+/// 已认证的自助服务会话（Cookie + 用户名），供设备查询与写操作复用
+#[derive(Clone, Debug)]
+struct SamSession {
+    cookie: String,
+    user_id: String,
+    source: &'static str,
+    obtained: Instant,
+    fingerprint: String,
+}
+
+static SESSION: Mutex<Option<SamSession>> = Mutex::new(None);
+
+/// 需要在 UI 中展示的会话来源，便于判断是否需要配置凭据
+pub fn session_status() -> String {
+    SESSION
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|s| s.source.to_string()))
+        .unwrap_or_default()
+}
+
+fn clear_session() {
+    if let Ok(mut g) = SESSION.lock() {
+        *g = None;
+    }
+}
+
+fn credential_fingerprint(cfg: &Config) -> String {
+    format!(
+        "{}|{}|{}",
+        self_base(cfg),
+        if cfg.self_service_username.trim().is_empty() { &cfg.username } else { cfg.self_service_username.trim() },
+        cfg.self_service_cookie.trim()
+    )
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DeviceKind {
@@ -44,6 +81,42 @@ pub struct OnlineDevice {
     pub time: String,
     pub category: String,
     pub kind: DeviceKind,
+    /// 网页 showchangename / label id 的主键，改名时用于定位行
+    #[serde(default)]
+    pub uuid: String,
+    /// 网页 offline() 的 uuid，对应隐藏字段 userIp4<uuid>
+    #[serde(default)]
+    pub kick_uuid: String,
+    /// 网页 cancelNoSense() 的无感认证 uuid
+    #[serde(default)]
+    pub nosense_uuid: String,
+    /// renameOnlineBindInfoforAjax 所需隐藏字段
+    #[serde(default)]
+    pub devicenameuuid: String,
+    #[serde(default)]
+    pub devicetype: String,
+    #[serde(default)]
+    pub systemtype: String,
+    /// 强制下线使用的用户 IP（userIp4<uuid>）
+    #[serde(default)]
+    pub user_ip: String,
+    /// 改名时提交的 MAC（网页 showchangename 第二参数）
+    #[serde(default)]
+    pub rename_mac: String,
+}
+
+impl OnlineDevice {
+    pub fn can_rename(&self) -> bool {
+        !self.uuid.is_empty() && !self.rename_mac.is_empty()
+    }
+
+    pub fn can_kick(&self) -> bool {
+        self.kind == DeviceKind::Session && !self.user_ip.is_empty()
+    }
+
+    pub fn can_cancel_no_sense(&self) -> bool {
+        !self.nosense_uuid.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -53,6 +126,19 @@ pub struct DeviceCache {
     pub source: String,
     #[serde(default)]
     pub error: String,
+    #[serde(default)]
+    pub session: String,
+}
+
+/// 复刻自助服务设备页的全部写操作
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeviceAction {
+    /// indexBean.renameOnlineBindInfoforAjax
+    Rename { device: OnlineDevice, new_name: String },
+    /// indexBean.kickUserBySelfForAjax
+    Kick(OnlineDevice),
+    /// indexBean.cancelUserMabInfoforAjax
+    CancelNoSense(OnlineDevice),
 }
 
 /// 是否允许发起一次自助服务登录（冷却期内拒绝）
@@ -224,9 +310,11 @@ fn join_url(base: &str, rel: &str) -> String {
     if rel.starts_with("http://") || rel.starts_with("https://") {
         return rel.to_string();
     }
-    let (dir, _) = base.rsplit_once('/').unwrap_or((base, ""));
+    // 必须先剥离 query，否则 ?service=... 中的斜杠会破坏相对路径目录
+    let clean = base.split_once('?').map(|(p, _)| p).unwrap_or(base);
+    let (dir, _) = clean.rsplit_once('/').unwrap_or((clean, ""));
     if rel.starts_with('/') {
-        format!("{}{}", host_of(base), rel)
+        format!("{}{}", host_of(clean), rel)
     } else {
         format!("{dir}/{rel}")
     }
@@ -238,6 +326,28 @@ fn decode_cookie(resp: &net::HttpResp) -> String {
     } else {
         resp.cookie.clone()
     }
+}
+
+/// 合并登录链路上的多个 Set-Cookie（同名以后者为准）
+fn merge_cookie(old: &str, new: &str) -> String {
+    let mut parts: Vec<(String, String)> = Vec::new();
+    for src in [old, new] {
+        for kv in src.split(';') {
+            let kv = kv.trim();
+            if let Some((k, v)) = kv.split_once('=') {
+                let k = k.trim();
+                if k.is_empty() {
+                    continue;
+                }
+                if let Some(e) = parts.iter_mut().find(|(ek, _)| ek == k) {
+                    e.1 = v.trim().to_string();
+                } else {
+                    parts.push((k.to_string(), v.trim().to_string()));
+                }
+            }
+        }
+    }
+    parts.into_iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; ")
 }
 
 fn req(url: &str, method: &str, body: &[u8], extra: &[(&str, &str)]) -> Result<net::HttpResp, String> {
@@ -337,7 +447,7 @@ fn login_cas(base: &str, user: &str, pwd: &str) -> Result<String, String> {
         ("execution", execution),
         ("_eventId", "submit"),
     ]);
-    let cookie = decode_cookie(&login_page);
+    let cookie = merge_cookie(&decode_cookie(&key_resp), &decode_cookie(&login_page));
     let resp = req(
         &post_url,
         "POST",
@@ -350,12 +460,364 @@ fn login_cas(base: &str, user: &str, pwd: &str) -> Result<String, String> {
     )?;
     let ok = !resp.location.is_empty() && !resp.location.contains("/cas/login");
     if !ok {
-        return Err("统一身份认证校验未通过".into());
+        return Err("统一身份认证校验未通过（可能需要图形验证码，请使用应用内验证码登录或导入浏览器会话）".into());
     }
-    Ok(decode_cookie(&resp))
+    Ok(merge_cookie(&cookie, &decode_cookie(&resp)))
+}
+
+/// 统一身份认证验证码登录的一次性挑战（表单令牌 + 验证码图片 + 会话 Cookie）
+#[derive(Clone, Debug)]
+pub struct CasChallenge {
+    pub cas_url: String,
+    pub action: String,
+    pub lt: String,
+    pub execution: String,
+    pub cookie: String,
+    pub captcha: Vec<u8>,
+    /// 自助服务入口临时不可达，已直连统一身份认证获取验证码
+    pub degraded: bool,
+}
+
+fn cas_form_fields(html: &str) -> (String, String, String) {
+    let lt = html
+        .split("name=\"lt\"")
+        .nth(1)
+        .and_then(|s| s.split("value=\"").nth(1))
+        .and_then(|s| s.split('"').next())
+        .unwrap_or("")
+        .to_string();
+    let execution = html
+        .split("name=\"execution\"")
+        .nth(1)
+        .and_then(|s| s.split("value=\"").nth(1))
+        .and_then(|s| s.split('"').next())
+        .unwrap_or("e1s1")
+        .to_string();
+    let action = html
+        .split("<form id=\"loginForm\" action=\"")
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .map(|s| s.replace("&amp;", "&"))
+        .unwrap_or_else(|| "/cas/login".into());
+    (lt, execution, action)
+}
+
+fn cas_error_text(html: &str) -> String {
+    for marker in [
+        "id=\"errormsghide\"",
+        "id=\"errormsg\"",
+        "class=\"error-msg-box\"",
+        "id=\"errorMsg\"",
+        "id=\"error\"",
+    ] {
+        if let Some(part) = html.split(marker).nth(1) {
+            let inner = part.split_once('>').map(|(_, s)| s).unwrap_or(part);
+            let inner = inner.split("</div>").next().unwrap_or(inner);
+            let text = strip_tags(inner).trim().to_string();
+            if !text.is_empty() && text.len() < 120 {
+                return text;
+            }
+        }
+    }
+    "统一身份认证未通过（若验证码无误，请确认填写的是智慧华中大统一身份认证密码，而非校园网 ePortal 密码）".into()
+}
+
+/// 自助服务入口暂不可达时，按华科 CAS 约定直接构造统一身份认证登录地址
+fn cas_login_url_for(sso: &str) -> String {
+    format!(
+        "http://pass.hust.edu.cn/cas/login?service={}",
+        enc_component(sso)
+    )
+}
+
+/// 拉取统一身份认证登录表单与图形验证码（不提交凭据，无锁定风险）
+pub fn cas_challenge(cfg: &Config) -> Result<CasChallenge, String> {
+    let sso = format!("{}module/scgroup/web/sso.jsf", self_base(cfg));
+    let mut degraded = false;
+    let cas_url = match req(&sso, "GET", &[], &[]) {
+        Ok(first) if !first.location.is_empty() => join_url(&sso, &first.location),
+        _ => {
+            // 学校自助服务 8080 偶发超时时仍可展示验证码，避免误报验证码通道故障
+            degraded = true;
+            cas_login_url_for(&sso)
+        }
+    };
+    if !cas_url.contains("/cas/login") {
+        return Err("该校未启用 CAS 统一身份认证".into());
+    }
+    let login_page = req(&cas_url, "GET", &[], &[("Accept", "text/html")])?;
+    let html = String::from_utf8_lossy(&login_page.body);
+    let (lt, execution, action) = cas_form_fields(&html);
+    if lt.is_empty() {
+        return Err("统一身份认证未返回表单令牌".into());
+    }
+    let cookie = decode_cookie(&login_page);
+    let cas_origin = cas_url
+        .split_once("/cas/login")
+        .map(|(p, _)| p)
+        .unwrap_or("http://pass.hust.edu.cn");
+    let code_url = format!("{cas_origin}/cas/code");
+    let cap = req(
+        &code_url,
+        "GET",
+        &[],
+        &[("Cookie", &cookie), ("Accept", "image/jpeg,image/png"), ("Referer", &cas_url)],
+    )?;
+    if cap.body.len() < 100
+        || (!cap.body.starts_with(b"\xff\xd8")
+            && !cap.body.starts_with(b"\x89PNG")
+            && !cap.body.starts_with(b"GIF8"))
+    {
+        return Err("验证码图片获取异常，请重试".into());
+    }
+    Ok(CasChallenge {
+        cas_url,
+        action,
+        lt,
+        execution,
+        cookie: merge_cookie(&cookie, &decode_cookie(&cap)),
+        captcha: cap.body,
+        degraded,
+    })
+}
+
+/// 把 CAS 验证码（JPEG / PNG / 动画 GIF）解码为 CPUI 可显示的位图。
+/// 学校验证码是 4 帧动画 GIF：每帧只把部分字符加深、其余淡化或擦除，单帧只能看到 3 位。
+/// 逐帧按像素取最深色合成后，全部 4 位字符才会完整呈现。
+pub fn captcha_bitmap(bytes: &[u8]) -> Result<cpui::Bitmap, String> {
+    if bytes.starts_with(b"\xff\xd8") {
+        if let Ok(b) = cpui::Bitmap::from_jpeg(bytes) {
+            return Ok(b);
+        }
+    }
+    if bytes.starts_with(b"\x89PNG") {
+        if let Ok(b) = cpui::Bitmap::from_png(bytes) {
+            return Ok(b);
+        }
+    }
+    let (w, h, rgba) = merge_gif_frames(bytes)?;
+    let (rw, rh, scaled) = upscale_nearest(w, h, &rgba, 3);
+    cpui::Bitmap::from_rgba(rw, rh, scaled).ok_or_else(|| "验证码位图构造失败".to_string())
+}
+
+/// 解码动画 GIF 的每一帧，并在每个像素上取最深（最暗）颜色合成
+fn merge_gif_frames(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    use std::io::Cursor;
+    let mut opts = gif::DecodeOptions::new();
+    opts.set_color_output(gif::ColorOutput::RGBA);
+    let mut decoder = opts
+        .read_info(Cursor::new(bytes))
+        .map_err(|_| "验证码 GIF 解析失败".to_string())?;
+    let w = decoder.width() as u32;
+    let h = decoder.height() as u32;
+    if w == 0 || h == 0 || w > 1000 || h > 1000 {
+        return Err("验证码图片尺寸异常".into());
+    }
+    let mut merged = vec![255u8; (w as usize) * (h as usize) * 4];
+    let mut frames = 0usize;
+    while let Some(frame) = decoder
+        .read_next_frame()
+        .map_err(|_| "验证码 GIF 帧解码失败".to_string())?
+    {
+        frames += 1;
+        let fw = frame.width as usize;
+        let fh = frame.height as usize;
+        let ox = frame.left as usize;
+        let oy = frame.top as usize;
+        let buf = &frame.buffer;
+        for y in 0..fh {
+            let dy = oy + y;
+            if dy >= h as usize {
+                continue;
+            }
+            for x in 0..fw {
+                let dx = ox + x;
+                if dx >= w as usize {
+                    continue;
+                }
+                let si = (y * fw + x) * 4;
+                if buf.len() < si + 4 {
+                    continue;
+                }
+                let a = buf[si + 3];
+                if a == 0 {
+                    continue;
+                }
+                let di = (dy * w as usize + dx) * 4;
+                for c in 0..3 {
+                    let v = if a == 255 {
+                        buf[si + c]
+                    } else {
+                        ((buf[si + c] as u32 * a as u32 + 255 * (255 - a) as u32) / 255) as u8
+                    };
+                    if v < merged[di + c] {
+                        merged[di + c] = v;
+                    }
+                }
+                merged[di + 3] = 255;
+            }
+        }
+    }
+    if frames == 0 {
+        return Err("验证码 GIF 无有效帧".into());
+    }
+    Ok((w, h, merged))
+}
+
+fn upscale_nearest(w: u32, h: u32, rgba: &[u8], scale: u32) -> (u32, u32, Vec<u8>) {
+    let (nw, nh) = (w * scale, h * scale);
+    let mut out = vec![0u8; (nw as usize) * (nh as usize) * 4];
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let si = (y * w as usize + x) * 4;
+            let px = &rgba[si..si + 4];
+            for dy in 0..scale as usize {
+                let row = ((y * scale as usize + dy) * nw as usize + x * scale as usize) * 4;
+                for dx in 0..scale as usize {
+                    out[row + dx * 4..row + dx * 4 + 4].copy_from_slice(px);
+                }
+            }
+        }
+    }
+    (nw, nh, out)
+}
+
+/// 用户本人填写验证码后完成 CAS 登录，并持久化自助服务会话（免后续重复验证）
+pub fn login_cas_with_code(cfg: &mut Config, ch: &CasChallenge, code: &str) -> Result<usize, String> {
+    let code = code.trim();
+    if code.is_empty() || code.len() > 12 || !code.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("请输入正确的图形验证码".into());
+    }
+    let user = if cfg.self_service_username.trim().is_empty() {
+        cfg.username.as_str()
+    } else {
+        cfg.self_service_username.trim()
+    };
+    let pwd = cfg.self_service_password.trim();
+    if pwd.is_empty() {
+        return Err("请先填写校园网/统一身份认证密码".into());
+    }
+    let rsa_url = join_url(&ch.cas_url, "rsa");
+    let key_resp = req(&rsa_url, "POST", &[], &[("Referer", &ch.cas_url), ("Cookie", &ch.cookie)])?;
+    let key_json: serde_json::Value =
+        serde_json::from_slice(&key_resp.body).map_err(|_| "CAS 公钥响应解析失败".to_string())?;
+    let pk = key_json
+        .get("publicKey")
+        .and_then(|v| v.as_str())
+        .ok_or("CAS 未返回公钥")?;
+    let (n, e) = parse_spki(pk)?;
+    let ul = rsa_pkcs1_b64(user, &n, &e)?;
+    let pl = rsa_pkcs1_b64(pwd, &n, &e)?;
+    let body = pairs_form(&[
+        ("ul", &ul),
+        ("pl", &pl),
+        ("rsa", "true"),
+        ("code", code),
+        ("lt", &ch.lt),
+        ("execution", &ch.execution),
+        ("_eventId", "submit"),
+    ]);
+    let post_url = join_url(&ch.cas_url, &ch.action);
+    let resp = req(
+        &post_url,
+        "POST",
+        body.as_bytes(),
+        &[
+            ("Content-Type", "application/x-www-form-urlencoded"),
+            ("Referer", &ch.cas_url),
+            ("Cookie", &ch.cookie),
+        ],
+    )?;
+    if resp.location.is_empty() || resp.location.contains("/cas/login") {
+        return Err(cas_error_text(&decode_gbk(&resp.body)));
+    }
+    // CAS 回调 sso.jsf 后才由自助服务系统下发最终 JSESSIONID
+    let sso_callback = join_url(&ch.cas_url, &resp.location);
+    let mut ck = String::new();
+    if let Ok(r) = req(&sso_callback, "GET", &[], &[("Cookie", &ch.cookie)]) {
+        ck = decode_cookie(&r);
+        if ck.is_empty() && !r.location.is_empty() {
+            let target = join_url(&sso_callback, &r.location);
+            if let Ok(r2) = req(&target, "GET", &[], &[("Cookie", &ch.cookie)]) {
+                ck = decode_cookie(&r2);
+            }
+        }
+    }
+    let session = make_session(cfg, ck, "统一身份认证验证码登录")?;
+    let html = device_page(cfg, &session)?;
+    let count = parse_devices(&html).len();
+    cfg.self_service_cookie = session.cookie.clone();
+    cfg.self_service_password.clear(); // 会话已可用，不再用密码自动试探，避免锁定
+    cfg.save().map_err(|e| format!("保存会话失败：{e}"))?;
+    if let Ok(mut g) = SESSION.lock() {
+        *g = Some(session);
+    }
+    clear_failure();
+    Ok(count)
+}
+
+/// 提取 `id="<full_id>" ... value="..."` 中的隐藏字段值
+fn hidden_by_id(row: &str, full_id: &str) -> String {
+    let marker = format!("id=\"{full_id}\"");
+    for (pos, _) in row.match_indices(&marker) {
+        let tail = match row.get(pos + marker.len()..) {
+            Some(t) => t,
+            None => continue,
+        };
+        if let Some(v) = tail.split_once("value=\"").and_then(|(_, s)| s.split('"').next()) {
+            if !v.trim().is_empty() {
+                return v.trim().to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+/// 提取 `func('arg1','arg2')` 中的参数
+fn call_args(row: &str, func: &str) -> Vec<String> {
+    let marker = format!("{func}(");
+    let mut out = Vec::new();
+    for (pos, _) in row.match_indices(&marker) {
+        let tail = match row.get(pos + marker.len()..) {
+            Some(t) => t,
+            None => continue,
+        };
+        let mut args = Vec::new();
+        let mut cur = String::new();
+        let mut in_quote = false;
+        for ch in tail.chars().take(200) {
+            if ch == '\'' {
+                if in_quote {
+                    args.push(cur.clone());
+                    cur.clear();
+                    in_quote = false;
+                } else {
+                    in_quote = true;
+                }
+            } else if in_quote {
+                cur.push(ch);
+            } else if ch == ')' {
+                break;
+            }
+        }
+        if !args.is_empty() {
+            out.extend(args);
+        }
+    }
+    out
+}
+
+fn first_arg(row: &str, func: &str) -> String {
+    call_args(row, func)
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_string()
 }
 
 /// 解析 onlinedevice_list_hk.jsf 的服务端渲染 HTML（不依赖外部 HTML 解析器）
+/// 同时提取改名、强制下线、关闭无感认证所需的全部隐藏主键
 pub fn parse_devices(html: &str) -> Vec<OnlineDevice> {
     let ns_pos = html.find("mainNSDeviceDiv").unwrap_or(usize::MAX);
     let mut out: Vec<OnlineDevice> = Vec::new();
@@ -377,41 +839,103 @@ pub fn parse_devices(html: &str) -> Vec<OnlineDevice> {
         let time = find_attr_text(row, "title=\"上线时间\"")
             .or_else(|| find_attr_text(row, "title=\"无感认证的开启时间\""))
             .unwrap_or_default();
-        let mut mac = row
-            .split("id=\"usermac")
-            .nth(1)
-            .and_then(|s| s.split("value=\"").nth(1))
-            .and_then(|s| s.split('"').next())
-            .unwrap_or("")
+        let uuid = call_args(row, "showchangename")
+            .into_iter()
+            .next()
+            .unwrap_or_default()
             .trim()
             .to_string();
+        let rename_mac = call_args(row, "showchangename")
+            .into_iter()
+            .nth(1)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let mut mac = if uuid.is_empty() {
+            String::new()
+        } else {
+            hidden_by_id(row, &format!("usermac{uuid}"))
+        };
+        if mac.is_empty() {
+            mac = row
+                .split("id=\"usermac")
+                .nth(1)
+                .and_then(|s| s.split("value=\"").nth(1))
+                .and_then(|s| s.split('"').next())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+        }
         if mac.is_empty() && no_sense {
             mac = identifier.replace('-', "").to_uppercase();
         }
+        let kick_uuid = first_arg(row, "offline");
+        let nosense_uuid = first_arg(row, "cancelNoSense");
+        let user_ip = if kick_uuid.is_empty() {
+            String::new()
+        } else {
+            hidden_by_id(row, &format!("userIp4{kick_uuid}"))
+        };
+        let devicenameuuid = if uuid.is_empty() {
+            "kn".into()
+        } else {
+            let v = hidden_by_id(row, &format!("devicenameuuid{uuid}"));
+            if v.is_empty() { "kn".into() } else { v }
+        };
+        let devicetype = if uuid.is_empty() {
+            "kn".into()
+        } else {
+            let v = hidden_by_id(row, &format!("devicetype{uuid}"));
+            if v.is_empty() { "kn".into() } else { v }
+        };
+        let systemtype = if uuid.is_empty() {
+            "kn".into()
+        } else {
+            let v = hidden_by_id(row, &format!("systemtype{uuid}"));
+            if v.is_empty() { "kn".into() } else { v }
+        };
         let category = row
             .split("<img title=\"")
             .nth(1)
             .and_then(|s| s.split('"').next())
             .unwrap_or("终端")
             .to_string();
-        let name = row
+        let label_name = row
             .split("class=\"devicelabel\"")
             .nth(1)
             .and_then(|s| s.split("</div>").next())
             .map(|s| {
                 let without_script = s.split("<script").next().unwrap_or(s);
-                let clean = strip_tags(without_script);
-                let clean = clean.trim();
-                if clean.is_empty() { "我的设备".to_string() } else { clean.to_string() }
+                strip_tags(without_script).trim().to_string()
             })
-            .unwrap_or_else(|| "我的设备".to_string());
+            .unwrap_or_default();
+        let custom_name = if uuid.is_empty() {
+            String::new()
+        } else {
+            hidden_by_id(row, &format!("inputId{uuid}"))
+        };
+        let name = if !custom_name.is_empty() {
+            custom_name
+        } else if !label_name.is_empty() {
+            label_name
+        } else {
+            "我的设备".to_string()
+        };
         let dev = OnlineDevice {
             name,
             identifier: identifier.trim().to_string(),
-            mac,
+            mac: mac.clone(),
             time: time.trim().to_string(),
             category,
             kind: if no_sense { DeviceKind::NoSense } else { DeviceKind::Session },
+            uuid,
+            kick_uuid,
+            nosense_uuid,
+            devicenameuuid,
+            devicetype,
+            systemtype,
+            user_ip,
+            rename_mac: if rename_mac.is_empty() { mac } else { rename_mac },
         };
         if !out.iter().any(|d| d.identifier == dev.identifier && d.time == dev.time) {
             out.push(dev);
@@ -445,13 +969,81 @@ fn strip_tags(s: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// 查询在线设备清单：仅在用户填写了自助服务密码后才登录，且失败后冷却 15 分钟
-pub fn fetch_devices(cfg: &Config) -> Result<Vec<OnlineDevice>, String> {
-    if cfg.self_service_password.trim().is_empty() {
-        return Err("未配置自助服务密码，无法读取同账号在线设备".into());
+fn device_url(cfg: &Config) -> String {
+    format!("{}module/webcontent/web/onlinedevice_list_hk.jsf", self_base(cfg))
+}
+
+fn ajax_url(cfg: &Config, method: &str) -> String {
+    format!("{}module/userself/web/userself_ajax.jsf?methodName={method}", self_base(cfg))
+}
+
+/// 用会话 Cookie 拉取设备页 HTML，并校验会话确实绑定到账号
+fn device_page(cfg: &Config, session: &SamSession) -> Result<String, String> {
+    let r = req(
+        &device_url(cfg),
+        "GET",
+        &[],
+        &[
+            ("Cookie", &session.cookie),
+            ("Referer", &format!("{}module/scgroup/web/", self_base(cfg))),
+        ],
+    )?;
+    let html = decode_gbk(&r.body);
+    if !html.contains("id=\"userId\"") || html.contains("value=\"guest\"") {
+        return Err("自助服务会话未登录或已过期".into());
+    }
+    Ok(html)
+}
+
+fn make_session(cfg: &Config, cookie: String, source: &'static str) -> Result<SamSession, String> {
+    let cookie = cookie.trim().trim_end_matches(';').trim().to_string();
+    if cookie.is_empty() {
+        return Err("未获得自助服务会话凭证".into());
+    }
+    let probe = SamSession {
+        cookie,
+        user_id: String::new(),
+        source,
+        obtained: Instant::now(),
+        fingerprint: credential_fingerprint(cfg),
+    };
+    let html = device_page(cfg, &probe)?;
+    let user_id = hidden_by_id(&html, "userId");
+    if user_id.is_empty() || user_id == "guest" {
+        return Err("自助服务会话未绑定到账号".into());
+    }
+    Ok(SamSession { user_id, ..probe })
+}
+
+/// 获取可用的自助服务会话：优先浏览器导入的 Cookie，其次自助服务密码登录
+fn ensure_session(cfg: &Config) -> Result<SamSession, String> {
+    let fp = credential_fingerprint(cfg);
+    if let Ok(guard) = SESSION.lock() {
+        if let Some(s) = guard.as_ref() {
+            if s.fingerprint == fp && s.obtained.elapsed() < SESSION_TTL {
+                return Ok(s.clone());
+            }
+        }
     }
     if let Some(left) = cooldown_remaining() {
         return Err(format!("自助服务登录处于防锁定冷却，{left} 秒后可重试"));
+    }
+    if !cfg.self_service_cookie.trim().is_empty() {
+        match make_session(cfg, cfg.self_service_cookie.clone(), "浏览器会话导入") {
+            Ok(s) => {
+                clear_failure();
+                if let Ok(mut g) = SESSION.lock() {
+                    *g = Some(s.clone());
+                }
+                return Ok(s);
+            }
+            Err(e) => {
+                let _ = e; // Cookie 失效时回退密码登录（若有）
+            }
+        }
+    }
+    if cfg.self_service_password.trim().is_empty() {
+        return Err("未配置自助服务密码或浏览器会话，无法连接自助服务".into());
     }
     let base = self_base(cfg);
     let user = if cfg.self_service_username.trim().is_empty() {
@@ -460,42 +1052,125 @@ pub fn fetch_devices(cfg: &Config) -> Result<Vec<OnlineDevice>, String> {
         cfg.self_service_username.trim()
     };
     let pwd = cfg.self_service_password.trim();
-    let device_url = format!("{base}module/webcontent/web/onlinedevice_list_hk.jsf");
-
-    // 若已有会话则直接读取设备页，减少认证次数
-    if let Ok(r) = req(&device_url, "GET", &[], &[]) {
-        let html = decode_gbk(&r.body);
-        if html.contains("id=\"userId\"") && !html.contains("value=\"guest\"") {
-            clear_failure();
-            return Ok(parse_devices(&html));
-        }
-    }
-
     let mut last = "自助服务登录失败".to_string();
     for login in [login_sam, login_cas] {
         match login(&base, user, pwd) {
-            Ok(ck) if !ck.is_empty() => {
-                let r = req(
-                    &device_url,
-                    "GET",
-                    &[],
-                    &[("Cookie", &ck), ("Referer", &format!("{base}module/scgroup/web/"))],
-                )?;
-                let html = decode_gbk(&r.body);
-                if html.contains("value=\"guest\"") {
-                    last = "自助服务会话未绑定到账号".into();
-                    continue;
+            Ok(ck) if !ck.is_empty() => match make_session(cfg, ck, "自助服务密码登录") {
+                Ok(s) => {
+                    clear_failure();
+                    if let Ok(mut g) = SESSION.lock() {
+                        *g = Some(s.clone());
+                    }
+                    return Ok(s);
                 }
-                let devs = parse_devices(&html);
-                clear_failure();
-                return Ok(devs);
-            }
+                Err(e) => last = e,
+            },
             Ok(_) => last = "自助服务未返回会话凭证".into(),
             Err(e) => last = e,
         }
     }
+    clear_session();
     record_failure(&last);
     Err(last)
+}
+
+/// 验证并导入浏览器已登录会话的 Cookie（如 JSESSIONID=...），成功后持久化到配置
+pub fn import_cookie(cfg: &mut Config, cookie: &str) -> Result<usize, String> {
+    let cleaned = cookie
+        .trim()
+        .trim_start_matches("Cookie:")
+        .trim()
+        .trim_end_matches(';')
+        .trim()
+        .to_string();
+    if cleaned.is_empty() {
+        return Err("Cookie 为空，请从浏览器请求头复制".into());
+    }
+    let s = make_session(cfg, cleaned.clone(), "浏览器会话导入")?;
+    let html = device_page(cfg, &s)?;
+    let count = parse_devices(&html).len();
+    cfg.self_service_cookie = cleaned;
+    cfg.save().map_err(|e| format!("保存会话 Cookie 失败：{e}"))?;
+    clear_failure();
+    if let Ok(mut g) = SESSION.lock() {
+        *g = Some(s);
+    }
+    Ok(count)
+}
+
+/// 解析 userself_ajax.jsf 的文本响应：false[:原因] 表示失败
+pub fn parse_ajax_result(body: &[u8]) -> Result<String, String> {
+    let text = decode_gbk(body).trim().to_string();
+    if text.starts_with("false") {
+        let reason = text.strip_prefix("false:").unwrap_or("").trim();
+        return Err(if reason.is_empty() { "操作被自助服务拒绝".into() } else { reason.to_string() });
+    }
+    Ok(text)
+}
+
+fn ajax_post(cfg: &Config, session: &SamSession, method: &str, key: &str) -> Result<String, String> {
+    if key.contains(['&', '=', '\r', '\n']) {
+        return Err("操作参数包含非法字符".into());
+    }
+    // 与网页 jQuery $.ajax(data: "key=...") 保持一致，按 UTF-8 原样发送
+    let body = format!("key={key}");
+    let resp = req(
+        &ajax_url(cfg, method),
+        "POST",
+        body.as_bytes(),
+        &[
+            ("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8"),
+            ("Referer", &device_url(cfg)),
+            ("Cookie", &session.cookie),
+            ("X-Requested-With", "XMLHttpRequest"),
+        ],
+    )?;
+    parse_ajax_result(&resp.body)
+}
+
+/// 执行网页设备页上的写操作（改名 / 强制下线 / 关闭无感认证）
+pub fn device_action(cfg: &Config, action: &DeviceAction) -> Result<String, String> {
+    let session = ensure_session(cfg)?;
+    match action {
+        DeviceAction::Kick(dev) => {
+            if !dev.can_kick() {
+                return Err("该设备缺少强制下线所需的主键，请先刷新设备".into());
+            }
+            ajax_post(cfg, &session, "indexBean.kickUserBySelfForAjax", &format!("{}:{}", session.user_id, dev.user_ip))
+        }
+        DeviceAction::CancelNoSense(dev) => {
+            if !dev.can_cancel_no_sense() {
+                return Err("该设备缺少无感认证主键，请先刷新设备".into());
+            }
+            ajax_post(cfg, &session, "indexBean.cancelUserMabInfoforAjax", &format!("{}:{}", session.user_id, dev.nosense_uuid))
+        }
+        DeviceAction::Rename { device, new_name } => {
+            if !device.can_rename() {
+                return Err("该设备不支持改名（MAC 为空或缺少主键），请先刷新设备".into());
+            }
+            let name = new_name.trim();
+            if name.len() > 64 {
+                return Err("设备名称不能超过 64 字节".into());
+            }
+            if name.contains([':', '&', '=']) {
+                return Err("设备名称不能包含 : & = 字符".into());
+            }
+            let usermac = if device.rename_mac.is_empty() { "kn" } else { &device.rename_mac };
+            let key = format!(
+                "{}:{}:{}:{}:{}:{}",
+                device.devicenameuuid, session.user_id, device.devicetype, device.systemtype, name, usermac
+            );
+            ajax_post(cfg, &session, "indexBean.renameOnlineBindInfoforAjax", &key)
+        }
+    }
+}
+
+/// 查询在线设备清单：支持浏览器会话导入或自助服务密码，失败后冷却 15 分钟
+pub fn fetch_devices(cfg: &Config) -> Result<Vec<OnlineDevice>, String> {
+    let session = ensure_session(cfg)?;
+    let html = device_page(cfg, &session)?;
+    clear_failure();
+    Ok(parse_devices(&html))
 }
 
 #[cfg(test)]
@@ -512,6 +1187,107 @@ mod tests {
         assert!(devs.iter().any(|d| d.identifier == "10.0.0.13"));
         assert!(devs.iter().any(|d| d.identifier == "AA-BB-CC-DD-EE-22" && d.kind == DeviceKind::NoSense));
         assert!(devs.iter().all(|d| !d.time.is_empty() && d.name == "我的设备"));
+    }
+
+    #[test]
+    fn parse_device_action_keys() {
+        let html = include_str!("../assets/testdata/onlinedevice_list_hk.html");
+        let devs = parse_devices(html);
+        let pc = devs.iter().find(|d| d.identifier == "10.0.0.12").unwrap();
+        assert_eq!(pc.uuid, "838383818f8724770190bd1e24db72cd0");
+        assert_eq!(pc.kick_uuid, pc.uuid);
+        assert_eq!(pc.user_ip, "10.0.0.12");
+        assert_eq!(pc.devicetype, "3");
+        assert_eq!(pc.systemtype, "Linux");
+        assert_eq!(pc.rename_mac, "FCA9F537534F");
+        assert_eq!(pc.nosense_uuid, "838383819ac0ff7a01a051bd083e5b74");
+        assert!(pc.can_rename() && pc.can_kick() && pc.can_cancel_no_sense());
+        // rename key = devicenameuuid:userId:devicetype:systemtype:newname:usermac
+        assert_eq!(
+            format!("{}:TESTUSER:{}:{}:{}:{}", pc.devicenameuuid, pc.devicetype, pc.systemtype, "宿舍电脑", pc.rename_mac),
+            "kn:TESTUSER:3:Linux:宿舍电脑:FCA9F537534F"
+        );
+        let mab = devs.iter().find(|d| d.kind == DeviceKind::NoSense).unwrap();
+        assert_eq!(mab.uuid, "3");
+        assert_eq!(mab.nosense_uuid, "83838381a22821d401a2b060a2786fa83");
+        assert!(!mab.can_kick() && mab.can_cancel_no_sense() && mab.can_rename());
+    }
+
+    #[test]
+    fn join_url_ignores_query_directory() {
+        let cas = "http://pass.hust.edu.cn/cas/login?service=http://myself.hust.edu.cn:8080/selfservice/module/scgroup/web/sso.jsf";
+        assert_eq!(join_url(cas, "rsa"), "http://pass.hust.edu.cn/cas/rsa");
+        assert_eq!(join_url(cas, "/cas/login?service=x"), "http://pass.hust.edu.cn/cas/login?service=x");
+    }
+
+    #[test]
+    fn parse_cas_form_fields() {
+        let html = r#"<form id="loginForm" action="/cas/login?service=http%3A%2F%2Fmyself.hust.edu.cn"><input type="hidden" name="lt" value="LT-1-abc"/><input type="hidden" name="execution" value="e1s1"/></form>"#;
+        let (lt, exec, action) = cas_form_fields(html);
+        assert_eq!(lt, "LT-1-abc");
+        assert_eq!(exec, "e1s1");
+        assert!(action.starts_with("/cas/login?service="));
+    }
+
+    #[test]
+    fn cas_login_url_fallback_encodes_service() {
+        let sso = "http://myself.hust.edu.cn:8080/selfservice/module/scgroup/web/sso.jsf";
+        assert_eq!(
+            cas_login_url_for(sso),
+            "http://pass.hust.edu.cn/cas/login?service=http%3A%2F%2Fmyself.hust.edu.cn%3A8080%2Fselfservice%2Fmodule%2Fscgroup%2Fweb%2Fsso.jsf"
+        );
+    }
+
+    #[test]
+    fn cas_error_text_extracts_real_reason() {
+        let html = "<div id=\"errormsg\" class=\"error-msg-box\"></div><div id=\"errormsghide\" style=\"display:none\">用户名或密码输入有误</div>";
+        assert_eq!(cas_error_text(html), "用户名或密码输入有误");
+        assert!(cas_error_text("<html>no message</html>").contains("统一身份认证未通过"));
+    }
+
+    #[test]
+    fn animated_gif_merges_all_characters() {
+        let mut bytes = Vec::new();
+        {
+            let palette = [0u8, 0, 0, 255, 255, 255];
+            let mut enc = gif::Encoder::new(&mut bytes, 2, 1, &palette).unwrap();
+            enc.set_repeat(gif::Repeat::Infinite).unwrap();
+            // 第一帧只有左像素是深色；第二帧只有右像素是深色
+            for indices in [&[0u8, 1u8][..], &[1u8, 0u8][..]] {
+                let mut frame = gif::Frame::default();
+                frame.width = 2;
+                frame.height = 1;
+                frame.buffer = std::borrow::Cow::Borrowed(indices);
+                enc.write_frame(&frame).unwrap();
+            }
+        }
+        let (w, h, rgba) = merge_gif_frames(&bytes).unwrap();
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(&rgba[0..4], &[0, 0, 0, 255]);
+        assert_eq!(&rgba[4..8], &[0, 0, 0, 255]);
+        let (nw, nh, scaled) = upscale_nearest(w, h, &rgba, 3);
+        assert_eq!((nw, nh), (6, 3));
+        assert_eq!(scaled.len(), 6 * 3 * 4);
+    }
+
+    #[test]
+    fn real_animated_captcha_bitmap() {
+        let raw = include_bytes!("../assets/testdata/captcha_sample.gif");
+        let (w, h, rgba) = merge_gif_frames(raw).unwrap();
+        assert_eq!((w, h), (90, 58));
+        let dark = rgba
+            .chunks_exact(4)
+            .filter(|p| p[0] < 130 && p[1] < 130 && p[2] < 130)
+            .count();
+        assert!(dark > 80, "合成后应包含完整 4 位字符，暗像素={dark}");
+        assert!(captcha_bitmap(raw).is_ok());
+    }
+
+    #[test]
+    fn parse_ajax_response() {
+        assert_eq!(parse_ajax_result(b"true").unwrap(), "true");
+        let (gbk, _, _) = GBK.encode("false:不允许下线");
+        assert!(parse_ajax_result(&gbk).unwrap_err().contains("不允许下线"));
     }
 
     #[test]
