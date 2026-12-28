@@ -1562,8 +1562,7 @@ struct ContentView: View {
     private func startNetworkMonitor() {
         // 首帧同步上报当前路径：否则紧随其后的 probe 会早于异步回调，认证流量仍被 VPN 劫持
         applyNetworkPath(pathMonitor.currentPath)
-        pathMonitor.pathUpdateHandler = { [weak self] path in
-            guard let self = self else { return }
+        pathMonitor.pathUpdateHandler = { path in
             DispatchQueue.global(qos: .utility).async {
                 self.applyNetworkPath(path)
             }
