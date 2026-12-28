@@ -55,9 +55,9 @@ jobs:
           if-no-files-found: error
 
   ios:
-    name: iOS IPA (macos-14)
-    # 交叉编译 aarch64-apple-ios 与宿主架构无关；macos-14 intel 池比 macos-15-intel 排队更短
-    runs-on: macos-14
+    name: iOS IPA (macos-15-intel)
+    # 固定使用 intel 池：交叉编译产物与宿主架构无关；macos-14 标签当前不可用
+    runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
