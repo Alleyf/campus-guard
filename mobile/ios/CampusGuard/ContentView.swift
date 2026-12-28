@@ -1543,9 +1543,19 @@ struct ContentView: View {
 
     private func startNetworkMonitor() {
         pathMonitor.pathUpdateHandler = { path in
+            let wifi = path.usesInterfaceType(.wifi)
+            // 全局 VPN（Clash / Stash / Shadowrocket 等 utun 隧道）在 NWPath 中表现为 .other。
+            // 只要存在物理 Wi-Fi 就把它的 BSD 接口索引传给 Rust 核心，通过 IP_BOUND_IF
+            // 绑定 socket 与直连 DNS，避免门户 302 被 VPN 劫持导致拿不到认证参数 queryString；
+            // 不影响其它 App 使用 VPN。vpn_bypass 仅在检测到 VPN 时置位用于日志提示。
+            let vpnActive = path.usesInterfaceType(.other)
+            let wifiIndex = path.availableInterfaces.first { $0.type == .wifi }?.index ?? 0
+            let bound = wifi && wifiIndex > 0 && path.status == .satisfied
             let payload: [String: Any] = [
-                "wifi": path.usesInterfaceType(.wifi),
-                "ssid": ""
+                "wifi": wifi,
+                "ssid": "",
+                "vpn_bypass": bound && vpnActive,
+                "ifindex": bound ? UInt32(wifiIndex) : 0
             ]
             DispatchQueue.global(qos: .utility).async {
                 _ = Core.shared.call("set_network", payload)

@@ -503,6 +503,12 @@ impl MobileCore {
             .trim()
             .to_string();
         let vpn_bypass = payload.get("vpn_bypass").and_then(|v| v.as_bool()).unwrap_or(false);
+        // iOS 上报物理 Wi-Fi 的 BSD 接口索引，Shared core 通过 IP_BOUND_IF 直连校园网
+        let ifindex = payload.get("ifindex").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+        #[cfg(target_os = "ios")]
+        net::set_wifi_ifindex(ifindex);
+        #[cfg(not(target_os = "ios"))]
+        let _ = ifindex;
         if vpn_bypass != self.last_vpn_bypass {
             self.last_vpn_bypass = vpn_bypass;
             if vpn_bypass {

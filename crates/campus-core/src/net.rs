@@ -2,10 +2,23 @@ use crate::config::Config;
 use num_bigint::BigUint;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 pub const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) CampusGuard/1.0";
+
+/// iOS 上物理 Wi-Fi 的 BSD 接口索引（由 Swift 通过 set_network 上报）。
+/// 非 0 时所有门户请求通过 IP_BOUND_IF 直连物理 Wi-Fi，绕过全局 VPN（utun）对路由与 DNS 的劫持。
+static WIFI_IFINDEX: AtomicU32 = AtomicU32::new(0);
+
+pub fn set_wifi_ifindex(index: u32) {
+    WIFI_IFINDEX.store(index, Ordering::Relaxed);
+}
+
+pub fn wifi_ifindex() -> u32 {
+    WIFI_IFINDEX.load(Ordering::Relaxed)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NetStatus {
@@ -63,10 +76,9 @@ pub fn http_req(
     max_body: usize,
 ) -> Result<HttpResp, String> {
     let (host, port, path) = parse_url(url)?;
-    let mut addrs: Vec<_> = (host.as_str(), port)
-        .to_socket_addrs()
-        .map_err(|e| format!("DNS 失败: {e}"))?
-        .collect();
+    let bound_if = wifi_ifindex();
+    let ips = resolve_ips(&host, bound_if, timeout)?;
+    let mut addrs: Vec<SocketAddr> = ips.into_iter().map(|ip| SocketAddr::new(ip, port)).collect();
     if addrs.is_empty() {
         return Err("无法解析地址".into());
     }
@@ -76,12 +88,12 @@ pub fn http_req(
     let mut connected = None;
     let mut last_err = String::new();
     for addr in addrs.iter().take(4) {
-        match TcpStream::connect_timeout(addr, timeout) {
+        match connect_bound(addr, timeout, bound_if) {
             Ok(s) => {
                 connected = Some(s);
                 break;
             }
-            Err(e) => last_err = format!("连接失败: {e}"),
+            Err(e) => last_err = e,
         }
     }
     let mut stream = connected.ok_or_else(|| last_err)?;
@@ -164,6 +176,272 @@ pub fn http_req(
         }
     }
     Ok(HttpResp { status, location, cookie, body: data })
+}
+
+/// 绑定物理 Wi-Fi 时直连公共 DNS，避免系统解析器把域名指向 VPN 的 DNS（含 fake-ip）。
+/// 公共 DNS 不可用时回退系统解析，保证普通网络下行为不变。
+fn resolve_ips(host: &str, bound_if: u32, timeout: Duration) -> Result<Vec<IpAddr>, String> {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Ok(vec![ip]);
+    }
+    if bound_if != 0 {
+        if let Ok(ips) = dns_query_bound(host, bound_if, timeout) {
+            if !ips.is_empty() {
+                return Ok(ips);
+            }
+        }
+    }
+    (host, 0)
+        .to_socket_addrs()
+        .map(|it| it.map(|a| a.ip()).collect())
+        .map_err(|e| format!("DNS 失败: {e}"))
+}
+
+#[cfg(any(target_os = "ios", test))]
+const BOUND_DNS: &[&str] = &["223.5.5.5:53", "119.29.29.29:53", "8.8.8.8:53", "1.1.1.1:53"];
+
+#[cfg(any(target_os = "ios", test))]
+fn build_dns_query(host: &str) -> Vec<u8> {
+    let mut q = Vec::with_capacity(host.len() + 18);
+    q.extend_from_slice(&[0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    for label in host.trim_end_matches('.').split('.') {
+        let bytes = label.as_bytes();
+        let len = bytes.len().min(63);
+        q.push(len as u8);
+        q.extend_from_slice(&bytes[..len]);
+    }
+    q.push(0);
+    q.extend_from_slice(&[0x00, 0x01, 0x00, 0x01]);
+    q
+}
+
+#[cfg(any(target_os = "ios", test))]
+fn skip_dns_name(resp: &[u8], pos: usize) -> Result<usize, String> {
+    let mut cursor = pos;
+    let mut jumps = 0;
+    loop {
+        if cursor >= resp.len() {
+            return Err("DNS 名称越界".into());
+        }
+        let len = resp[cursor];
+        if len == 0 {
+            return Ok(if jumps == 0 { cursor + 1 } else { pos + 2 });
+        }
+        if len & 0xC0 == 0xC0 {
+            if cursor + 1 >= resp.len() {
+                return Err("DNS 压缩指针越界".into());
+            }
+            let ptr = (((len & 0x3F) as usize) << 8) | (resp[cursor + 1] as usize);
+            if ptr >= resp.len() {
+                return Err("DNS 压缩指针无效".into());
+            }
+            jumps += 1;
+            if jumps > 16 {
+                return Err("DNS 名称循环".into());
+            }
+            // 首次遇到指针：指针本身占 2 字节，后续字段紧跟其后；跳转目标仅用于校验
+            if cursor == pos {
+                return Ok(pos + 2);
+            }
+            cursor = ptr;
+        } else if len & 0xC0 == 0 {
+            cursor += 1 + len as usize;
+            if cursor > resp.len() {
+                return Err("DNS 标签越界".into());
+            }
+        } else {
+            return Err("DNS 标签格式无效".into());
+        }
+    }
+}
+
+#[cfg(any(target_os = "ios", test))]
+fn parse_dns_a(resp: &[u8]) -> Result<Vec<IpAddr>, String> {
+    if resp.len() < 12 {
+        return Err("DNS 响应过短".into());
+    }
+    let qd = u16::from_be_bytes([resp[4], resp[5]]) as usize;
+    let an = u16::from_be_bytes([resp[6], resp[7]]) as usize;
+    let mut pos = 12;
+    for _ in 0..qd {
+        pos = skip_dns_name(resp, pos)?;
+        if pos + 4 > resp.len() {
+            return Err("DNS 问题区截断".into());
+        }
+        pos += 4;
+    }
+    let mut ips = Vec::new();
+    for _ in 0..an {
+        pos = skip_dns_name(resp, pos)?;
+        if pos + 10 > resp.len() {
+            return Err("DNS 答案区截断".into());
+        }
+        let rtype = u16::from_be_bytes([resp[pos], resp[pos + 1]]);
+        let rclass = u16::from_be_bytes([resp[pos + 2], resp[pos + 3]]);
+        let rdlen = u16::from_be_bytes([resp[pos + 8], resp[pos + 9]]) as usize;
+        pos += 10;
+        if pos + rdlen > resp.len() {
+            return Err("DNS 记录截断".into());
+        }
+        if rtype == 1 && rclass == 1 && rdlen == 4 {
+            ips.push(IpAddr::V4(Ipv4Addr::new(
+                resp[pos],
+                resp[pos + 1],
+                resp[pos + 2],
+                resp[pos + 3],
+            )));
+        }
+        pos += rdlen;
+    }
+    Ok(ips)
+}
+
+#[cfg(target_os = "ios")]
+fn set_socket_bound_if(fd: libc::c_int, bound_if: u32) -> bool {
+    let idx = bound_if as libc::c_int;
+    unsafe {
+        libc::setsockopt(
+            fd,
+            libc::IPPROTO_IP,
+            libc::IP_BOUND_IF,
+            &idx as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        ) == 0
+    }
+}
+
+fn dns_query_bound(host: &str, bound_if: u32, timeout: Duration) -> Result<Vec<IpAddr>, String> {
+    #[cfg(target_os = "ios")]
+    {
+        use std::os::unix::io::{AsRawFd, FromRawFd};
+        let query = build_dns_query(host);
+        let mut last_err = String::new();
+        for dns in BOUND_DNS {
+            let result = (|| -> Result<Vec<IpAddr>, String> {
+                let addr: SocketAddr = dns.parse().map_err(|_| "DNS 地址无效".to_string())?;
+                let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0) };
+                if fd < 0 {
+                    return Err("创建 UDP socket 失败".into());
+                }
+                let sock = unsafe { std::net::UdpSocket::from_raw_fd(fd) };
+                if !set_socket_bound_if(sock.as_raw_fd(), bound_if) {
+                    return Err("绑定物理 Wi-Fi 接口失败".into());
+                }
+                sock.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
+                sock.send_to(&query, addr).map_err(|e| e.to_string())?;
+                let mut buf = [0u8; 2048];
+                let (n, _) = sock.recv_from(&mut buf).map_err(|e| e.to_string())?;
+                parse_dns_a(&buf[..n])
+            })();
+            match result {
+                Ok(ips) if !ips.is_empty() => return Ok(ips),
+                Ok(_) => last_err = "DNS 无 A 记录".into(),
+                Err(e) => last_err = e,
+            }
+        }
+        Err(last_err)
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = (host, bound_if, timeout);
+        Err("直连 DNS 仅 iOS 启用".into())
+    }
+}
+
+#[cfg(target_os = "ios")]
+fn connect_bound(addr: &SocketAddr, timeout: Duration, bound_if: u32) -> Result<TcpStream, String> {
+    use std::os::unix::io::FromRawFd;
+    if bound_if == 0 || !addr.is_ipv4() {
+        return TcpStream::connect_timeout(addr, timeout).map_err(|e| format!("连接失败: {e}"));
+    }
+    unsafe {
+        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
+        if fd < 0 {
+            return Err("创建 TCP socket 失败".into());
+        }
+        if !set_socket_bound_if(fd, bound_if) {
+            libc::close(fd);
+            return Err("绑定物理 Wi-Fi 接口失败".into());
+        }
+        let flags = libc::fcntl(fd, libc::F_GETFL, 0);
+        if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+            libc::close(fd);
+            return Err("设置非阻塞失败".into());
+        }
+        let sa = libc::sockaddr_in {
+            sin_len: std::mem::size_of::<libc::sockaddr_in>() as u8,
+            sin_family: libc::AF_INET as u8,
+            sin_port: addr.port().to_be(),
+            sin_addr: libc::in_addr {
+                s_addr: match addr.ip() {
+                    IpAddr::V4(v4) => u32::from(v4).to_be(),
+                    _ => 0,
+                },
+            },
+            sin_zero: [0; 8],
+        };
+        let rc = libc::connect(
+            fd,
+            &sa as *const _ as *const libc::sockaddr,
+            std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+        );
+        if rc != 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() != Some(libc::EINPROGRESS) {
+                libc::close(fd);
+                return Err(format!("连接失败: {err}"));
+            }
+            let mut pfd = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
+            let ms = timeout.as_millis().min(i32::MAX as u128) as i32;
+            let n = libc::poll(&mut pfd, 1, ms);
+            if n <= 0 {
+                let reason = if n == 0 {
+                    "连接超时".to_string()
+                } else {
+                    format!("连接失败: {}", std::io::Error::last_os_error())
+                };
+                libc::close(fd);
+                return Err(reason);
+            }
+            let mut so_err: libc::c_int = 0;
+            let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+            let check = libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_ERROR,
+                &mut so_err as *mut _ as *mut libc::c_void,
+                &mut len,
+            );
+            if check != 0 || so_err != 0 {
+                libc::close(fd);
+                return Err(format!(
+                    "连接失败: {}",
+                    std::io::Error::from_raw_os_error(if check != 0 {
+                        std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+                    } else {
+                        so_err
+                    })
+                ));
+            }
+        }
+        if libc::fcntl(fd, libc::F_SETFL, flags) < 0 {
+            libc::close(fd);
+            return Err("恢复阻塞模式失败".into());
+        }
+        let stream = TcpStream::from_raw_fd(fd);
+        stream.set_read_timeout(Some(timeout)).ok();
+        stream.set_write_timeout(Some(timeout)).ok();
+        Ok(stream)
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+fn connect_bound(
+    addr: &SocketAddr,
+    timeout: Duration,
+    _bound_if: u32,
+) -> Result<TcpStream, String> {
+    TcpStream::connect_timeout(addr, timeout).map_err(|e| format!("连接失败: {e}"))
 }
 
 fn decode_chunked(input: &[u8]) -> Vec<u8> {
@@ -864,5 +1142,26 @@ mod tests {
             classify_notice("用户信息不完整，请稍后重试"),
             EvictionSignal::None
         ));
+    }
+
+    #[test]
+    fn dns_query_and_compressed_a_answer() {
+        let q = build_dns_query("www.msftconnecttest.com");
+        assert_eq!(&q[..2], &[0x12, 0x34]);
+        assert_eq!(&q[12..], b"\x03www\x0fmsftconnecttest\x03com\x00\x00\x01\x00\x01");
+
+        let mut resp = vec![0x12, 0x34, 0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00];
+        resp.extend_from_slice(&q[12..]);
+        resp.extend_from_slice(&[0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x04, 39, 156, 66, 10]);
+        assert_eq!(parse_dns_a(&resp).unwrap(), vec![IpAddr::V4(Ipv4Addr::new(39, 156, 66, 10))]);
+    }
+
+    #[test]
+    fn wifi_ifindex_roundtrip() {
+        set_wifi_ifindex(0);
+        assert_eq!(wifi_ifindex(), 0);
+        set_wifi_ifindex(7);
+        assert_eq!(wifi_ifindex(), 7);
+        set_wifi_ifindex(0);
     }
 }
