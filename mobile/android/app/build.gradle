@@ -17,14 +17,24 @@ android {
         }
     }
 
+    signingConfigs {
+        // 固定调试签名：本地构建与 GitHub CI 使用同一密钥，避免签名分叉导致无法覆盖升级
+        campusDebug {
+            storeFile file('../debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
+
     buildTypes {
         debug {
             minifyEnabled false
+            signingConfig signingConfigs.campusDebug
         }
         release {
             minifyEnabled false
-            // 使用 Android 调试密钥签名，保证本地构建产物可直接安装测试
-            signingConfig signingConfigs.debug
+            signingConfig signingConfigs.campusDebug
         }
     }
 

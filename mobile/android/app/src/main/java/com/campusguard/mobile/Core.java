@@ -15,6 +15,7 @@ public final class Core {
     private Core() {}
 
     public static synchronized void init(Context ctx) {
+        NetworkState.bindWifi(ctx.getApplicationContext());
         nativeInit(ctx.getFilesDir().getAbsolutePath());
     }
 

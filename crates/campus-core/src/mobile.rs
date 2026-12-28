@@ -68,6 +68,7 @@ pub struct MobileCore {
     last_gate_reason: String,
     network_wifi: Option<bool>,
     network_ssid: String,
+    last_vpn_bypass: bool,
     started_at: Instant,
 }
 
@@ -95,6 +96,7 @@ impl MobileCore {
             last_gate_reason: String::new(),
             network_wifi: None,
             network_ssid: String::new(),
+            last_vpn_bypass: false,
             started_at: Instant::now(),
         }
     }
@@ -492,6 +494,7 @@ impl MobileCore {
     }
 
     fn do_set_network(&mut self, payload: &Value) -> Result<Value, String> {
+        let prev = (self.network_wifi, self.network_ssid.clone());
         self.network_wifi = payload.get("wifi").and_then(|v| v.as_bool());
         self.network_ssid = payload
             .get("ssid")
@@ -499,6 +502,18 @@ impl MobileCore {
             .unwrap_or("")
             .trim()
             .to_string();
+        let vpn_bypass = payload.get("vpn_bypass").and_then(|v| v.as_bool()).unwrap_or(false);
+        if vpn_bypass != self.last_vpn_bypass {
+            self.last_vpn_bypass = vpn_bypass;
+            if vpn_bypass {
+                self.log("检测到全局 VPN：认证流量已绑定物理 Wi‑Fi 直连校园门户");
+            } else {
+                self.log("全局 VPN 直连绕过已结束");
+            }
+            self.save();
+        } else if prev != (self.network_wifi, self.network_ssid.clone()) {
+            self.save();
+        }
         Ok(self.snapshot_json())
     }
 
