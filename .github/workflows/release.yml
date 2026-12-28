@@ -56,7 +56,8 @@ jobs:
 
   ios:
     name: iOS IPA
-    runs-on: macos-latest
+    # 固定到 macos-15 arm64 池，避免 macos-latest（macos-26-arm64）排队拥塞
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
