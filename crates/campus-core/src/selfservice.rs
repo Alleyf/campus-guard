@@ -13,12 +13,15 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const FAIL_COOLDOWN: Duration = Duration::from_secs(900);
+const AUTO_FAIL_COOLDOWN: Duration = Duration::from_secs(60);
 const SESSION_TTL: Duration = Duration::from_secs(1200);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_BODY: usize = 256 * 1024;
 
 /// 同一失败原因在冷却期内不再重试登录，防止自助服务/CAS 连续失败锁定账号
 static LAST_LOGIN_FAIL: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+/// 自动沿用门户密码尝试的轻量节流；不计入 15 分钟防锁定冷却，避免阻塞用户随后手动登录
+static AUTO_PORTAL_FAIL_AT: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// 已认证的自助服务会话（Cookie + 用户名），供设备查询与写操作复用
 #[derive(Clone, Debug)]
@@ -159,6 +162,18 @@ fn clear_failure() {
     if let Ok(mut guard) = LAST_LOGIN_FAIL.lock() {
         *guard = None;
     }
+    if let Ok(mut guard) = AUTO_PORTAL_FAIL_AT.lock() {
+        *guard = None;
+    }
+}
+
+fn auto_portal_cooling() -> bool {
+    AUTO_PORTAL_FAIL_AT
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .map(|at| at.elapsed() < AUTO_FAIL_COOLDOWN)
+        .unwrap_or(false)
 }
 
 fn decode_gbk(bytes: &[u8]) -> String {
@@ -1036,6 +1051,35 @@ fn ensure_session(cfg: &Config) -> Result<SamSession, String> {
         }
     }
     if cfg.self_service_password.trim().is_empty() {
+        // 未单独配置凭据时，默认沿用门户账号与门户密码尝试一次自助服务（SAM）登录。
+        // 只走 SAM、不走 CAS：部分学校统一身份认证密码与门户密码不同，且 CAS 有连续失败锁定策略；
+        // 失败仅做 60 秒轻量节流，不触发 15 分钟防锁定冷却，用户仍可立即填写统一身份认证密码或导入 Cookie。
+        if !cfg.username.trim().is_empty()
+            && !cfg.password.trim().is_empty()
+            && !auto_portal_cooling()
+        {
+            let base = self_base(cfg);
+            let user = cfg.username.trim();
+            let pwd = cfg.password.trim();
+            if let Ok(ck) = login_sam(&base, user, pwd) {
+                if !ck.is_empty() {
+                    if let Ok(s) = make_session(cfg, ck, "门户账号密码自动登录") {
+                        clear_failure();
+                        if let Ok(mut g) = SESSION.lock() {
+                            *g = Some(s.clone());
+                        }
+                        return Ok(s);
+                    }
+                }
+            }
+            if let Ok(mut g) = AUTO_PORTAL_FAIL_AT.lock() {
+                *g = Some(Instant::now());
+            }
+            return Err(
+                "门户密码未通过自助服务校验：该校统一身份认证密码可能与校园网密码不同，请在设置中填写统一身份认证密码、导入浏览器 Cookie，或用验证码登录一次"
+                    .into(),
+            );
+        }
         return Err("未配置自助服务密码或浏览器会话，无法连接自助服务".into());
     }
     let base = self_base(cfg);
@@ -1296,5 +1340,17 @@ mod tests {
         let (n, e) = parse_spki(b64).unwrap();
         assert_eq!(n.bits(), 512);
         assert_eq!(e, BigUint::from(65537u32));
+    }
+
+    #[test]
+    fn auto_portal_failure_does_not_trigger_lockout() {
+        clear_failure();
+        if let Ok(mut g) = AUTO_PORTAL_FAIL_AT.lock() {
+            *g = Some(Instant::now());
+        }
+        assert!(auto_portal_cooling());
+        assert_eq!(cooldown_remaining(), None);
+        clear_failure();
+        assert!(!auto_portal_cooling());
     }
 }

@@ -778,7 +778,7 @@ struct ContentView: View {
 
     private var captchaCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("使用统一身份认证账号与密码登录自助服务（可能与校园网 ePortal 密码不同）。图形验证码会自动合成 4 位字符，请本人识别后输入。")
+            Text("未配置时会先自动沿用门户账号密码尝试一次。若提示密码错误，请改用统一身份认证密码或导入浏览器 Cookie（密码可能与校园网 ePortal 不同）。图形验证码会自动合成 4 位字符，请本人识别后输入。")
                 .font(.system(size: 13))
                 .foregroundColor(HIG.secondary)
                 .lineSpacing(2)

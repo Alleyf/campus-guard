@@ -868,7 +868,7 @@ public class MainActivity extends Activity {
 
         if (rows.isEmpty()) {
             if (searchQuery.isEmpty()) {
-                LinearLayout empty = emptyView("还没有设备数据", "导入浏览器会话后，可查看并管理在线与无感认证设备");
+                LinearLayout empty = emptyView("还没有设备数据", "将自动沿用门户账号密码尝试一次；若密码不同，可导入浏览器 Cookie 或在配置页验证码登录");
                 contentHost.addView(empty, new LinearLayout.LayoutParams(MATCH, WRAP));
                 View importBtn = filledButton("导入浏览器 Cookie", R.drawable.ic_import, false, v -> showImportDialog());
                 LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(MATCH, dp(52));
