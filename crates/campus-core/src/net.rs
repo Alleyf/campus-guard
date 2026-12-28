@@ -2,7 +2,7 @@ use crate::config::Config;
 use num_bigint::BigUint;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
@@ -197,7 +197,7 @@ fn resolve_ips(host: &str, bound_if: u32, timeout: Duration) -> Result<Vec<IpAdd
         .map_err(|e| format!("DNS 失败: {e}"))
 }
 
-#[cfg(any(target_os = "ios", test))]
+#[cfg(target_os = "ios")]
 const BOUND_DNS: &[&str] = &["223.5.5.5:53", "119.29.29.29:53", "8.8.8.8:53", "1.1.1.1:53"];
 
 #[cfg(any(target_os = "ios", test))]
@@ -257,6 +257,7 @@ fn skip_dns_name(resp: &[u8], pos: usize) -> Result<usize, String> {
 
 #[cfg(any(target_os = "ios", test))]
 fn parse_dns_a(resp: &[u8]) -> Result<Vec<IpAddr>, String> {
+    use std::net::Ipv4Addr;
     if resp.len() < 12 {
         return Err("DNS 响应过短".into());
     }
@@ -1083,6 +1084,7 @@ pub fn keepalive(cfg: &Config) -> Result<(String, AccountInfo), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::Ipv4Addr;
 
     #[test]
     fn rsa_matches_portal_js() {
