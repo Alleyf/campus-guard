@@ -2334,7 +2334,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (_, qs, _) = net::probe(&cfg);
         match net::login(&cfg, &qs) {
             Ok(msg) => println!("认证成功：{msg}"),
-            Err(e) => println!("认证失败：{e}"),
+            Err(e) => println!("{}", net::auth_failure_text(&e)),
         }
         return Ok(());
     }

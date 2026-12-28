@@ -26,6 +26,11 @@ pub struct PersistedState {
     pub last_keepalive_epoch: Option<u64>,
     /// 累计守护时长（跨重启求和）
     pub uptime_sec: u64,
+    /// 最近一次网络探测状态（online / portal / linkdown），供移动端冷启动展示
+    #[serde(default)]
+    pub last_status: String,
+    #[serde(default)]
+    pub last_detail: String,
 }
 
 impl Default for PersistedState {
@@ -47,6 +52,8 @@ impl Default for PersistedState {
             last_auth_epoch: None,
             last_keepalive_epoch: None,
             uptime_sec: 0,
+            last_status: String::new(),
+            last_detail: String::new(),
         }
     }
 }

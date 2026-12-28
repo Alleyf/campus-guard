@@ -27,13 +27,48 @@ fn base64_encode(data: &[u8]) -> String {
     out
 }
 
+const AUTH_WINDOW_SECS: u64 = 300;
+
+fn wifi_block_reason(wifi: Option<bool>, current_ssid: &str, expected_ssid: &str) -> Option<String> {
+    if wifi == Some(false) {
+        return Some("当前未连接 Wi‑Fi".into());
+    }
+    let current = current_ssid.trim();
+    if current.is_empty() {
+        return None;
+    }
+    let expected = expected_ssid.trim();
+    if !expected.is_empty() {
+        if current.eq_ignore_ascii_case(expected) {
+            return None;
+        }
+        return Some(format!("当前 Wi‑Fi「{current}」不是校园网「{expected}」"));
+    }
+    let lower = current.to_lowercase();
+    let campus = lower.contains("hust")
+        || lower.contains("campus")
+        || lower.contains("eduroam")
+        || current.contains("校园");
+    if campus {
+        None
+    } else {
+        Some(format!("当前 Wi‑Fi「{current}」不是校园网"))
+    }
+}
+
 pub struct MobileCore {
     cfg: Config,
     state: PersistedState,
     cas: Option<selfservice::CasChallenge>,
     last_keepalive: Option<Instant>,
+    last_keepalive_retry_at: Option<Instant>,
+    keepalive_failures: u32,
     last_account: Option<Instant>,
     last_net: (String, String),
+    last_gate_reason: String,
+    network_wifi: Option<bool>,
+    network_ssid: String,
+    started_at: Instant,
 }
 
 impl MobileCore {
@@ -43,13 +78,24 @@ impl MobileCore {
         }
         let cfg = clamp(Config::load());
         let state = PersistedState::load();
+        let last_net = if state.last_status.is_empty() {
+            ("待探测".into(), "启动后自动检测网络".into())
+        } else {
+            (state.last_status.clone(), state.last_detail.clone())
+        };
         Self {
             cfg,
             state,
             cas: None,
             last_keepalive: None,
+            last_keepalive_retry_at: None,
+            keepalive_failures: 0,
             last_account: None,
-            last_net: ("待探测".into(), "启动后自动检测网络".into()),
+            last_net,
+            last_gate_reason: String::new(),
+            network_wifi: None,
+            network_ssid: String::new(),
+            started_at: Instant::now(),
         }
     }
 
@@ -63,8 +109,113 @@ impl MobileCore {
     }
 
     fn save(&mut self) {
-        self.state.saved_epoch = now_epoch();
-        self.state.save();
+        let now = now_epoch();
+        self.state.saved_epoch = now;
+        self.state.last_status = self.last_net.0.clone();
+        self.state.last_detail = self.last_net.1.clone();
+        let mut st = self.state.clone();
+        st.uptime_sec = self.state.uptime_sec.saturating_add(self.started_at.elapsed().as_secs());
+        st.save();
+    }
+
+    fn remember_qs(&mut self, qs: &str) {
+        if self.cfg.remember_portal_query(qs) {
+            let _ = self.cfg.save();
+        }
+    }
+
+    fn set_net(&mut self, status: &NetStatus, detail: &str) {
+        if *status == NetStatus::Portal {
+            self.state.account = None;
+        }
+        self.last_net = (status.key().into(), detail.to_string());
+    }
+
+    /// 移动端由原生层上报 Wi‑Fi/SSID；未连接 Wi‑Fi 或明确不是校园 Wi‑Fi 时跳过自动认证/保活
+    fn wifi_block_reason(&self) -> Option<String> {
+        wifi_block_reason(self.network_wifi, &self.network_ssid, self.cfg.wifi_ssid.trim())
+    }
+
+    fn auth_gate(&mut self) -> Result<(), String> {
+        let now = now_epoch();
+        self.state
+            .auth_times
+            .retain(|&t| now.saturating_sub(t) < AUTH_WINDOW_SECS);
+        if let Some(last) = self.state.last_auth_epoch {
+            let until = last.saturating_add(self.cfg.auth_cooldown_sec);
+            if now < until {
+                return Err(format!(
+                    "最小认证间隔 {} 秒防封限制，剩余 {} 秒",
+                    self.cfg.auth_cooldown_sec,
+                    until - now
+                ));
+            }
+        }
+        if self.state.auth_times.len() as u32 >= self.cfg.auth_window_max {
+            let oldest = *self.state.auth_times.iter().min().unwrap_or(&now);
+            let until = oldest.saturating_add(AUTH_WINDOW_SECS);
+            return Err(format!(
+                "{} 秒内认证已达 {} 次上限，防封冷却剩余 {} 秒",
+                AUTH_WINDOW_SECS,
+                self.cfg.auth_window_max,
+                until.saturating_sub(now).max(1)
+            ));
+        }
+        Ok(())
+    }
+
+    fn auth_record(&mut self) {
+        let now = now_epoch();
+        self.state.auth_times.push(now);
+        self.state.last_auth_epoch = Some(now);
+        self.last_gate_reason.clear();
+    }
+
+    fn gate_blocked(&mut self, reason: String) -> String {
+        if self.last_gate_reason != reason {
+            self.log(format!("防封策略拦截认证：{reason}"));
+            self.last_gate_reason = reason.clone();
+        }
+        reason
+    }
+
+    fn refresh_after_login(&mut self, msg: &str) -> String {
+        self.state.heals += 1;
+        self.state.last_auth = now_hms();
+        self.state.failures = 0;
+        self.last_gate_reason.clear();
+        self.keepalive_failures = 0;
+        self.last_keepalive_retry_at = None;
+        self.state.account = None;
+        self.log(format!("认证成功：{msg}"));
+        let (s2, qs2, d2) = net::probe(&self.cfg);
+        self.state.checks += 1;
+        self.remember_qs(&qs2);
+        self.set_net(&s2, &d2);
+        if s2 != NetStatus::Online {
+            self.log(format!("认证后复核状态：{d2}"));
+            return format!("认证返回成功：{msg}，但复核状态：{d2}");
+        }
+        match net::get_online_info(&self.cfg) {
+            Ok((_, account)) => {
+                self.state.account = Some(account);
+                self.state.account_at = now_hms();
+                self.last_account = Some(Instant::now());
+                self.log("已获取在线账号信息");
+                format!("认证成功：{msg}")
+            }
+            Err(e) => {
+                self.log(format!("认证成功但获取用户信息失败：{e}"));
+                format!("认证成功：{msg}（获取用户信息失败：{e}）")
+            }
+        }
+    }
+
+    fn no_change_snapshot(&self, action: String, auth_ok: bool) -> Value {
+        let mut out = self.snapshot_json();
+        out["action"] = Value::String(action);
+        out["auth_ok"] = Value::Bool(auth_ok);
+        out
     }
 
     pub fn snapshot_json(&self) -> Value {
@@ -74,10 +225,28 @@ impl MobileCore {
             "linkdown" => ("linkdown", "链路断开"),
             _ => ("unknown", "待探测"),
         };
+        let on_campus_wifi = self.wifi_block_reason().is_none();
+        let has_account = self.state.account.is_some() && on_campus_wifi;
+        let (session_status, session_label) = net::session_view(status, has_account);
+        let session_label = if status == "online" && self.state.account.is_some() && !on_campus_wifi {
+            "未确认（当前不在校园 Wi‑Fi）".to_string()
+        } else {
+            session_label.to_string()
+        };
+        let uptime_sec = self
+            .state
+            .uptime_sec
+            .saturating_add(self.started_at.elapsed().as_secs());
+        let auto_paused = self.cfg.enabled && self.state.failures >= self.cfg.max_failures;
         json!({
             "status": status,
             "status_label": label,
             "detail": self.last_net.1,
+            "session_status": session_status,
+            "session_label": session_label,
+            "paused": auto_paused,
+            "wifi_connected": self.network_wifi,
+            "wifi_ssid": self.network_ssid,
             "config": self.cfg,
             "state": {
                 "checks": self.state.checks,
@@ -85,9 +254,11 @@ impl MobileCore {
                 "failures": self.state.failures,
                 "keepalives": self.state.keepalives,
                 "account": self.state.account,
+                "account_at": self.state.account_at,
                 "last_check": self.state.last_check,
                 "last_auth": self.state.last_auth,
-                "uptime_sec": self.state.uptime_sec,
+                "uptime_sec": uptime_sec,
+                "paused": auto_paused,
                 "logs": self.state.logs,
             },
             "schools": schools::load_all(),
@@ -95,70 +266,138 @@ impl MobileCore {
         })
     }
 
-    fn do_probe(&mut self) -> Value {
+    fn do_probe(&mut self, manual: bool) -> Value {
         let (net_status, qs, detail) = net::probe(&self.cfg);
         self.state.checks += 1;
         self.state.last_check = now_hms();
+        self.remember_qs(&qs);
         let mut action = "无变化".to_string();
+        let wifi_block = self.wifi_block_reason();
 
         match net_status {
             NetStatus::Portal => {
-                self.last_net = ("portal".into(), detail.clone());
+                self.set_net(&NetStatus::Portal, &detail);
                 if !self.cfg.enabled {
                     action = "守护已暂停".into();
-                    self.log(format_args!("探测：{detail}，守护已暂停"));
+                    self.log(format!("探测：{detail}，守护已暂停"));
                 } else if self.cfg.username.trim().is_empty() || self.cfg.password.is_empty() {
-                    action = "未配置账号，请先在设置中登录".into();
-                    self.log(format_args!("探测：{detail}，尚未配置校园网账号"));
+                    action = "未配置账号，请先保存并登录".into();
+                    self.log(format!("探测：{detail}，尚未配置校园网账号"));
+                } else if let Some(reason) = wifi_block.as_deref() {
+                    action = format!("{reason}，已跳过自动认证");
+                    self.log(format!("探测：{detail}，{reason}"));
+                } else if !manual && self.state.failures >= self.cfg.max_failures {
+                    action = format!(
+                        "连续认证失败 {} 次，已暂停自动重试（可手动登录）",
+                        self.state.failures
+                    );
                 } else {
-                    match net::login(&self.cfg, &qs) {
-                        Ok(msg) => {
-                            self.state.heals += 1;
-                            self.state.last_auth = now_hms();
-                            self.state.failures = 0;
-                            action = format!("认证成功：{msg}");
-                            self.log(format_args!("自愈成功：{msg}"));
+                    match self.auth_gate() {
+                        Err(reason) => {
+                            action = self.gate_blocked(reason);
                         }
-                        Err(e) => {
-                            self.state.failures = self.state.failures.saturating_add(1);
-                            action = format!("认证失败：{e}");
-                            self.log(format_args!("认证失败：{e}"));
+                        Ok(()) => {
+                            self.auth_record();
+                            match net::login(&self.cfg, &qs) {
+                                Ok(msg) => {
+                                    action = self.refresh_after_login(&msg);
+                                }
+                                Err(e) => {
+                                    self.state.failures =
+                                        self.state.failures.saturating_add(1);
+                                    let text = net::auth_failure_text(&e);
+                                    action = text.clone();
+                                    self.log(format!("{text}"));
+                                    if self.state.failures >= self.cfg.max_failures {
+                                        self.log("连续认证失败已达上限，自动重试已暂停");
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
             NetStatus::Online => {
-                self.last_net = ("online".into(), detail.clone());
-                let keepalive_due = self.last_keepalive.map(|t| t.elapsed() >= Duration::from_secs(self.cfg.keepalive_interval_sec)).unwrap_or(true);
-                if self.cfg.keepalive && keepalive_due {
+                self.set_net(&NetStatus::Online, &detail);
+                if let Some(reason) = wifi_block.as_deref() {
+                    action = format!("{reason}，已跳过保活");
+                } else {
+                let now = Instant::now();
+                let retry_ok = self
+                    .last_keepalive_retry_at
+                    .map(|t| now >= t)
+                    .unwrap_or(true);
+                let interval_ok = self
+                    .last_keepalive
+                    .map(|t| t.elapsed() >= Duration::from_secs(self.cfg.keepalive_interval_sec))
+                    .unwrap_or(true);
+                if self.cfg.keepalive && retry_ok && interval_ok {
                     match net::keepalive(&self.cfg) {
-                        Ok((_, account)) => {
+                        Ok((msg, account)) => {
                             self.state.keepalives += 1;
                             self.state.account = Some(account);
                             self.state.account_at = now_hms();
-                            self.last_keepalive = Some(Instant::now());
-                            self.last_account = Some(Instant::now());
+                            self.state.last_keepalive_epoch = Some(now_epoch());
+                            self.last_keepalive = Some(now);
+                            self.last_keepalive_retry_at = None;
+                            self.keepalive_failures = 0;
+                            self.last_account = Some(now);
                             action = "保活成功".into();
-                            self.log("保活成功，已刷新在线账号信息");
+                            self.log(format!("保活成功，已刷新在线账号信息（{msg}）"));
                         }
                         Err(e) => {
+                            self.keepalive_failures =
+                                self.keepalive_failures.saturating_add(1);
+                            let exp = (self.keepalive_failures - 1).min(4);
+                            let sec = 60u64
+                                .saturating_mul(1u64 << exp)
+                                .min(600)
+                                .min(self.cfg.keepalive_interval_sec.max(60));
+                            self.last_keepalive_retry_at =
+                                Some(now + Duration::from_secs(sec));
+                            if e.contains("未获取到在线会话")
+                                || e.contains("获取用户信息失败")
+                                || e.contains("下线")
+                            {
+                                self.state.account = None;
+                            }
                             action = format!("保活失败：{e}");
-                            self.log(format_args!("保活失败：{e}"));
+                            self.log(format!("保活失败：{e}（{sec} 秒后重试）"));
                         }
                     }
-                } else if self.last_account.map(|t| t.elapsed() >= Duration::from_secs(60)).unwrap_or(true) {
-                    if let Ok((_, account)) = net::get_online_info(&self.cfg) {
-                        self.state.account = Some(account);
-                        self.state.account_at = now_hms();
-                        self.last_account = Some(Instant::now());
-                        action = "已刷新账号信息".into();
+                } else if self
+                    .last_account
+                    .map(|t| t.elapsed() >= Duration::from_secs(60))
+                    .unwrap_or(true)
+                {
+                    match net::get_online_info(&self.cfg) {
+                        Ok((_, account)) => {
+                            self.state.account = Some(account);
+                            self.state.account_at = now_hms();
+                            self.last_account = Some(now);
+                            action = "已刷新账号信息".into();
+                        }
+                        Err(e) => {
+                            if e.contains("未获取到在线会话")
+                                || e.contains("获取用户信息失败")
+                                || e.contains("下线")
+                            {
+                                self.state.account = None;
+                            }
+                            action = format!("刷新账号信息失败：{e}");
+                            self.log(format!("刷新账号信息失败：{e}"));
+                        }
                     }
+                }
                 }
             }
             NetStatus::LinkDown => {
-                self.last_net = ("linkdown".into(), detail.clone());
+                let was_linkdown = self.last_net.0 == "linkdown";
+                self.set_net(&NetStatus::LinkDown, &detail);
                 action = "链路/DNS 暂不可达，等待下一次探测".into();
-                self.log(detail);
+                if !was_linkdown {
+                    self.log(detail);
+                }
             }
         }
         self.save();
@@ -175,34 +414,106 @@ impl MobileCore {
             return Err("请输入校园网账号和密码".into());
         }
         let mut cfg = self.cfg.clone();
+        let all = schools::load_all();
         if let Some(sid) = payload.get("school_id").and_then(|v| v.as_str()) {
-            cfg.apply_school(sid, &schools::load_all());
+            if !sid.trim().is_empty() {
+                cfg.apply_school(sid.trim(), &all);
+            }
         }
         if !portal.is_empty() {
             let base = if portal.ends_with('/') { portal.to_string() } else { format!("{portal}/") };
-            for s in schools::load_all() {
-                if s.portal_base.trim_end_matches('/').eq_ignore_ascii_case(base.trim_end_matches('/')) {
-                    cfg.apply_school(&s.id, &schools::load_all());
-                    cfg.portal_base = base.clone();
-                    cfg.portal_url = s.portal_url.clone();
-                    break;
-                }
+            if let Some(s) = all
+                .iter()
+                .find(|s| s.portal_base.trim_end_matches('/').eq_ignore_ascii_case(base.trim_end_matches('/')))
+            {
+                cfg.apply_school(&s.id, &all);
             }
+            cfg.apply_portal_base(&base);
         }
         cfg.username = user.to_string();
         cfg.password = pwd.to_string();
         cfg.school_onboarded = true;
+        // 门户 queryString 与设备/会话绑定：清除旧样例，等本次探测获取最新参数
+        cfg.clear_portal_query();
         self.cfg = clamp(cfg);
         let _ = self.cfg.save();
         self.last_account = None;
         self.log("已保存账号配置，开始认证");
-        Ok(self.do_probe())
+
+        let (net_status, qs, detail) = net::probe(&self.cfg);
+        self.state.checks += 1;
+        self.state.last_check = now_hms();
+        self.remember_qs(&qs);
+        self.set_net(&net_status, &detail);
+        if net_status == NetStatus::LinkDown {
+            let action = format!("网络不可达，无法认证：{detail}");
+            self.log(action.clone());
+            self.save();
+            return Ok(self.no_change_snapshot(action, false));
+        }
+        // 已在线且当前会话就是本账号：直接刷新账号信息，无需重复认证
+        if net_status == NetStatus::Online {
+            if let Ok((_, acc)) = net::get_online_info(&self.cfg) {
+                let matches = acc.user_id.eq_ignore_ascii_case(user)
+                    || acc.user_name.eq_ignore_ascii_case(user)
+                    || (acc.user_id.is_empty() && acc.user_name.is_empty());
+                if matches {
+                    self.state.account = Some(acc);
+                    self.state.account_at = now_hms();
+                    self.last_account = Some(Instant::now());
+                    self.state.failures = 0;
+                    self.log("当前已在线，已刷新账号信息");
+                    self.save();
+                    return Ok(self.no_change_snapshot("当前已在线，已刷新账号信息".into(), true));
+                }
+            }
+        }
+        if let Err(reason) = self.auth_gate() {
+            let reason = self.gate_blocked(reason);
+            self.save();
+            return Ok(self.no_change_snapshot(reason, false));
+        }
+        self.auth_record();
+        match net::login(&self.cfg, &qs) {
+            Ok(msg) => {
+                let action = self.refresh_after_login(&msg);
+                self.save();
+                let ok = self.last_net.0 == "online";
+                Ok(self.no_change_snapshot(action, ok))
+            }
+            Err(e) => {
+                self.state.failures = self.state.failures.saturating_add(1);
+                let action = net::auth_failure_text(&e);
+                self.log(action.clone());
+                self.save();
+                Ok(self.no_change_snapshot(action, false))
+            }
+        }
+    }
+
+    fn do_set_network(&mut self, payload: &Value) -> Result<Value, String> {
+        self.network_wifi = payload.get("wifi").and_then(|v| v.as_bool());
+        self.network_ssid = payload
+            .get("ssid")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        Ok(self.snapshot_json())
     }
 
     fn do_save_config(&mut self, payload: &Value) -> Result<Value, String> {
         let mut cfg: Config = serde_json::from_value(payload.clone())
             .map_err(|e| format!("配置格式错误：{e}"))?;
+        let base_changed = !self
+            .cfg
+            .portal_base
+            .trim_end_matches('/')
+            .eq_ignore_ascii_case(cfg.portal_base.trim_end_matches('/'));
         cfg = clamp(cfg);
+        if base_changed {
+            cfg.clear_portal_query();
+        }
         cfg.save().map_err(|e| format!("保存配置失败：{e}"))?;
         self.cfg = cfg;
         Ok(self.snapshot_json())
@@ -260,12 +571,18 @@ impl MobileCore {
         };
         let result: Result<Value, String> = match method {
             "snapshot" => Ok(self.snapshot_json()),
-            "probe" => Ok(self.do_probe()),
+            "probe" => {
+                let manual = value.get("manual").and_then(|v| v.as_bool()).unwrap_or(true);
+                Ok(self.do_probe(manual))
+            }
+            "auto_probe" => Ok(self.do_probe(false)),
+            "set_network" => self.do_set_network(&value),
             "login" => self.do_login(&value),
             "save_config" => self.do_save_config(&value),
             "select_school" => {
                 let id = value.get("id").and_then(|v| v.as_str()).unwrap_or("");
                 if self.cfg.apply_school(id, &schools::load_all()) {
+                    self.cfg.clear_portal_query();
                     let _ = self.cfg.save();
                     self.last_account = None;
                     Ok(self.snapshot_json())
@@ -312,6 +629,16 @@ impl MobileCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wifi_gate_blocks_cellular_and_foreign_wifi() {
+        assert!(wifi_block_reason(Some(false), "HUST-WLAN", "").is_some());
+        assert!(wifi_block_reason(Some(true), "HUST-WLAN", "").is_none());
+        assert!(wifi_block_reason(Some(true), "HomeWiFi", "").is_some());
+        assert!(wifi_block_reason(Some(true), "Campus-5G", "HUST-WLAN").is_some());
+        assert!(wifi_block_reason(Some(true), "HUST-WLAN", "hust-wlan").is_none());
+        assert!(wifi_block_reason(None, "", "").is_none());
+    }
 
     #[test]
     fn base64_works() {

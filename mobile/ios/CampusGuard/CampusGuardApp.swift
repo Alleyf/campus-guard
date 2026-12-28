@@ -43,7 +43,7 @@ struct CampusGuardApp: App {
     private func handleBackgroundRefresh(_ task: BGAppRefreshTask?) {
         scheduleBackgroundRefresh()
         let work = DispatchWorkItem {
-            _ = Core.shared.call("probe")
+            _ = Core.shared.call("auto_probe")
         }
         let queue = DispatchQueue.global(qos: .utility)
         task?.expirationHandler = { work.cancel() }

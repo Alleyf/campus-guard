@@ -262,6 +262,15 @@ impl Guard {
         }
     }
 
+    fn remember_qs(&mut self, qs: &str) {
+        if self.cfg.remember_portal_query(qs) {
+            let _ = self.cfg.save();
+            if let Ok(mut c) = self.shared_cfg.write() {
+                *c = self.cfg.clone();
+            }
+        }
+    }
+
     fn log(&self, line: String) {
         if let Ok(mut s) = self.snap.write() {
             s.logs.push(format!("[{}] {}", now_hms(), line));
@@ -297,6 +306,8 @@ impl Guard {
             last_auth_epoch: self.last_auth_attempt.map(to_epoch),
             last_keepalive_epoch: self.last_keepalive.map(to_epoch),
             uptime_sec: s.uptime_sec.saturating_add(s.started_at.elapsed().as_secs()),
+            last_status: s.status.key().into(),
+            last_detail: s.detail.clone(),
         };
         st.save();
     }
@@ -818,6 +829,7 @@ impl Guard {
                 }
             }
         }
+        self.remember_qs(&qs);
         let mut changed = prev.0 != self.snap.read().map(|s| s.label.clone()).unwrap_or_default();
         self.track_disconnect(&status, &qs, &detail, &prev.0);
 
@@ -866,7 +878,8 @@ impl Guard {
                     changed = true;
                     match net::login(&self.cfg, &qs) {
                         Ok(msg) => {
-                            let (s2, _, d2) = net::probe(&self.cfg);
+                            let (s2, qs2, d2) = net::probe(&self.cfg);
+                            self.remember_qs(&qs2);
                             if let Ok(mut s) = self.snap.write() {
                                 s.last_auth = now_hms();
                                 s.heals += 1;
@@ -886,18 +899,19 @@ impl Guard {
                             self.do_keepalive();
                         }
                         Err(err) => {
-                            self.note_notice(&err);
+                            let text = net::auth_failure_text(&err);
+                            self.note_notice(&text);
                             let failures = prev.1 + 1;
                             if let Ok(mut s) = self.snap.write() {
                                 s.last_auth = now_hms();
                                 s.failures = failures;
-                                s.detail = format!("认证失败：{err}");
+                                s.detail = text.clone();
                                 s.paused = !manual && failures >= self.cfg.max_failures;
                                 if s.paused {
                                     s.label = "已暂停重试".into();
                                 }
                             }
-                            self.log(format!("认证失败（第 {failures} 次）：{err}"));
+                            self.log(format!("{text}（第 {failures} 次）"));
                         }
                     }
                 }
@@ -949,7 +963,8 @@ impl Guard {
                     self.manual_heal = true;
                     self.log("手动触发立即重连".into());
                     let t0 = Instant::now();
-                    let (status, _, _) = net::probe(&self.cfg);
+                    let (status, qs, _) = net::probe(&self.cfg);
+                    self.remember_qs(&qs);
                     if let Ok(mut s) = self.snap.write() {
                         s.last_probe_ms = t0.elapsed().as_millis().min(99999) as u64;
                     }
@@ -962,7 +977,7 @@ impl Guard {
                             }
                             Ok(()) => {
                                 self.auth_record();
-                                match net::login(&self.cfg, "") {
+                                match net::login(&self.cfg, &qs) {
                                     Ok(msg) => {
                                         if let Ok(mut s) = self.snap.write() {
                                             s.last_auth = now_hms();
@@ -1003,7 +1018,8 @@ impl Guard {
                 }
                 Ok(Cmd::RefreshAccount) => {
                     // 先做只读出口探测：会话已掉线时不要盲目打 getOnlineUserInfo
-                    let (status, _, detail) = net::probe(&self.cfg);
+                    let (status, qs, detail) = net::probe(&self.cfg);
+                    self.remember_qs(&qs);
                     if status != NetStatus::Online {
                         self.log(format!(
                             "当前不在在线状态（{detail}），无法获取账号信息；等待自动自愈或手动重连"

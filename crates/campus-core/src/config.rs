@@ -177,6 +177,11 @@ impl Config {
                         let _ = cfg.save();
                     }
                 }
+                // 旧版本把某台设备的样例 queryString 写进了默认配置；清除它，等待探测写入本机参数
+                if cfg.portal_url.contains("wlanuserip=282ea181fb8ddb1c") {
+                    cfg.clear_portal_query();
+                    let _ = cfg.save();
+                }
                 return cfg;
             }
         }
@@ -231,6 +236,45 @@ impl Config {
         self.online_marker = s.online_marker.clone();
         true
     }
+
+    /// 记录本次探测/重定向拿到的最新门户 queryString（wlanuserip/mac 等与当前设备绑定）
+    pub fn remember_portal_query(&mut self, qs: &str) -> bool {
+        let qs = qs.trim();
+        if qs.is_empty() {
+            return false;
+        }
+        let base = self.portal_base.trim_end_matches('/');
+        let url = format!("{base}/index.jsp?{qs}");
+        if self.portal_url == url {
+            false
+        } else {
+            self.portal_url = url;
+            true
+        }
+    }
+
+    /// 显式修改门户基础地址；基础地址变化时丢弃旧门户的 queryString，等待新门户重新下发
+    pub fn apply_portal_base(&mut self, base: &str) {
+        let base = base.trim();
+        if base.is_empty() {
+            return;
+        }
+        let base = if base.ends_with('/') {
+            base.to_string()
+        } else {
+            format!("{base}/")
+        };
+        if !self.portal_base.eq_ignore_ascii_case(&base) {
+            self.portal_base = base;
+            self.clear_portal_query();
+        }
+    }
+
+    /// 清空 queryString，仅保留门户入口，避免用其他设备/旧会话的参数认证
+    pub fn clear_portal_query(&mut self) {
+        let base = self.portal_base.trim_end_matches('/').to_string();
+        self.portal_url = format!("{base}/index.jsp");
+    }
 }
 
 pub fn clamp(mut cfg: Config) -> Config {
@@ -257,4 +301,27 @@ pub fn clamp(mut cfg: Config) -> Config {
         cfg.portal_base.push('/');
     }
     cfg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remember_portal_query_replaces_stale_sample() {
+        let mut cfg = Config::default();
+        let qs = "wlanuserip=device-a&mac=device-a";
+        assert!(cfg.remember_portal_query(qs));
+        assert!(cfg.portal_url.ends_with(&format!("/index.jsp?{qs}")));
+        assert!(!cfg.remember_portal_query(qs));
+    }
+
+    #[test]
+    fn changing_portal_base_clears_old_query() {
+        let mut cfg = Config::default();
+        cfg.remember_portal_query("wlanuserip=old&mac=old");
+        cfg.apply_portal_base("http://10.0.0.1:8080/eportal");
+        assert_eq!(cfg.portal_base, "http://10.0.0.1:8080/eportal/");
+        assert_eq!(cfg.portal_url, "http://10.0.0.1:8080/eportal/index.jsp");
+    }
 }

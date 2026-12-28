@@ -43,7 +43,8 @@ public class GuardService extends Service {
             @Override
             public void run() {
                 try {
-                    JSONObject resp = Core.call("probe");
+                    NetworkState.sync(GuardService.this);
+                    JSONObject resp = Core.call("auto_probe");
                     JSONObject data = resp.optJSONObject("data");
                     if (data != null) {
                         String label = data.optString("status_label", "待探测");

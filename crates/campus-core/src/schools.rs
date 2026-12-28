@@ -58,7 +58,7 @@ pub fn hust() -> SchoolProfile {
         primary: 0x004B84, // 华科蓝，vi.hust.edu.cn
         accent: 0xD20B17,  // 华科红
         portal_base: "http://172.18.18.61:8080/eportal/".into(),
-        portal_url: "http://172.18.18.61:8080/eportal/index.jsp?wlanuserip=282ea181fb8ddb1c3b31109cdcac1062&wlanacname=31e4a47743279bf6ea846721f186502e&ssid=&nasip=bf154bd7033a365bc1f2795dda2e9033&snmpagentip=&mac=818e406a058b61785560ff1aeadc0803&t=wireless-v2&url=c9673a58c390d256016fcd5e988d3caf65b35707911972c279f763c4cfe3fad1&apmac=&nasid=31e4a47743279bf6ea846721f186502e&vid=0007d43cd32e9c16&port=26ef2a2baeda521b&nasportid=5b9da5b08a53a540806c821ff7c1438192809f271e1b10c359576d3e80119982".into(),
+        portal_url: "http://172.18.18.61:8080/eportal/index.jsp".into(),
         self_service: "http://myself.hust.edu.cn".into(),
         check_targets: vec![
             "http://www.msftconnecttest.com/connecttest.txt".into(),

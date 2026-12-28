@@ -88,6 +88,7 @@ public class MainActivity extends Activity {
     private int tab = TAB_OVERVIEW;
     private JSONObject snapshot = new JSONObject();
     private JSONObject devices = new JSONObject();
+    private boolean devicesSynced = false;
     private boolean serviceRunning = false;
 
     // 搜索、排序、选择
@@ -149,6 +150,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         refresh();
+        autoProbe();
     }
 
     private SharedPreferences prefs() {
@@ -519,14 +521,27 @@ public class MainActivity extends Activity {
         if ("online".equals(s) || "portal".equals(s) || "linkdown".equals(s)) return s;
         String label = snapshot != null ? snapshot.optString("status_label", "") : "";
         if ("在线".equals(label)) return "online";
-        if ("需要认证".equals(label)) return "portal";
-        if ("断网".equals(label) || "链路断开".equals(label)) return "linkdown";
+        if ("需要认证".equals(label) || "门户拦截".equals(label)) return "portal";
+        if ("断网".equals(label) || "链路断开".equals(label) || "链路中断".equals(label)) return "linkdown";
         return "unknown";
+    }
+
+    private String sessionKey() {
+        String s = snapshot != null ? snapshot.optString("session_status", "") : "";
+        if ("valid".equals(s) || "expired".equals(s) || "unknown".equals(s)) return s;
+        switch (statusKey()) {
+            case "online": {
+                JSONObject st = state();
+                return st != null && st.optJSONObject("account") != null ? "valid" : "unknown";
+            }
+            case "portal": return "expired";
+            default: return "unknown";
+        }
     }
 
     private String statusTitle() {
         switch (statusKey()) {
-            case "online": return "已连接校园网";
+            case "online": return "valid".equals(sessionKey()) ? "已连接校园网" : "网络已连通";
             case "portal": return "需要认证";
             case "linkdown": return "链路断开";
             default: return "待探测";
@@ -553,7 +568,7 @@ public class MainActivity extends Activity {
 
     private String statusEyebrow() {
         switch (statusKey()) {
-            case "online": return "已连接 · 校园网";
+            case "online": return "valid".equals(sessionKey()) ? "已连接 · 校园网" : "网络已连通 · 会话未确认";
             case "portal": return "待认证 · 被门户拦截";
             case "linkdown": return "离线 · 链路不可达";
             default: return "待探测 · 尚未检测";
@@ -589,21 +604,20 @@ public class MainActivity extends Activity {
     }
 
     private String sessionValue() {
-        JSONObject cfg = config();
-        switch (statusKey()) {
-            case "online": return "有效";
-            case "portal": return "需要重新认证";
-            case "linkdown": return "不可达";
-            default: return "待探测";
+        String label = snapshot != null ? snapshot.optString("session_label", "") : "";
+        if (!label.trim().isEmpty()) return label;
+        switch (sessionKey()) {
+            case "valid": return "有效";
+            case "expired": return "需要重新认证";
+            default: return "linkdown".equals(statusKey()) ? "不可达" : "待确认";
         }
     }
 
     private int sessionColor() {
-        switch (statusKey()) {
-            case "online": return C_SUCCESS;
-            case "portal": return C_WARN;
-            case "linkdown": return C_ERROR;
-            default: return C_ON_SURFACE_VARIANT;
+        switch (sessionKey()) {
+            case "valid": return C_SUCCESS;
+            case "expired": return C_WARN;
+            default: return "linkdown".equals(statusKey()) ? C_ERROR : C_ON_SURFACE_VARIANT;
         }
     }
 
@@ -671,7 +685,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(MATCH, WRAP);
         mlp.topMargin = dp(16);
         addMetric(metrics, String.valueOf(stateLong("checks")), "探测次数", false);
-        addMetric(metrics, String.valueOf(deviceCount()), "在线设备", true);
+        addMetric(metrics, devicesSynced ? String.valueOf(deviceCount()) : "—", "在线设备", true);
         addMetric(metrics, String.valueOf(stateLong("heals")), "自愈次数", true);
         hero.addView(metrics, mlp);
         contentHost.addView(hero, new LinearLayout.LayoutParams(MATCH, WRAP));
@@ -1059,7 +1073,7 @@ public class MainActivity extends Activity {
         form.setPadding(dp(4), dp(2), dp(4), dp(4));
         form.addView(textField("学号", InputType.TYPE_CLASS_TEXT, "请输入学号", dUser, false, s -> dUser = s));
         form.addView(textField("密码", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, "请输入密码", dPwd, false, s -> dPwd = s));
-        form.addView(textField("门户地址", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, "http://eportal.hust.edu.cn/", dPortal, false, s -> dPortal = s));
+        form.addView(textField("门户地址", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, "http://172.18.18.61:8080/eportal/", dPortal, false, s -> dPortal = s));
 
         String schoolLabel = schoolName(dSchoolId);
         form.addView(textField("学校", InputType.TYPE_CLASS_TEXT, "选择学校", schoolLabel.isEmpty() ? "未选择" : schoolLabel, true, s -> {}));
@@ -1473,6 +1487,7 @@ public class MainActivity extends Activity {
             if (resp.optBoolean("ok")) {
                 JSONObject data = resp.optJSONObject("data");
                 devices = data != null ? data : new JSONObject();
+                devicesSynced = true;
                 markDeviceSync();
                 if (!silent) toast("设备列表已更新");
             } else if (!silent) {
@@ -1483,6 +1498,7 @@ public class MainActivity extends Activity {
     }
 
     private void probeNow() {
+        NetworkState.sync(this);
         toast("正在探测网络…");
         runAsync(p -> Core.call("probe"), "{}", resp -> {
             if (resp.optBoolean("ok")) {
@@ -1495,6 +1511,17 @@ public class MainActivity extends Activity {
             }
             renderAll();
             autoLoadDevicesIfNeeded();
+        });
+    }
+
+    private void autoProbe() {
+        NetworkState.sync(this);
+        runAsync(p -> Core.call("auto_probe"), "{}", resp -> {
+            if (resp.optBoolean("ok")) {
+                applySnapshot(resp.optJSONObject("data"));
+                renderAll();
+                autoLoadDevicesIfNeeded();
+            }
         });
     }
 
@@ -1663,7 +1690,16 @@ public class MainActivity extends Activity {
                 JSONObject cfg = data != null ? data.optJSONObject("config") : null;
                 if (cfg != null) fillDraftFromConfig(cfg);
                 String action = data != null ? data.optString("action", "") : "";
-                toast(action.isEmpty() ? "登录配置已保存" : action);
+                boolean authOk = data != null && data.optBoolean("auth_ok", false);
+                if (authOk) {
+                    toast(action.isEmpty() ? "认证成功" : action);
+                } else {
+                    new AlertDialog.Builder(this)
+                            .setTitle("认证失败")
+                            .setMessage(action.isEmpty() ? "请检查账号、密码与门户地址" : action)
+                            .setPositiveButton("确定", null)
+                            .show();
+                }
             } else {
                 toastError(resp);
             }
@@ -1812,7 +1848,7 @@ public class MainActivity extends Activity {
         String summary = "校园网自愈守护 状态摘要\n"
                 + "状态：" + statusTitle() + "（" + (detail.isEmpty() ? "暂无" : detail) + "）\n"
                 + "统计：探测 " + stateLong("checks") + " 次 · 自愈 " + stateLong("heals") + " 次\n"
-                + "在线设备数：" + deviceCount() + "\n"
+                + "在线设备数：" + (devicesSynced ? String.valueOf(deviceCount()) : "未同步") + "\n"
                 + "守护：" + (config().optBoolean("enabled", false) ? "已开启" : "已暂停")
                 + " · 自助服务会话：" + (cookie ? "已导入" : "未导入")
                 + (uptime.isEmpty() ? "" : " · 已稳定守护 " + uptime);

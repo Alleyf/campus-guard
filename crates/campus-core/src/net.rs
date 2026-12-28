@@ -14,6 +14,16 @@ pub enum NetStatus {
     LinkDown,
 }
 
+impl NetStatus {
+    pub fn key(&self) -> &'static str {
+        match self {
+            NetStatus::Online => "online",
+            NetStatus::Portal => "portal",
+            NetStatus::LinkDown => "linkdown",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct HttpResp {
     pub status: u16,
@@ -244,28 +254,40 @@ pub fn rsa_encrypt(plain: &str, exp_hex: &str, mod_hex: &str) -> Result<String, 
     Ok(blocks.join(" "))
 }
 
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
 /// 一次轻量探测：返回 (状态, 门户 queryString, 描述)
 pub fn probe(cfg: &Config) -> (NetStatus, String, String) {
     let timeout = Duration::from_secs(cfg.timeout_sec);
+    let marker = cfg.online_marker.trim().to_ascii_lowercase();
     for target in &cfg.check_targets {
-        if let Ok(resp) = http_req(target, "GET", &[], &[], timeout, 512) {
+        if let Ok(resp) = http_req(target, "GET", &[], &[], timeout, 4096) {
             let body_lower = String::from_utf8_lossy(&resp.body).to_ascii_lowercase();
+            let loc_lower = resp.location.to_ascii_lowercase();
             let q = query_from_url(&resp.location);
             let is_portal = !q.is_empty()
-                || resp.location.contains("eportal")
+                || loc_lower.contains("eportal")
                 || body_lower.contains("eportal")
-                || resp.body.windows(6).any(|w| w == "上网认证".as_bytes());
+                || contains_bytes(&resp.body, "上网认证".as_bytes());
             if is_portal {
                 return (NetStatus::Portal, q, "被认证门户拦截".into());
             }
             if resp.status == 200 {
-                return (NetStatus::Online, String::new(), format!("出口正常 · {target}"));
+                let target_lower = target.to_ascii_lowercase();
+                let requires_marker = !marker.is_empty()
+                    && (target_lower.contains("connecttest") || target_lower.contains("msft"));
+                if !requires_marker || body_lower.contains(&marker) {
+                    return (NetStatus::Online, String::new(), format!("出口正常 · {target}"));
+                }
             }
         }
     }
     // 外网不可达时，看门户本身是否可达
-    let portal = format!("{}index.jsp", cfg.portal_base);
-    if let Ok(resp) = http_req(&portal, "GET", &[], &[], timeout, 256) {
+    let base = cfg.portal_base.trim_end_matches('/');
+    let portal = format!("{base}/index.jsp");
+    if let Ok(resp) = http_req(&portal, "GET", &[], &[], timeout, 4096) {
         return (
             NetStatus::Portal,
             query_from_url(&resp.location),
@@ -273,6 +295,30 @@ pub fn probe(cfg: &Config) -> (NetStatus, String, String) {
         );
     }
     (NetStatus::LinkDown, String::new(), "链路/DNS 暂不可达".into())
+}
+
+/// 会话状态与网络出口状态分离：online 只代表外网可达，不代表本机已认证/已拿到用户信息
+pub fn session_view(status_key: &str, has_account: bool) -> (&'static str, &'static str) {
+    match status_key {
+        "online" if has_account => ("valid", "有效"),
+        "online" => ("unknown", "未确认（未获取到用户信息）"),
+        "portal" => ("expired", "需要重新认证"),
+        "linkdown" => ("unknown", "不可达"),
+        _ => ("unknown", "待探测"),
+    }
+}
+
+/// 认证失败文案去重，避免门户原文「认证失败」被拼成「认证失败：认证失败」
+pub fn auth_failure_text(err: &str) -> String {
+    let msg = err.trim();
+    if msg.is_empty() {
+        return "认证失败".into();
+    }
+    if msg.starts_with("认证失败") || msg.starts_with("认证被拒绝") {
+        msg.to_string()
+    } else {
+        format!("认证失败：{msg}")
+    }
 }
 
 fn json_str(v: &serde_json::Value, key: &str) -> String {
@@ -289,7 +335,7 @@ pub fn login(cfg: &Config, query_string: &str) -> Result<String, String> {
         query_string.to_string()
     };
     if qs.is_empty() {
-        return Err("缺少 queryString（请手动访问一次门户以刷新备用链接）".into());
+        return Err("未获取到认证参数 queryString：请确认已连接校园网 Wi‑Fi 并等待门户重定向".into());
     }
     let base = cfg.portal_base.trim_end_matches('/').to_string() + "/";
     let timeout = Duration::from_secs(cfg.timeout_sec);
@@ -687,6 +733,20 @@ mod tests {
         assert_eq!(dq("abc!~*'()"), "abc!~*'()");
         assert_eq!(dq("中文"), "%25E4%25B8%25AD%25E6%2596%2587");
         assert_eq!(dq("a&b=c"), "a%2526b%253Dc");
+    }
+
+    #[test]
+    fn session_view_separates_network_and_session() {
+        assert_eq!(session_view("online", true), ("valid", "有效"));
+        assert_eq!(session_view("online", false).0, "unknown");
+        assert_eq!(session_view("portal", true).0, "expired");
+        assert_eq!(session_view("linkdown", true).0, "unknown");
+    }
+
+    #[test]
+    fn auth_failure_text_avoids_duplicate_prefix() {
+        assert_eq!(auth_failure_text("认证失败"), "认证失败");
+        assert_eq!(auth_failure_text("密码错误"), "认证失败：密码错误");
     }
 
     #[test]

@@ -1,5 +1,7 @@
 import SwiftUI
 import UIKit
+import Combine
+import Network
 
 // MARK: - Apple HIG Design Tokens
 
@@ -174,8 +176,12 @@ struct ContentView: View {
     @State private var busy = false
 
     // 生命周期标记
+    @Environment(\.scenePhase) private var scenePhase
     @State private var didBootstrap = false
     @State private var didAutoLoadDevices = false
+    @State private var devicesSynced = false
+    @State private var pathMonitor = NWPathMonitor()
+    private let autoProbeTimer = Timer.publish(every: 15, on: .main, in: .common).autoconnect()
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -206,6 +212,13 @@ struct ContentView: View {
         }
         .preferredColorScheme(.light)
         .onAppear { bootstrap() }
+        .onReceive(autoProbeTimer) { _ in autoProbeTick() }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active && didBootstrap {
+                refresh()
+                probe(silent: true)
+            }
+        }
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
             case .importCookie:
@@ -326,7 +339,7 @@ struct ContentView: View {
 
             HStack(spacing: 0) {
                 metricCell("\(checks)", label: "探测次数")
-                metricCell("\(devices.count)", label: "在线设备")
+                metricCell(devicesSynced ? "\(devices.count)" : "—", label: "在线设备")
                     .padding(.leading, 16)
                     .overlay(Rectangle().fill(HIG.sep).frame(width: 0.5), alignment: .leading)
                 metricCell("\(heals)", label: "自愈次数")
@@ -400,6 +413,14 @@ struct ContentView: View {
     private var accountCard: some View {
         VStack(spacing: 0) {
             kvRow("学号", accountName, first: true, mono: true)
+            if let acc = stateDict["account"] as? [String: Any] {
+                let name = str(acc["user_name"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !name.isEmpty { kvRow("姓名", name, first: false) }
+                let pkg = str(acc["user_package"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !pkg.isEmpty { kvRow("套餐", pkg, first: false) }
+                let ip = str(acc["user_ip"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !ip.isEmpty { kvRow("IP 地址", ip, first: false, mono: true) }
+            }
             kvRow("学校", schoolDisplayName, first: false)
             kvRow("会话", sessionText, first: false, valueColor: sessionColor, weight: .medium)
         }
@@ -678,7 +699,7 @@ struct ContentView: View {
         VStack(spacing: 0) {
             fieldRow(label: "学号", text: $username, placeholder: "请输入学号", keyboard: .asciiCapable, secure: false, first: true)
             fieldRow(label: "密码", text: $password, placeholder: "请输入密码", keyboard: .default, secure: true, first: false)
-            fieldRow(label: "门户地址", text: $portal, placeholder: "http://eportal.hust.edu.cn/", keyboard: .URL, secure: false, first: false)
+            fieldRow(label: "门户地址", text: $portal, placeholder: "http://172.18.18.61:8080/eportal/", keyboard: .URL, secure: false, first: false)
             schoolRow(first: false)
         }
         .background(HIG.card)
@@ -1340,9 +1361,20 @@ struct ContentView: View {
         return "unknown"
     }
 
+    private var sessionKey: String {
+        let raw = str(snapshot["session_status"]).lowercased()
+        if raw == "valid" || raw == "expired" || raw == "unknown" { return raw }
+        switch statusKey {
+        case "online":
+            return stateDict["account"] is [String: Any] ? "valid" : "unknown"
+        case "portal": return "expired"
+        default: return "unknown"
+        }
+    }
+
     private var statusTitle: String {
         switch statusKey {
-        case "online": return "已连接校园网"
+        case "online": return sessionKey == "valid" ? "已连接校园网" : "网络已连通"
         case "portal": return "需要认证"
         case "linkdown": return "链路断开"
         default: return "待探测"
@@ -1359,20 +1391,20 @@ struct ContentView: View {
     }
 
     private var sessionText: String {
-        switch statusKey {
-        case "online": return "有效"
-        case "portal": return "需要重新认证"
-        case "linkdown": return "不可达"
-        default: return "待探测"
+        let label = str(snapshot["session_label"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !label.isEmpty { return label }
+        switch sessionKey {
+        case "valid": return "有效"
+        case "expired": return "需要重新认证"
+        default: return statusKey == "linkdown" ? "不可达" : "待确认"
         }
     }
 
     private var sessionColor: Color {
-        switch statusKey {
-        case "online": return HIG.green
-        case "portal": return HIG.orange
-        case "linkdown": return HIG.red
-        default: return HIG.secondary
+        switch sessionKey {
+        case "valid": return HIG.green
+        case "expired": return HIG.orange
+        default: return statusKey == "linkdown" ? HIG.red : HIG.secondary
         }
     }
 
@@ -1504,7 +1536,27 @@ struct ContentView: View {
         if let ts = UserDefaults.standard.object(forKey: Self.lastSyncKey) as? Double, ts > 0 {
             lastDeviceSync = clockText(Date(timeIntervalSince1970: ts))
         }
+        startNetworkMonitor()
         refresh()
+        probe(silent: true)
+    }
+
+    private func startNetworkMonitor() {
+        pathMonitor.pathUpdateHandler = { path in
+            let payload: [String: Any] = [
+                "wifi": path.usesInterfaceType(.wifi),
+                "ssid": ""
+            ]
+            DispatchQueue.global(qos: .utility).async {
+                _ = Core.shared.call("set_network", payload)
+            }
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "com.campusguard.mobile.network"))
+    }
+
+    private func autoProbeTick() {
+        guard scenePhase == .active, didBootstrap, !busy else { return }
+        probe(silent: true)
     }
 
     private func clockText(_ date: Date) -> String {
@@ -1557,17 +1609,19 @@ struct ContentView: View {
         }
     }
 
-    private func probe() {
-        showToast("正在探测网络…")
+    private func probe(silent: Bool = false) {
+        if !silent { showToast("正在探测网络…") }
         runInBackground {
-            let resp = Core.shared.call("probe")
+            let resp = Core.shared.call(silent ? "auto_probe" : "probe")
             DispatchQueue.main.async {
                 if resp["ok"] as? Bool == true, let data = resp["data"] as? [String: Any] {
                     applySnapshot(data, fillForm: snapshot.isEmpty)
-                    let action = str(data["action"])
-                    showToast(action.isEmpty ? "探测完成" : action)
+                    if !silent {
+                        let action = str(data["action"])
+                        showToast(action.isEmpty ? "探测完成" : action)
+                    }
                     autoLoadDevicesIfNeeded()
-                } else {
+                } else if !silent {
                     let err = str(resp["error"])
                     showToast(err.isEmpty ? "探测失败" : err)
                 }
@@ -1613,7 +1667,18 @@ struct ContentView: View {
                 if resp["ok"] as? Bool == true, let data = resp["data"] as? [String: Any] {
                     applySnapshot(data, fillForm: false)
                     let action = str(data["action"])
-                    showToast(action.isEmpty ? "已保存并尝试认证" : action)
+                    let authOk = boolValue(data["auth_ok"])
+                    if authOk {
+                        showToast(action.isEmpty ? "认证成功" : action)
+                    } else {
+                        alertItem = AlertItem(
+                            title: "认证失败",
+                            message: action.isEmpty ? "请检查账号、密码与门户地址" : action,
+                            confirmTitle: "确定",
+                            destructive: false,
+                            onConfirm: {}
+                        )
+                    }
                     autoLoadDevicesIfNeeded()
                 } else {
                     let err = str(resp["error"])
@@ -1632,6 +1697,7 @@ struct ContentView: View {
                    let data = resp["data"] as? [String: Any],
                    let list = data["devices"] as? [[String: Any]] {
                     devices = list
+                    devicesSynced = true
                     let valid = Set(list.map { str($0["identifier"]) })
                     selectedIds = selectedIds.intersection(valid)
                     markDeviceSync()
@@ -1792,7 +1858,7 @@ struct ContentView: View {
         校园网自愈守护 状态摘要
         状态：\(statusTitle)（\(detail.isEmpty ? "暂无" : detail)）
         统计：探测 \(checks) 次 · 自愈 \(heals) 次
-        在线设备数：\(devices.count)
+        在线设备数：\(devicesSynced ? "\(devices.count)" : "未同步")
         守护：\(boolValue(config["enabled"]) ? "已开启" : "已暂停") · 自助服务会话：\(cookieState)\(uptime.isEmpty ? "" : " · 已稳定守护 \(uptime)")
         """
         activeSheet = .share
@@ -1824,6 +1890,7 @@ struct ContentView: View {
                        let data = resp["data"] as? [String: Any],
                        let list = data["devices"] as? [[String: Any]] {
                         devices = list
+                        devicesSynced = true
                         let valid = Set(list.map { str($0["identifier"]) })
                         selectedIds = selectedIds.intersection(valid)
                         markDeviceSync()
