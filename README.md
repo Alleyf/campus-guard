@@ -25,9 +25,9 @@
 
 在 [Releases](../../releases) 中下载：
 
-- `CampusGuard-1.3.5-Setup.exe`：用户级安装版（无需管理员权限，自动注册开始菜单与 Toast 权限，安装向导含品牌页眉与**开机自启可选组件**；安装后可通过开始菜单「启用开机自启 / 关闭开机自启」、应用设置页或 `--autostart=on|off|status` 随时启停，卸载时自动清理自启项）
-- `CampusGuard-1.3.5-Portable.zip`：便携版，解压即用（用安装目录下的 `install_autostart.bat` / `uninstall_autostart.bat` 启停自启）
-- `CampusGuard-1.3.5-Android.apk`：Android 端（arm64-v8a / armeabi-v7a / x86_64 三架构）
+- `CampusGuard-1.3.6-Setup.exe`：用户级安装版（无需管理员权限，自动注册开始菜单与 Toast 权限，安装向导含品牌页眉与**开机自启可选组件**；安装后可通过开始菜单「启用开机自启 / 关闭开机自启」、应用设置页或 `--autostart=on|off|status` 随时启停，卸载时自动清理自启项）
+- `CampusGuard-1.3.6-Portable.zip`：便携版，解压即用（用安装目录下的 `install_autostart.bat` / `uninstall_autostart.bat` 启停自启）
+- `CampusGuard-1.3.6-Android.apk`：Android 端（arm64-v8a / armeabi-v7a / x86_64 三架构）
 - `CampusGuard-<版本>-unsigned.ipa`：iOS 端自签底包（**无需任何 Apple 证书**；下载后使用 Sideloadly / AltStore / 爱思助手 / ESign 等工具用自己的 Apple ID 重签安装，TrollStore 可直接安装）
 
 双击 `campus_guard.exe` 不会挂起终端（Windows GUI 子系统）。配置和状态保存在 exe 同目录，便于备份与迁移。
@@ -75,7 +75,8 @@ campus_guard.exe --minimized         # 仅托盘启动（配合开机自启）
 | v1.1.0 | 产品化与品牌 | 首次登录门槛、官方矢量校徽与每校进程图标、Toast 通知、安装版/便携版、多学校与 Agent 提示词 | 已交付 |
 | v1.2.0 | 全链路自愈 + 品牌套件 | Wi-Fi 链路自动重连、产品品牌 Logo 与素材包、安装器品牌视觉、PRD 与路线图 | 已交付 |
 | v1.3.0 | 同账号在线设备清单 + 网页端功能复刻 | 对接校园网自助服务系统，解析在线会话与无感认证设备、本机高亮、自动同步与防锁定冷却；完整复刻设备改名、强制下线、关闭无感认证，支持浏览器会话 Cookie 导入与统一身份认证验证码辅助登录 | 已交付 |
-| **v1.3.5** | **移动端 queryString 提取修复** | **门户拦截返回 200 HTML/JS 时从响应正文提取 `wlanuserip/nasip` 参数；缺少参数时补请求门户入口；DNS 解析优先 IPv4；移动端登录不再清空已缓存的同门户 queryString，修复 Windows 正常但 iOS/Android 提示“未获取到认证参数”** | **当前版本** |
+| **v1.3.6** | **iOS 安装修复** | **`CFBundleDisplayName` 改为 ASCII `CampusGuard`，中文名通过 `zh-Hans.lproj/InfoPlist.strings` 本地化显示，避免 AltStore 创建 App ID 时 `appIdName` 拒绝中文导致安装失败** | **当前版本** |
+| v1.3.5 | 移动端 queryString 提取修复 | 门户拦截返回 200 HTML/JS 时从响应正文提取 `wlanuserip/nasip` 参数；缺少参数时补请求门户入口；DNS 解析优先 IPv4；移动端登录不再清空已缓存的同门户 queryString，修复 Windows 正常但 iOS/Android 提示“未获取到认证参数” | 已交付 |
 | v1.3.4 | 登录、探测与会话状态修复 | 登录不再受探测/守护暂停限制；自定义门户地址生效；portal queryString 自动保存并持久化；登录后复核探测与账号刷新；区分“外网在线”和“会话有效”；修复探测判据、移动端校园 Wi‑Fi 判断、失败暂停/防封冷却、账号信息与 `uptime_sec` 更新；同步修复 iOS/Android 状态显示、未同步设备占位与错误文案 | 已交付 |
 | v1.3.3 | 移动端界面按平台原生规范重写 | iOS 端改用纯 Apple HIG（系统分组列表、毛玻璃底部标签栏、底部搜索、原生表单与确认弹窗），Android 端改用纯 Material 3（#006A6A 主题、TopAppBar、扩展 FAB、M3 开关与底部导航）；两端均保留全部真实桥接功能（探测/登录/设备管理/批量下线/无感认证/验证码/Cookie 导入/日志），批量操作与清空日志保留二次确认 | 已交付 |
 | v1.3.2 | 移动端体验重构 + 免证书 iOS 打包 | iOS SwiftUI 与 Android 界面按 Apple HIG 底部搜索、Material 3 FAB、Fluent 2 工具栏、Carbon 可排序多选数据表重构；修复 IPA 无法安装问题（AppIcon 去 Alpha、Info.plist 权限与方向、清理元数据），iOS 改为免证书构建自签底包，用户可用 Sideloadly / AltStore / 爱思助手 / ESign / TrollStore 自行签名安装 | 已交付 |

@@ -14,7 +14,7 @@ BUNDLE_ID="${BUNDLE_ID:-com.campusguard.mobile}"
 
 # 从 Cargo.toml 同步版本号
 APP_VERSION="$(grep -m1 '^version = ' "$ROOT/Cargo.toml" | sed -E 's/.*"([^"]+)".*/\1/' || true)"
-APP_VERSION="${APP_VERSION:-1.3.5}"
+APP_VERSION="${APP_VERSION:-1.3.6}"
 BUILD_NUMBER="${BUILD_NUMBER:-$(echo "$APP_VERSION" | awk -F. '{printf "%d%02d%02d", $1, $2, $3}')}"
 
 echo "==> CampusGuard iOS 自签底包构建 v${APP_VERSION} (${BUILD_NUMBER}) · BundleID=${BUNDLE_ID}"
@@ -56,7 +56,11 @@ test -d "$APP"
 echo "==> 4/5 打包可自签 IPA"
 rm -rf "$BUILD/ipa/Payload"
 mkdir -p "$BUILD/ipa/Payload"
-cp -R "$APP" "$BUILD/ipa/Payload/"
+ cp -R "$APP" "$BUILD/ipa/Payload/"
+# Info.plist 的 CFBundleDisplayName 保持 ASCII（AltStore 创建 App ID 时用作 appIdName），中文名通过本地化资源显示
+mkdir -p "$BUILD/ipa/Payload/CampusGuard.app/zh-Hans.lproj"
+cp "$IOS/CampusGuard/zh-Hans.lproj/InfoPlist.strings" \
+  "$BUILD/ipa/Payload/CampusGuard.app/zh-Hans.lproj/InfoPlist.strings"
 
 # 清理扩展属性与 macOS 元数据，避免 zip 混入 __MACOSX / AppleDouble 导致安装器解析失败
 xattr -cr "$BUILD/ipa/Payload" 2>/dev/null || true
