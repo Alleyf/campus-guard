@@ -1,26 +1,74 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Design Tokens (Apple HIG + Material 3 + Fluent 2 + IBM Carbon)
+// MARK: - Apple HIG Design Tokens
 
-private enum Theme {
-    static let canvas = Color(.systemGroupedBackground)
-    static let surface = Color(.secondarySystemGroupedBackground)
-    static let elevated = Color(.tertiarySystemGroupedBackground)
-    static let border = Color(.separator).opacity(0.45)
-    static let brand = Color(red: 0.06, green: 0.38, blue: 0.99)      // #0F62FE (Carbon / Fluent Blue)
-    static let brandSoft = Color(red: 0.06, green: 0.38, blue: 0.99).opacity(0.11)
-    static let m3FabContainer = Color(red: 0.83, green: 0.89, blue: 1.0) // M3 Primary Container
-    static let m3FabContent = Color(red: 0.0, green: 0.11, blue: 0.34)   // M3 On Primary Container
-    static let online = Color(red: 0.09, green: 0.64, blue: 0.29)
-    static let warning = Color(red: 0.92, green: 0.45, blue: 0.04)
-    static let danger = Color(red: 0.85, green: 0.12, blue: 0.16)
+private enum HIG {
+    static let bg = Color(red: 242 / 255, green: 242 / 255, blue: 247 / 255)              // #f2f2f7
+    static let card = Color.white
+    static let label = Color.primary
+    static let secondary = Color(red: 60 / 255, green: 60 / 255, blue: 67 / 255).opacity(0.60)
+    static let tertiary = Color(red: 60 / 255, green: 60 / 255, blue: 67 / 255).opacity(0.30)
+    static let sep = Color(red: 60 / 255, green: 60 / 255, blue: 67 / 255).opacity(0.20)
+    static let fill = Color(red: 118 / 255, green: 118 / 255, blue: 128 / 255).opacity(0.12)
+    static let blue = Color(red: 0, green: 122 / 255, blue: 1)                              // #007aff
+    static let green = Color(red: 52 / 255, green: 199 / 255, blue: 89 / 255)               // #34c759
+    static let orange = Color(red: 1, green: 149 / 255, blue: 0)                            // #ff9500
+    static let red = Color(red: 1, green: 59 / 255, blue: 48 / 255)                         // #ff3b30
+    static let indigo = Color(red: 88 / 255, green: 86 / 255, blue: 214 / 255)              // #5856d6
+    static let teal = Color(red: 48 / 255, green: 176 / 255, blue: 199 / 255)               // #30b0c7
+    static let gray = Color(red: 142 / 255, green: 142 / 255, blue: 147 / 255)              // #8e8e93
+    static let logOK = Color(red: 27 / 255, green: 138 / 255, blue: 58 / 255)
+    static let logWarn = Color(red: 178 / 255, green: 94 / 255, blue: 0)
+    static let logErr = Color(red: 201 / 255, green: 39 / 255, blue: 29 / 255)
+    static let avatarBg = Color(red: 229 / 255, green: 229 / 255, blue: 234 / 255)
+    static let avatarFg = Color(red: 58 / 255, green: 58 / 255, blue: 60 / 255)
+    static let barBg = Color(red: 249 / 255, green: 249 / 255, blue: 249 / 255)
 }
 
+// MARK: - Models
+
 private enum DeviceSortKey: String, CaseIterable {
-    case name = "设备名"
-    case category = "类型"
-    case time = "上线时间"
+    case name, category, time
+
+    var label: String {
+        switch self {
+        case .name: return "名称"
+        case .category: return "类型"
+        case .time: return "时间"
+        }
+    }
+}
+
+private enum AppTab: Int, CaseIterable {
+    case overview, devices, config, logs
+
+    var title: String {
+        switch self {
+        case .overview: return "总览"
+        case .devices: return "设备"
+        case .config: return "配置"
+        case .logs: return "日志"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .overview: return "house"
+        case .devices: return "desktopcomputer"
+        case .config: return "gearshape"
+        case .logs: return "doc.text"
+        }
+    }
+
+    var activeIcon: String {
+        switch self {
+        case .overview: return "house.fill"
+        case .devices: return "desktopcomputer"
+        case .config: return "gearshape.fill"
+        case .logs: return "doc.text.fill"
+        }
+    }
 }
 
 private enum ActiveSheet: String, Identifiable {
@@ -31,48 +79,81 @@ private enum ActiveSheet: String, Identifiable {
     var id: String { rawValue }
 }
 
-private enum AppTab: Int, CaseIterable {
-    case overview = 0
-    case devices = 1
-    case settings = 2
-    case logs = 3
+private struct AlertItem: Identifiable {
+    let id = UUID()
+    let title: String
+    let message: String
+    let confirmTitle: String
+    let destructive: Bool
+    let onConfirm: () -> Void
+}
 
-    var title: String {
-        switch self {
-        case .overview: return "总览"
-        case .devices: return "设备"
-        case .settings: return "配置"
-        case .logs: return "日志"
-        }
-    }
+private enum LogLevel {
+    case ok, warn, err, normal
+}
 
-    var icon: String {
-        switch self {
-        case .overview: return "shield.checkered"
-        case .devices: return "desktopcomputer"
-        case .settings: return "slider.horizontal.3"
-        case .logs: return "text.alignleft"
+private struct LogEntry: Identifiable {
+    let id: Int
+    let time: String
+    let message: String
+    let level: LogLevel
+
+    var color: Color {
+        switch level {
+        case .ok: return HIG.logOK
+        case .warn: return HIG.logWarn
+        case .err: return HIG.logErr
+        case .normal: return HIG.label
         }
     }
 }
 
+// MARK: - System Blur / Share
+
+private struct BlurView: UIViewRepresentable {
+    let style: UIBlurEffect.Style
+
+    func makeUIView(context: Context) -> UIVisualEffectView {
+        UIVisualEffectView(effect: UIBlurEffect(style: style))
+    }
+
+    func updateUIView(_ uiView: UIVisualEffectView, context: Context) {
+        uiView.effect = UIBlurEffect(style: style)
+    }
+}
+
+private struct ActivityView: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+// MARK: - ContentView
+
 struct ContentView: View {
-    // 核心状态
+    private static let lastSyncKey = "campusguard.last_device_sync"
+
+    // 核心数据
     @State private var snapshot: [String: Any] = [:]
     @State private var devices: [[String: Any]] = []
-    @State private var selectedTab: AppTab = .overview
 
-    // Apple HIG 底部搜索栏状态
+    // 导航与列表
+    @State private var selectedTab: AppTab = .overview
     @State private var searchText = ""
     @FocusState private var searchFocused: Bool
-
-    // IBM Carbon 表格排序与批量选择状态
-    @State private var sortKey: DeviceSortKey = .name
+    @State private var editing = false
+    @State private var sortKey: DeviceSortKey = .time
     @State private var sortAscending = true
     @State private var selectedIds: Set<String> = []
-    @State private var pendingBatchAction: String?
+    @State private var showDeviceMenu = false
+    @State private var menuDevice: [String: Any]?
+    @State private var lastDeviceSync = ""
 
-    // 表单与弹窗状态
+    // 配置表单
     @State private var portal = ""
     @State private var username = ""
     @State private var password = ""
@@ -81,804 +162,1063 @@ struct ContentView: View {
     @State private var captchaCode = ""
     @State private var captchaImage: UIImage?
     @State private var captchaMsg = ""
+
+    // 弹层与反馈
+    @State private var activeSheet: ActiveSheet?
     @State private var renameTarget: String?
     @State private var renameText = ""
-    @State private var activeSheet: ActiveSheet?
     @State private var shareText = ""
-
-    // 反馈状态
+    @State private var alertItem: AlertItem?
     @State private var toast = ""
+    @State private var toastWorkItem: DispatchWorkItem?
     @State private var busy = false
 
-    var body: some View {
-        NavigationView {
-            ZStack(alignment: .bottom) {
-                Theme.canvas.ignoresSafeArea()
+    // 生命周期标记
+    @State private var didBootstrap = false
+    @State private var didAutoLoadDevices = false
 
-                VStack(spacing: 0) {
-                    // Microsoft Fluent 2 分组工具栏（同步 / 上传导入 / 共享 / 更多）
-                    fluentToolbar
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            HIG.bg.ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                ScrollView {
+                    pageContent
                         .padding(.horizontal, 16)
                         .padding(.top, 6)
-                        .padding(.bottom, 8)
-
-                    Divider().opacity(0.6)
-
-                    // 主内容区
-                    ScrollView {
-                        VStack(spacing: 14) {
-                            statusBanner
-
-                            switch selectedTab {
-                            case .overview:
-                                overviewSection
-                            case .devices:
-                                devicesTableSection
-                            case .settings:
-                                settingsSection
-                            case .logs:
-                                logsSection
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 12)
-                        // 为底部 HIG 搜索栏 + Tab 栏 + FAB 留出充足空间
-                        .padding(.bottom, 152)
+                        .padding(.bottom, 18)
+                }
+                .refreshable {
+                    await refreshAsync()
+                    if selectedTab == .devices {
+                        await loadDevicesAsync()
                     }
                 }
-
-                // 底部固定区：Material 3 FAB + Apple HIG 底部搜索栏 + Tab 导航
-                VStack(spacing: 10) {
-                    HStack {
-                        Spacer()
-                        material3Fab
-                            .padding(.trailing, 18)
-                    }
-
-                    higBottomSearchBar
-                        .padding(.horizontal, 14)
-
-                    bottomTabBar
-                }
-                .padding(.bottom, 6)
-                .background(
-                    LinearGradient(
-                        colors: [Theme.canvas.opacity(0), Theme.canvas.opacity(0.92), Theme.canvas],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .ignoresSafeArea(edges: .bottom)
-                )
-
-                // Toast 反馈
-                if !toast.isEmpty {
-                    toastBanner
-                        .padding(.bottom, 156)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
+                dock
             }
-            .navigationTitle("校园网自愈守护")
-            .navigationBarTitleDisplayMode(.inline)
-            .onAppear {
-                refresh()
-            }
-            .alert("确认批量操作", isPresented: Binding(
-                get: { pendingBatchAction != nil },
-                set: { if !$0 { pendingBatchAction = nil } }
-            )) {
-                Button("确认执行", role: .destructive) {
-                    if let action = pendingBatchAction {
-                        executeBatchAction(action)
-                    }
-                    pendingBatchAction = nil
-                }
-                Button("取消", role: .cancel) { pendingBatchAction = nil }
-            } message: {
-                let label = pendingBatchAction == "kick" ? "强制下线" : "取消无感认证"
-                Text("确定要对已选中的 \(selectedIds.count) 台设备执行「\(label)」吗？")
-            }
-            .sheet(item: $activeSheet) { sheet in
-                switch sheet {
-                case .importCookie:
-                    importCookieSheet
-                case .share:
-                    ActivityView(items: [shareText])
-                case .rename:
-                    renameSheet
-                }
+
+            if !toast.isEmpty {
+                toastView
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 96)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .navigationViewStyle(.stack)
-        .accentColor(Theme.brand)
-    }
-
-    // MARK: - 1. Microsoft Fluent 2 工具栏（同步 / 上传 / 共享 / 溢出菜单）
-
-    private var fluentToolbar: some View {
-        HStack(spacing: 4) {
-            // 主操作组
-            toolbarButton(icon: "arrow.triangle.2.circlepath", title: "同步", primary: true) {
-                if selectedTab == .devices {
-                    loadDevices()
-                } else {
-                    probe()
-                }
+        .preferredColorScheme(.light)
+        .onAppear { bootstrap() }
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .importCookie:
+                importCookieSheet
+            case .share:
+                ActivityView(items: [shareText])
+            case .rename:
+                renameSheet
             }
-
-            Divider()
-                .frame(height: 18)
-                .padding(.horizontal, 4)
-
-            // 传输与协作组（上传/导入、共享）
-            toolbarButton(icon: "square.and.arrow.down", title: "导入") {
-                activeSheet = .importCookie
-            }
-
-            toolbarButton(icon: "square.and.arrow.up", title: "共享") {
-                prepareShareSummary()
-            }
-
-            Spacer()
-
-            // 忙碌状态指示
-            if busy {
-                ProgressView()
-                    .scaleEffect(0.75)
-                    .padding(.trailing, 4)
-            }
-
-            // 溢出菜单（低频/破坏性操作收纳）
-            Menu {
-                Button {
-                    refresh()
-                } label: {
-                    Label("刷新本地快照", systemImage: "arrow.clockwise")
-                }
-                Button {
-                    selectedTab = .settings
-                } label: {
-                    Label("配置门户与账号", systemImage: "gearshape")
-                }
-                Divider()
-                Button(role: .destructive) {
-                    clearLogs()
-                } label: {
-                    Label("清空运行日志", systemImage: "trash")
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundColor(.primary)
-                    .frame(width: 34, height: 32)
-                    .background(Theme.surface)
-                    .cornerRadius(6)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.border, lineWidth: 0.6))
-            }
-            .accessibilityLabel("更多操作")
+        }
+        .confirmationDialog(menuTitle, isPresented: $showDeviceMenu, presenting: menuDevice) { d in
+            deviceMenuActions(d)
+        }
+        .alert(item: $alertItem) { item in
+            makeAlert(item)
         }
     }
 
-    private func toolbarButton(
-        icon: String,
-        title: String,
-        primary: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 13, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 13, weight: .medium))
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 32)
-            .foregroundColor(primary ? .white : .primary)
-            .background(primary ? Theme.brand : Theme.surface)
-            .cornerRadius(6)
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(primary ? Color.clear : Theme.border, lineWidth: 0.6)
-            )
+    // MARK: - 页面切换
+
+    @ViewBuilder
+    private var pageContent: some View {
+        switch selectedTab {
+        case .overview:
+            overviewPage
+        case .devices:
+            devicesPage
+        case .config:
+            configPage
+        case .logs:
+            logsPage
         }
-        .buttonStyle(.plain)
     }
 
-    // MARK: - 状态概览卡
-
-    private var statusBanner: some View {
-        let state = snapshot["state"] as? [String: Any] ?? [:]
-        let label = snapshot["status_label"] as? String ?? "待探测"
-        let color: Color = label == "在线" ? Theme.online : label == "需要认证" ? Theme.warning : label == "待探测" ? Theme.brand : Theme.danger
-
-        return HStack(spacing: 12) {
-            ZStack {
-                Circle()
-                    .fill(color.opacity(0.14))
-                    .frame(width: 42, height: 42)
-                Image(systemName: label == "在线" ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
-                    .font(.system(size: 20))
-                    .foregroundColor(color)
-            }
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(label)
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundColor(color)
-                    Text(snapshot["detail"] as? String ?? "点击右下角按钮立即探测")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                }
-                Text("探测 \(state["checks"] as? Int ?? 0) · 自愈 \(state["heals"] as? Int ?? 0) · 保活 \(state["keepalives"] as? Int ?? 0) · 上次 \(lastCheckText(state["last_check"] as? String))")
-                .font(.caption2.monospacedDigit())
-                .foregroundColor(.secondary)
-            }
-            Spacer()
+    private func selectTab(_ tab: AppTab) {
+        guard selectedTab != tab else { return }
+        selectedTab = tab
+        searchText = ""
+        searchFocused = false
+        editing = false
+        selectedIds.removeAll()
+        if tab == .devices && devices.isEmpty {
+            loadDevices(announce: true)
         }
-        .padding(14)
-        .background(Theme.surface)
-        .cornerRadius(14)
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.border, lineWidth: 0.5))
     }
 
     // MARK: - 总览页
 
-    private var overviewSection: some View {
-        let state = snapshot["state"] as? [String: Any] ?? [:]
-        let account = state["account"] as? [String: Any]
-        let logs = filteredLogs(from: state)
-
-        return VStack(spacing: 12) {
-            sectionCard(title: "在线账号信息", icon: "person.crop.circle.badge.checkmark") {
-                if let a = account {
-                    VStack(spacing: 8) {
-                        infoRow("账号", a["user_name"] as? String ?? "")
-                        Divider().opacity(0.4)
-                        infoRow("IP 地址", a["user_ip"] as? String ?? "", mono: true)
-                        Divider().opacity(0.4)
-                        infoRow("套餐", a["user_package"] as? String ?? "")
-                        Divider().opacity(0.4)
-                        infoRow("账户余额", a["account_fee"] as? String ?? "", mono: true)
-                        Divider().opacity(0.4)
-                        infoRow("接入方式", "\(a["ssid"] as? String ?? "—") / \(a["login_type"] as? String ?? "—")")
-                    }
-                } else {
-                    emptyHint(
-                        icon: "wifi.exclamationmark",
-                        title: "尚未获取账号信息",
-                        subtitle: "点击工具栏「同步」或右下角悬浮按钮发起一次网络探测。"
-                    )
+    private var overviewPage: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .center, spacing: 2) {
+                Text("总览")
+                    .font(.system(size: 33, weight: .bold))
+                    .tracking(-0.7)
+                    .foregroundColor(HIG.label)
+                Spacer(minLength: 0)
+                Button(action: { prepareShareSummary() }) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 19, weight: .medium))
+                        .foregroundColor(HIG.blue)
+                        .frame(width: 40, height: 40)
+                        .contentShape(Rectangle())
                 }
-            }
-
-            sectionCard(title: "最近动态", icon: "clock.arrow.circlepath") {
-                if logs.isEmpty {
-                    emptyHint(
-                        icon: "text.badge.minus",
-                        title: searchText.isEmpty ? "暂无运行记录" : "未找到匹配「\(searchText)」的动态",
-                        subtitle: "网络探测、自愈与设备操作会记录在这里。"
-                    )
-                } else {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(Array(logs.suffix(8).reversed().enumerated()), id: \.offset) { _, line in
-                            Text(line)
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundColor(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.vertical, 3)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: - 2. IBM Carbon 数据表格（排序 + 复选框多选 + 批量操作栏）
-
-    private var devicesTableSection: some View {
-        let rows = sortedFilteredDevices
-        let allSelected = !rows.isEmpty && rows.allSatisfy { selectedIds.contains(deviceId($0)) }
-
-        return VStack(spacing: 0) {
-            // 表格标题栏
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("在线与无感认证设备")
-                        .font(.subheadline.weight(.semibold))
-                    Text("共 \(rows.count) 台 · 点击表头排序 · 勾选支持批量操作")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                }
-                Spacer()
-                Button {
-                    loadDevices()
-                } label: {
-                    Label("刷新", systemImage: "arrow.clockwise")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Theme.brandSoft)
-                        .foregroundColor(Theme.brand)
-                        .cornerRadius(6)
-                }
-            }
-            .padding(14)
-
-            // Carbon 上下文批量操作栏（选中 >= 1 行时滑出）
-            if !selectedIds.isEmpty {
-                HStack(spacing: 10) {
-                    Text("已选中 \(selectedIds.count) 项")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(.white)
-                        .padding(.leading, 12)
-
-                    Spacer()
-
-                    Button {
-                        pendingBatchAction = "cancel_nosense"
-                    } label: {
-                        Text("取消无感")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 8)
-                            .frame(height: 36)
-                    }
-
-                    Button {
-                        pendingBatchAction = "kick"
-                    } label: {
-                        Text("批量下线")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 10)
-                            .frame(height: 36)
-                            .background(Theme.danger.opacity(0.92))
-                    }
-
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            selectedIds.removeAll()
-                        }
-                    } label: {
-                        Text("取消")
-                            .font(.caption.weight(.medium))
-                            .foregroundColor(.white.opacity(0.9))
-                            .padding(.horizontal, 10)
-                            .frame(height: 36)
-                            .overlay(
-                                Rectangle()
-                                    .fill(Color.white.opacity(0.28))
-                                    .frame(width: 1),
-                                alignment: .leading
-                            )
-                    }
-                }
-                .background(Theme.brand)
-                .transition(.move(edge: .top).combined(with: .opacity))
-            }
-
-            // Carbon 可排序表头
-            HStack(spacing: 8) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        if allSelected {
-                            rows.forEach { selectedIds.remove(deviceId($0)) }
+                .buttonStyle(.plain)
+                Button(action: { probe() }) {
+                    Group {
+                        if busy {
+                            ProgressView()
+                                .scaleEffect(0.75)
                         } else {
-                            rows.forEach { selectedIds.insert(deviceId($0)) }
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 18, weight: .semibold))
                         }
                     }
-                } label: {
-                    Image(systemName: allSelected ? "checkmark.square.fill" : "square")
-                        .font(.system(size: 16))
-                        .foregroundColor(allSelected ? Theme.brand : .secondary)
-                        .frame(width: 24, height: 28)
+                    .foregroundColor(HIG.blue)
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
                 }
-                .accessibilityLabel("全选")
-
-                sortHeader(.name)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                sortHeader(.category)
-                    .frame(width: 68, alignment: .leading)
-                sortHeader(.time)
-                    .frame(width: 66, alignment: .trailing)
+                .buttonStyle(.plain)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(Theme.elevated)
-            .overlay(Divider(), alignment: .bottom)
+            .padding(.top, 2)
+            .padding(.bottom, 8)
 
-            // 数据行
-            if rows.isEmpty {
-                emptyHint(
-                    icon: "desktopcomputer",
-                    title: searchText.isEmpty ? "暂无在线设备数据" : "没有匹配「\(searchText)」的设备",
-                    subtitle: searchText.isEmpty ? "请先导入自助服务 Cookie，或点击刷新获取。" : "试试清除底部搜索词后再查看。"
-                )
-                .padding(.vertical, 24)
-            } else {
-                ForEach(rows.indices, id: \.self) { idx in
-                    let d = rows[idx]
-                    let id = deviceId(d)
-                    let checked = selectedIds.contains(id)
+            bannerCard
 
-                    VStack(spacing: 0) {
-                        HStack(alignment: .center, spacing: 8) {
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.12)) {
-                                    if checked { selectedIds.remove(id) } else { selectedIds.insert(id) }
-                                }
-                            } label: {
-                                Image(systemName: checked ? "checkmark.square.fill" : "square")
-                                    .font(.system(size: 16))
-                                    .foregroundColor(checked ? Theme.brand : .secondary)
-                                    .frame(width: 24, height: 32)
-                            }
+            sectionTitle("守护")
+            guardianCard
+            footNote("「自动探测」开启时，后台守护会按周期探测并自愈；关闭后仅手动探测。会话保活、链路重连与系统通知可独立开关。")
 
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(d["name"] as? String ?? "未命名设备")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .lineLimit(1)
-                                Text(id.isEmpty ? "—" : id)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundColor(.secondary)
-                                    .lineLimit(1)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                withAnimation(.easeInOut(duration: 0.12)) {
-                                    if checked { selectedIds.remove(id) } else { selectedIds.insert(id) }
-                                }
-                            }
-
-                            Text(d["category"] as? String ?? "终端")
-                                .font(.system(size: 10, weight: .medium))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 3)
-                                .background(Theme.brandSoft)
-                                .foregroundColor(Theme.brand)
-                                .cornerRadius(4)
-                                .frame(width: 68, alignment: .leading)
-
-                            VStack(alignment: .trailing, spacing: 2) {
-                                Text(shortTime(d["time"] as? String ?? ""))
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundColor(.secondary)
-                                    .lineLimit(1)
-
-                                Menu {
-                                    Button {
-                                        renameTarget = id
-                                        renameText = d["name"] as? String ?? ""
-                                        activeSheet = .rename
-                                    } label: {
-                                        Label("设备改名", systemImage: "pencil")
-                                    }
-                                    Button {
-                                        deviceAction("cancel_nosense", id, "")
-                                    } label: {
-                                        Label("取消无感认证", systemImage: "bolt.slash")
-                                    }
-                                    Divider()
-                                    Button(role: .destructive) {
-                                        deviceAction("kick", id, "")
-                                    } label: {
-                                        Label("强制下线", systemImage: "xmark.octagon")
-                                    }
-                                } label: {
-                                    Image(systemName: "ellipsis.circle")
-                                        .font(.system(size: 15))
-                                        .foregroundColor(.secondary)
-                                }
-                            }
-                            .frame(width: 66, alignment: .trailing)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .background(checked ? Theme.brandSoft.opacity(0.65) : Theme.surface)
-
-                        if idx < rows.count - 1 {
-                            Divider().padding(.leading, 44).opacity(0.55)
-                        }
-                    }
-                }
-            }
+            sectionTitle("账号")
+            accountCard
         }
-        .background(Theme.surface)
-        .cornerRadius(12)
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.border, lineWidth: 0.6))
-        .animation(.easeInOut(duration: 0.2), value: selectedIds.count)
     }
 
-    private func sortHeader(_ key: DeviceSortKey) -> some View {
-        let active = sortKey == key
-        return Button {
-            if sortKey == key {
-                sortAscending.toggle()
+    private var bannerCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: 10) {
+                Circle()
+                    .fill(statusColor.opacity(0.18))
+                    .frame(width: 17, height: 17)
+                    .overlay(Circle().fill(statusColor).frame(width: 11, height: 11))
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(statusTitle)
+                        .font(.system(size: 27, weight: .bold))
+                        .tracking(-0.5)
+                        .foregroundColor(HIG.label)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Text(bannerSubtitle)
+                        .font(.system(size: 15))
+                        .foregroundColor(HIG.secondary)
+                        .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.bottom, 14)
+
+            HStack(spacing: 0) {
+                metricCell("\(checks)", label: "探测次数")
+                metricCell("\(devices.count)", label: "在线设备")
+                    .padding(.leading, 16)
+                    .overlay(Rectangle().fill(HIG.sep).frame(width: 0.5), alignment: .leading)
+                metricCell("\(heals)", label: "自愈次数")
+                    .padding(.leading, 16)
+                    .overlay(Rectangle().fill(HIG.sep).frame(width: 0.5), alignment: .leading)
+            }
+            .padding(.top, 13)
+            .padding(.bottom, 15)
+            .overlay(Rectangle().fill(HIG.sep).frame(height: 0.5), alignment: .top)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 16)
+        .padding(.bottom, 2)
+        .background(HIG.card)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func metricCell(_ value: String, label: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(value)
+                .font(.system(size: 22, weight: .semibold))
+                .monospacedDigit()
+                .foregroundColor(HIG.label)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Text(label)
+                .font(.system(size: 12))
+                .foregroundColor(HIG.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var guardianCard: some View {
+        VStack(spacing: 0) {
+            toggleRow(icon: "bolt.fill", color: HIG.blue, title: "自动探测与自愈", key: "enabled", first: true)
+            toggleRow(icon: "shield.fill", color: HIG.green, title: "会话保活", key: "keepalive", first: false)
+            toggleRow(icon: "wifi", color: HIG.teal, title: "Wi‑Fi 链路重连", key: "wifi_reconnect", first: false)
+            toggleRow(icon: "bell.fill", color: HIG.indigo, title: "系统通知", key: "notify", first: false)
+        }
+        .background(HIG.card)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func toggleRow(icon: String, color: Color, title: String, key: String, first: Bool) -> some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(color)
+                    .frame(width: 30, height: 30)
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(.white)
+            }
+            Text(title)
+                .font(.system(size: 17))
+                .foregroundColor(HIG.label)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+            Spacer(minLength: 8)
+            Toggle("", isOn: configBoolBinding(key))
+                .labelsHidden()
+                .toggleStyle(SwitchToggleStyle(tint: HIG.green))
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 48)
+        .overlay(alignment: .top) {
+            if !first { rowDivider(inset: 58) }
+        }
+    }
+
+    private var accountCard: some View {
+        VStack(spacing: 0) {
+            kvRow("学号", accountName, first: true, mono: true)
+            kvRow("学校", schoolDisplayName, first: false)
+            kvRow("会话", sessionText, first: false, valueColor: sessionColor, weight: .medium)
+        }
+        .background(HIG.card)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    // MARK: - 设备页
+
+    private var devicesPage: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("设备")
+                    .font(.system(size: 33, weight: .bold))
+                    .tracking(-0.7)
+                    .foregroundColor(HIG.label)
+                Spacer(minLength: 0)
+                Button(action: {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        editing.toggle()
+                        if !editing { selectedIds.removeAll() }
+                    }
+                }) {
+                    Text(editing ? "完成" : "选择")
+                        .font(.system(size: 17))
+                        .foregroundColor(HIG.blue)
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 4)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.top, 4)
+            .padding(.horizontal, 4)
+            .padding(.bottom, 10)
+
+            sortBar
+
+            Text((searchText.isEmpty ? "在线与无感认证设备" : "搜索结果") + " · \(filteredDevices.count) 台")
+                .font(.system(size: 13))
+                .foregroundColor(HIG.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 4)
+                .padding(.bottom, 7)
+
+            if filteredDevices.isEmpty {
+                devicesEmptyCard
             } else {
-                sortKey = key
-                sortAscending = true
+                devicesCard
             }
-        } label: {
-            HStack(spacing: 3) {
-                Text(key.rawValue)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(active ? Theme.brand : .secondary)
-                Image(systemName: active ? (sortAscending ? "arrowtriangle.up.fill" : "arrowtriangle.down.fill") : "arrow.up.arrow.down")
-                    .font(.system(size: 8))
-                    .foregroundColor(active ? Theme.brand : .secondary.opacity(0.6))
+
+            if editing {
+                footNote("轻点行选择设备，再次轻点取消；批量操作在底部栏。")
             }
+        }
+    }
+
+    private var sortBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 0) {
+                ForEach(DeviceSortKey.allCases, id: \.self) { key in
+                    Button(action: { sortKey = key }) {
+                        Text(key.label)
+                            .font(.system(size: 13, weight: sortKey == key ? .semibold : .medium))
+                            .foregroundColor(HIG.label)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 30)
+                            .background(sortKey == key ? HIG.card : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .shadow(color: sortKey == key ? Color.black.opacity(0.12) : Color.clear, radius: 4, x: 0, y: 2)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(2)
+            .background(HIG.fill)
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+            Button(action: { sortAscending.toggle() }) {
+                Image(systemName: sortAscending ? "arrow.up" : "arrow.down")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(HIG.label)
+                    .frame(width: 34, height: 34)
+                    .background(HIG.fill)
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.bottom, 12)
+    }
+
+    private var devicesCard: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(filteredDevices.enumerated()), id: \.offset) { idx, d in
+                deviceRow(d, first: idx == 0)
+            }
+        }
+        .background(HIG.card)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var devicesEmptyCard: some View {
+        VStack(spacing: 10) {
+            Image(systemName: searchText.isEmpty ? "desktopcomputer" : "magnifyingglass")
+                .font(.system(size: 26, weight: .regular))
+                .foregroundColor(HIG.secondary)
+            Text(searchText.isEmpty ? "尚未同步在线设备" : "没有匹配的设备")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(HIG.label)
+            Text(searchText.isEmpty ? "导入自助服务会话后同步，或下拉刷新" : "换个设备名、IP 或 MAC 试试")
+                .font(.system(size: 15))
+                .foregroundColor(HIG.secondary)
+                .multilineTextAlignment(.center)
+            if searchText.isEmpty {
+                Button(action: { activeSheet = .importCookie }) {
+                    Text("导入会话")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 22)
+                        .frame(height: 40)
+                        .background(HIG.blue)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 30)
+        .padding(.horizontal, 16)
+        .background(HIG.card)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func deviceRow(_ d: [String: Any], first: Bool) -> some View {
+        let id = str(d["identifier"])
+        let picked = selectedIds.contains(id)
+        let name = deviceName(d)
+        let category = deviceCategory(d)
+        let isMab = category == "无感认证"
+        return Button(action: {
+            if editing {
+                withAnimation(.easeInOut(duration: 0.12)) {
+                    if picked { selectedIds.remove(id) } else { selectedIds.insert(id) }
+                }
+            } else {
+                menuDevice = d
+                showDeviceMenu = true
+            }
+        }) {
+            HStack(spacing: 11) {
+                if editing {
+                    ZStack {
+                        Circle()
+                            .fill(picked ? HIG.blue : Color.clear)
+                            .frame(width: 22, height: 22)
+                        Circle()
+                            .strokeBorder(picked ? HIG.blue : Color(red: 60 / 255, green: 60 / 255, blue: 67 / 255).opacity(0.34), lineWidth: 1.5)
+                            .frame(width: 22, height: 22)
+                        if picked {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundColor(.white)
+                        }
+                    }
+                }
+                ZStack {
+                    Circle()
+                        .fill(HIG.avatarBg)
+                        .frame(width: 36, height: 36)
+                    Image(systemName: isMab ? "wifi" : "desktopcomputer")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundColor(HIG.avatarFg)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name)
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundColor(HIG.label)
+                        .lineLimit(1)
+                    Text(id)
+                        .font(.system(size: 12.5, design: .monospaced))
+                        .foregroundColor(HIG.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(category)
+                        .font(.system(size: 12.5, weight: isMab ? .medium : .regular))
+                        .foregroundColor(isMab ? HIG.orange : HIG.secondary)
+                        .lineLimit(1)
+                    Text(shortTime(str(d["time"])))
+                        .font(.system(size: 12))
+                        .monospacedDigit()
+                        .foregroundColor(HIG.tertiary)
+                        .lineLimit(1)
+                }
+                if !editing {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(HIG.tertiary)
+                }
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, 14)
+            .padding(.vertical, 10)
+            .frame(minHeight: 60)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-
-    // MARK: - 配置登录页
-
-    private var settingsSection: some View {
-        let cfg = snapshot["config"] as? [String: Any] ?? [:]
-        let schools = snapshot["schools"] as? [[String: Any]] ?? []
-
-        return VStack(spacing: 12) {
-            sectionCard(title: "学校与校园网账号", icon: "building.columns") {
-                VStack(alignment: .leading, spacing: 10) {
-                    if !schools.isEmpty {
-                        HStack {
-                            Text("学校")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                            Spacer()
-                            Picker("学校", selection: $schoolId) {
-                                ForEach(schools.indices, id: \.self) { idx in
-                                    let s = schools[idx]
-                                    Text(s["name"] as? String ?? "学校")
-                                        .tag(s["id"] as? String ?? "")
-                                }
-                            }
-                            .pickerStyle(.menu)
-                        }
-                    }
-                    inputField("门户地址", text: $portal, placeholder: "http://eportal.hust.edu.cn/")
-                    inputField("校园网账号", text: $username, placeholder: "请输入学号")
-                    inputField("校园网密码", text: $password, placeholder: "请输入密码", secure: true)
-                    Button {
-                        login()
-                    } label: {
-                        Text("保存并登录")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 42)
-                            .background(Theme.brand)
-                            .foregroundColor(.white)
-                            .cornerRadius(10)
-                    }
-                }
-                .onAppear {
-                    if portal.isEmpty { portal = cfg["portal_base"] as? String ?? "" }
-                    if username.isEmpty { username = cfg["username"] as? String ?? "" }
-                    if password.isEmpty { password = cfg["password"] as? String ?? "" }
-                    if cookie.isEmpty { cookie = cfg["self_service_cookie"] as? String ?? "" }
-                    if schoolId.isEmpty { schoolId = cfg["school_id"] as? String ?? "" }
-                }
-            }
-
-            sectionCard(title: "自助服务会话（可选）", icon: "key.horizontal") {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("粘贴浏览器 Cookie（含 JSESSIONID），或获取统一身份认证图形验证码登录。")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    inputField("JSESSIONID=...", text: $cookie, placeholder: "Cookie")
-                    HStack(spacing: 8) {
-                        secondaryButton("导入 Cookie") { importCookie() }
-                        secondaryButton("获取验证码") { fetchCaptcha() }
-                    }
-                    if let img = captchaImage {
-                        Image(uiImage: img)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(maxHeight: 88)
-                            .cornerRadius(8)
-                        inputField("图形验证码", text: $captchaCode, placeholder: "输入 4 位字符")
-                        secondaryButton("验证码登录") { captchaLogin() }
-                    }
-                    if !captchaMsg.isEmpty {
-                        Text(captchaMsg)
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                    }
-                }
-            }
-
-            sectionCard(title: "后台刷新说明", icon: "battery.100") {
-                Text("iOS 通过 BGTaskScheduler 在后台周期性探测与续认证；受系统调度策略影响，建议将本应用加入快捷指令自动化以获得更高稳定性。")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+        .overlay(alignment: .top) {
+            if !first {
+                rowDivider(inset: editing ? 56 : 59)
             }
         }
+    }
+
+    private var menuTitle: String {
+        guard let d = menuDevice else { return "设备操作" }
+        let name = str(d["name"])
+        return name.isEmpty ? "设备操作" : name
+    }
+
+    @ViewBuilder
+    private func deviceMenuActions(_ d: [String: Any]) -> some View {
+        let id = str(d["identifier"])
+        let name = str(d["name"])
+        Button("设备改名") {
+            renameTarget = id
+            renameText = name
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                activeSheet = .rename
+            }
+        }
+        Button("取消无感认证") {
+            deviceAction("cancel_nosense", id, "")
+        }
+        Button("强制下线", role: .destructive) {
+            deviceAction("kick", id, "")
+        }
+        Button("取消", role: .cancel) {}
+    }
+
+    // MARK: - 配置页
+
+    private var configPage: some View {
+        VStack(spacing: 0) {
+            largeTitle("配置")
+            sectionTitle("校园网账号", top: 2)
+            accountFormCard
+            footNote("登录信息仅保存在本机应用沙盒，不会上传到任何服务器。")
+            primaryButton("保存并登录") { login() }
+            Button(action: { activeSheet = .importCookie }) {
+                Text("导入浏览器 Cookie…")
+                    .font(.system(size: 16))
+                    .foregroundColor(HIG.blue)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 13)
+                    .padding(.bottom, 2)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            sectionTitle("自助服务")
+            selfServiceCard
+
+            sectionTitle("统一身份认证 · 验证码辅助")
+            captchaCard
+
+            sectionTitle("后台刷新")
+            backgroundCard
+        }
+    }
+
+    private var accountFormCard: some View {
+        VStack(spacing: 0) {
+            fieldRow(label: "学号", text: $username, placeholder: "请输入学号", keyboard: .asciiCapable, secure: false, first: true)
+            fieldRow(label: "密码", text: $password, placeholder: "请输入密码", keyboard: .default, secure: true, first: false)
+            fieldRow(label: "门户地址", text: $portal, placeholder: "http://eportal.hust.edu.cn/", keyboard: .URL, secure: false, first: false)
+            schoolRow(first: false)
+        }
+        .background(HIG.card)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func fieldRow(label: String, text: Binding<String>, placeholder: String, keyboard: UIKeyboardType, secure: Bool, first: Bool) -> some View {
+        HStack(spacing: 12) {
+            Text(label)
+                .font(.system(size: 17))
+                .foregroundColor(HIG.label)
+                .frame(width: 76, alignment: .leading)
+            Group {
+                if secure {
+                    SecureField(placeholder, text: text)
+                } else {
+                    TextField(placeholder, text: text)
+                }
+            }
+            .font(.system(size: 17))
+            .foregroundColor(HIG.label)
+            .multilineTextAlignment(.trailing)
+            .keyboardType(keyboard)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 48)
+        .overlay(alignment: .top) {
+            if !first { rowDivider(inset: 16) }
+        }
+    }
+
+    private func schoolRow(first: Bool) -> some View {
+        HStack(spacing: 12) {
+            Text("学校")
+                .font(.system(size: 17))
+                .foregroundColor(HIG.label)
+                .frame(width: 76, alignment: .leading)
+            Spacer(minLength: 0)
+            if schools.isEmpty {
+                Text(schoolId.isEmpty ? "—" : schoolId)
+                    .font(.system(size: 17))
+                    .foregroundColor(HIG.secondary)
+            } else {
+                Picker("学校", selection: $schoolId) {
+                    ForEach(schools.indices, id: \.self) { idx in
+                        Text(schoolName(schools[idx])).tag(schoolKey(schools[idx]))
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 48)
+        .overlay(alignment: .top) {
+            if !first { rowDivider(inset: 16) }
+        }
+    }
+
+    private var selfServiceCard: some View {
+        let cfg = config
+        let imported = isCookieImported(cfg)
+        let cooldown = intValue(snapshot["cooldown_remaining_sec"])
+        return VStack(spacing: 0) {
+            kvRow("会话状态", imported ? "已导入" : "未导入", first: true, valueColor: imported ? HIG.green : HIG.secondary, weight: .medium)
+            kvRow("上次同步", lastDeviceSync.isEmpty ? "—" : lastDeviceSync, first: false)
+            if cooldown > 0 {
+                kvRow("认证冷却", "\(cooldown) 秒", first: false, valueColor: HIG.orange)
+            }
+        }
+        .background(HIG.card)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var captchaCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("使用统一身份认证账号与密码登录自助服务（可能与校园网 ePortal 密码不同）。图形验证码会自动合成 4 位字符，请本人识别后输入。")
+                .font(.system(size: 13))
+                .foregroundColor(HIG.secondary)
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                Button(action: { fetchCaptcha() }) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("获取验证码")
+                            .font(.system(size: 15, weight: .medium))
+                    }
+                    .foregroundColor(HIG.blue)
+                    .padding(.horizontal, 16)
+                    .frame(height: 36)
+                    .background(HIG.fill)
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                if !captchaMsg.isEmpty {
+                    Text(captchaMsg)
+                        .font(.system(size: 12.5))
+                        .foregroundColor(captchaMsg.contains("失败") || captchaMsg.contains("错误") ? HIG.red : HIG.secondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if let img = captchaImage {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: .infinity)
+                    .frame(maxHeight: 88)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                HStack(spacing: 10) {
+                    TextField("输入 4 位字符", text: $captchaCode)
+                        .font(.system(size: 17))
+                        .foregroundColor(HIG.label)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .padding(.horizontal, 12)
+                        .frame(height: 40)
+                        .background(HIG.fill)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    Button(action: { captchaLogin() }) {
+                        Text("验证码登录")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 16)
+                            .frame(height: 40)
+                            .background(HIG.blue)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(HIG.card)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var backgroundCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(HIG.green)
+                    .frame(width: 8, height: 8)
+                Text("后台守护任务已注册 · 约每 15 分钟一次")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundColor(HIG.label)
+            }
+            Text("iOS 通过 BGTaskScheduler 在后台周期性探测与续认证；受系统调度策略影响，建议将本应用加入快捷指令自动化以获得更高稳定性。")
+                .font(.system(size: 13))
+                .foregroundColor(HIG.secondary)
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(HIG.card)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     // MARK: - 日志页
 
-    private var logsSection: some View {
-        let state = snapshot["state"] as? [String: Any] ?? [:]
-        let logs = filteredLogs(from: state)
+    private var logsPage: some View {
+        let entries = logEntries()
+        return VStack(spacing: 0) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("日志")
+                    .font(.system(size: 33, weight: .bold))
+                    .tracking(-0.7)
+                    .foregroundColor(HIG.label)
+                Spacer(minLength: 0)
+                Button(action: { requestClearLogsAlert() }) {
+                    Text("清空")
+                        .font(.system(size: 17))
+                        .foregroundColor(HIG.red)
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 4)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.top, 4)
+            .padding(.horizontal, 4)
+            .padding(.bottom, 10)
 
-        return sectionCard(title: "运行日志 (\(logs.count))", icon: "doc.plaintext") {
-            if logs.isEmpty {
-                emptyHint(
-                    icon: "doc.text.magnifyingglass",
-                    title: searchText.isEmpty ? "暂无日志" : "没有包含「\(searchText)」的日志",
-                    subtitle: "系统运行轨迹将实时显示在此处。"
-                )
+            Text((searchText.isEmpty ? "最近活动" : "搜索结果") + " · \(entries.count) 条")
+                .font(.system(size: 13))
+                .foregroundColor(HIG.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 4)
+                .padding(.bottom, 7)
+
+            if entries.isEmpty {
+                VStack(spacing: 6) {
+                    Text(searchText.isEmpty ? "暂无运行日志" : "没有匹配的日志")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(HIG.label)
+                    Text(searchText.isEmpty ? "探测、自愈与设备操作记录会显示在这里" : "换个关键词试试")
+                        .font(.system(size: 15))
+                        .foregroundColor(HIG.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 34)
+                .padding(.horizontal, 16)
+                .background(HIG.card)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             } else {
-                VStack(alignment: .leading, spacing: 5) {
-                    ForEach(Array(logs.suffix(100).reversed().enumerated()), id: \.offset) { _, line in
-                        Text(line)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundColor(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.vertical, 2)
-                        Divider().opacity(0.35)
+                VStack(spacing: 0) {
+                    ForEach(Array(entries.enumerated()), id: \.offset) { idx, entry in
+                        logRow(entry, first: idx == 0)
                     }
                 }
+                .background(HIG.card)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
         }
     }
 
-    // MARK: - 3. Google Material 3 右下角悬浮按钮（FAB）
-
-    private var material3Fab: some View {
-        let icon: String
-        let label: String
-        switch selectedTab {
-        case .overview:
-            icon = "bolt.fill"
-            label = "立即探测"
-        case .devices:
-            icon = "plus"
-            label = "导入会话"
-        case .settings:
-            icon = "checkmark"
-            label = "保存登录"
-        case .logs:
-            icon = "arrow.clockwise"
-            label = "刷新日志"
+    private func logRow(_ entry: LogEntry, first: Bool) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(entry.time)
+                .font(.system(size: 12, design: .monospaced))
+                .monospacedDigit()
+                .foregroundColor(HIG.tertiary)
+                .padding(.top, 2)
+                .fixedSize()
+            Text(entry.message)
+                .font(.system(size: 14.5))
+                .foregroundColor(entry.color)
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
         }
-
-        return Button {
-            switch selectedTab {
-            case .overview: probe()
-            case .devices: activeSheet = .importCookie
-            case .settings: login()
-            case .logs: refresh()
-            }
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: icon)
-                    .font(.system(size: 18, weight: .semibold))
-                Text(label)
-                    .font(.system(size: 14, weight: .semibold))
-            }
-            .foregroundColor(Theme.m3FabContent)
-            .padding(.horizontal, 18)
-            .frame(height: 52)
-            .background(Theme.m3FabContainer)
-            .cornerRadius(16) // Material 3 标准 FAB 16dp 圆角矩形
-            .shadow(color: Color.black.opacity(0.16), radius: 10, x: 0, y: 5)
-            .overlay(
-                RoundedRectangle(cornerRadius: 16)
-                    .stroke(Theme.brand.opacity(0.14), lineWidth: 0.8)
-            )
+        .padding(.leading, 16)
+        .padding(.trailing, 14)
+        .padding(.vertical, 11)
+        .overlay(alignment: .top) {
+            if !first { rowDivider(inset: 16) }
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
     }
 
-    // MARK: - 4. Apple HIG 底部搜索栏（Capsule + Material + 清除 + 取消）
+    // MARK: - 底部搜索 / 批量栏 / 标签栏
 
-    private var higBottomSearchBar: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundColor(.secondary)
-
-                TextField(searchPlaceholder, text: $searchText)
-                    .font(.system(size: 15))
-                    .focused($searchFocused)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.search)
-
-                if !searchText.isEmpty {
-                    Button {
-                        searchText = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 15))
-                            .foregroundColor(.secondary)
-                    }
-                    .accessibilityLabel("清除搜索")
-                }
+    private var dock: some View {
+        VStack(spacing: 0) {
+            if selectedTab == .devices || selectedTab == .logs {
+                searchBar
             }
-            .padding(.horizontal, 14)
-            .frame(height: 44)
-            .background(.ultraThinMaterial)
-            .clipShape(Capsule())
-            .overlay(
-                Capsule()
-                    .stroke(searchFocused ? Theme.brand.opacity(0.55) : Theme.border, lineWidth: searchFocused ? 1.2 : 0.7)
-            )
-            .shadow(color: Color.black.opacity(0.06), radius: 6, x: 0, y: 2)
-
-            if searchFocused {
-                Button("取消") {
-                    searchText = ""
-                    searchFocused = false
-                }
-                .font(.system(size: 15, weight: .medium))
-                .foregroundColor(Theme.brand)
-                .transition(.move(edge: .trailing).combined(with: .opacity))
+            if selectedTab == .devices && editing {
+                batchBar
             }
+            tabBar
         }
-        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: searchFocused)
+        .background(
+            HIG.barBg.opacity(0.86)
+                .background(BlurView(style: .systemChromeMaterial))
+                .ignoresSafeArea(edges: .bottom)
+        )
     }
 
     private var searchPlaceholder: String {
-        switch selectedTab {
-        case .devices: return "搜索设备名、IP、MAC 或类型"
-        case .logs: return "搜索日志关键词"
-        default: return "搜索动态、设备或状态"
-        }
+        selectedTab == .devices ? "搜索设备名、IP 或 MAC" : "搜索日志关键词"
     }
 
-    // MARK: - 底部 Tab 导航
-
-    private var bottomTabBar: some View {
-        HStack(spacing: 0) {
-            ForEach(AppTab.allCases, id: \.self) { item in
-                let active = selectedTab == item
-                Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        selectedTab = item
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundColor(HIG.secondary)
+                TextField(searchPlaceholder, text: $searchText)
+                    .font(.system(size: 16))
+                    .foregroundColor(HIG.label)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .focused($searchFocused)
+                if !searchText.isEmpty {
+                    Button(action: { searchText = "" }) {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 16))
+                            .foregroundColor(HIG.tertiary)
                     }
-                } label: {
-                    VStack(spacing: 3) {
-                        ZStack {
-                            if active {
-                                Capsule()
-                                    .fill(Theme.m3FabContainer)
-                                    .frame(width: 52, height: 28)
-                            }
-                            Image(systemName: item.icon)
-                                .font(.system(size: 16, weight: active ? .semibold : .regular))
-                                .foregroundColor(active ? Theme.m3FabContent : .secondary)
-                        }
-                        Text(item.title)
-                            .font(.system(size: 10.5, weight: active ? .semibold : .regular))
-                            .foregroundColor(active ? .primary : .secondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 4)
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 38)
+            .background(Color.white.opacity(0.82))
+            .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 19, style: .continuous)
+                    .stroke(searchFocused ? HIG.blue.opacity(0.75) : Color.black.opacity(0.09), lineWidth: searchFocused ? 1.5 : 0.5)
+            )
+            if searchFocused || !searchText.isEmpty {
+                Button(action: {
+                    searchText = ""
+                    searchFocused = false
+                }) {
+                    Text("取消")
+                        .font(.system(size: 16))
+                        .foregroundColor(HIG.blue)
+                        .padding(.vertical, 4)
+                        .padding(.horizontal, 2)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.top, 4)
-        .background(.ultraThinMaterial)
-        .overlay(Divider().opacity(0.45), alignment: .top)
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
     }
 
-    // MARK: - 设备改名弹窗（兼容 iOS 15，不使用 Alert 内 TextField）
+    private var batchBar: some View {
+        HStack(spacing: 18) {
+            Text(selectedIds.isEmpty ? "选择设备" : "已选 \(selectedIds.count) 项")
+                .font(.system(size: 15))
+                .foregroundColor(HIG.secondary)
+            Spacer(minLength: 0)
+            Button(action: { requestBatchAlert("cancel_nosense") }) {
+                Text("取消无感")
+                    .font(.system(size: 16))
+                    .foregroundColor(selectedIds.isEmpty ? HIG.tertiary : HIG.blue)
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 2)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(selectedIds.isEmpty)
+            Button(action: { requestBatchAlert("kick") }) {
+                Text("下线")
+                    .font(.system(size: 16))
+                    .foregroundColor(selectedIds.isEmpty ? HIG.tertiary : HIG.red)
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 2)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(selectedIds.isEmpty)
+        }
+        .padding(.horizontal, 18)
+        .frame(height: 48)
+        .background(HIG.barBg.opacity(0.92))
+        .overlay(Rectangle().fill(HIG.sep).frame(height: 0.5), alignment: .top)
+    }
+
+    private var tabBar: some View {
+        HStack(spacing: 0) {
+            ForEach(AppTab.allCases, id: \.self) { tab in
+                Button(action: { selectTab(tab) }) {
+                    VStack(spacing: 3) {
+                        Image(systemName: selectedTab == tab ? tab.activeIcon : tab.icon)
+                            .font(.system(size: 20, weight: selectedTab == tab ? .semibold : .regular))
+                            .frame(height: 24)
+                        Text(tab.title)
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                    .foregroundColor(selectedTab == tab ? HIG.blue : HIG.gray)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 52)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .overlay(Rectangle().fill(HIG.sep).frame(height: 0.5), alignment: .top)
+    }
+
+    private var toastView: some View {
+        Text(toast)
+            .font(.system(size: 13.5, weight: .medium))
+            .foregroundColor(.white)
+            .multilineTextAlignment(.center)
+            .lineLimit(2)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .background(Color(red: 28 / 255, green: 28 / 255, blue: 30 / 255).opacity(0.92))
+            .clipShape(Capsule())
+    }
+
+    // MARK: - 通用组件
+
+    private func largeTitle(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 33, weight: .bold))
+            .tracking(-0.7)
+            .foregroundColor(HIG.label)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 4)
+            .padding(.bottom, 12)
+    }
+
+    private func sectionTitle(_ text: String, top: CGFloat = 18) -> some View {
+        Text(text)
+            .font(.system(size: 13))
+            .foregroundColor(HIG.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, top)
+            .padding(.bottom, 7)
+            .padding(.horizontal, 12)
+    }
+
+    private func footNote(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 12.5))
+            .foregroundColor(HIG.secondary)
+            .lineSpacing(2)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+    }
+
+    private func rowDivider(inset: CGFloat) -> some View {
+        Rectangle()
+            .fill(HIG.sep)
+            .frame(height: 0.5)
+            .padding(.leading, inset)
+    }
+
+    private func kvRow(_ key: String, _ value: String, first: Bool, valueColor: Color = HIG.secondary, mono: Bool = false, weight: Font.Weight = .regular) -> some View {
+        HStack(spacing: 12) {
+            Text(key)
+                .font(.system(size: 17))
+                .foregroundColor(HIG.label)
+            Spacer(minLength: 8)
+            Text(value)
+                .font(.system(size: mono ? 15 : 17, weight: weight, design: mono ? .monospaced : .default))
+                .foregroundColor(valueColor)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .multilineTextAlignment(.trailing)
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 48)
+        .overlay(alignment: .top) {
+            if !first { rowDivider(inset: 16) }
+        }
+    }
+
+    private func primaryButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 50)
+                .background(HIG.blue)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .padding(.top, 14)
+    }
+
+    private func makeAlert(_ item: AlertItem) -> Alert {
+        if item.destructive {
+            return Alert(
+                title: Text(item.title),
+                message: Text(item.message),
+                primaryButton: .destructive(Text(item.confirmTitle)) { item.onConfirm() },
+                secondaryButton: .cancel(Text("取消"))
+            )
+        }
+        return Alert(
+            title: Text(item.title),
+            message: Text(item.message),
+            primaryButton: .default(Text(item.confirmTitle)) { item.onConfirm() },
+            secondaryButton: .cancel(Text("取消"))
+        )
+    }
+
+    // MARK: - 弹层：导入 Cookie / 设备改名
+
+    private var importCookieSheet: some View {
+        NavigationView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("粘贴浏览器中自助服务（userself）的 Cookie，需包含 JSESSIONID。也可在「配置 → 统一身份认证」中通过图形验证码登录自动写入。")
+                    .font(.system(size: 13))
+                    .foregroundColor(HIG.secondary)
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                ZStack(alignment: .topLeading) {
+                    if cookie.isEmpty {
+                        Text("JSESSIONID=...")
+                            .font(.system(size: 15, design: .monospaced))
+                            .foregroundColor(HIG.tertiary)
+                            .padding(.horizontal, 16)
+                            .padding(.top, 16)
+                    }
+                    TextEditor(text: $cookie)
+                        .font(.system(size: 14, design: .monospaced))
+                        .frame(minHeight: 150)
+                        .padding(8)
+                        .background(HIG.bg)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                Button(action: { importCookie() }) {
+                    Text("导入 Cookie")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 50)
+                        .background(HIG.blue)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                Spacer(minLength: 0)
+            }
+            .padding(16)
+            .background(HIG.bg.ignoresSafeArea())
+            .navigationTitle("导入 Cookie")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { activeSheet = nil }
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
 
     private var renameSheet: some View {
         NavigationView {
             Form {
-                Section(header: Text("设备备注名"), footer: Text("将同步更新到校园网自助服务系统，最多 \(renameText.count)/20 字。")) {
-                    TextField("输入新的设备备注名", text: $renameText)
+                Section(header: Text("新的设备名称")) {
+                    TextField("请输入设备名", text: $renameText)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                }
+                if let id = renameTarget, !id.isEmpty {
+                    Section(header: Text("设备标识")) {
+                        Text(id)
+                            .font(.system(size: 14, design: .monospaced))
+                            .foregroundColor(HIG.secondary)
+                    }
                 }
             }
             .navigationTitle("设备改名")
@@ -903,196 +1243,249 @@ struct ContentView: View {
                 }
             }
         }
+        .navigationViewStyle(.stack)
     }
 
-    // MARK: - 导入 Cookie 弹窗
+    // MARK: - 数据取值与格式化
 
-    private var importCookieSheet: some View {
-        NavigationView {
-            Form {
-                Section(header: Text("自助服务会话 Cookie"), footer: Text("从浏览器开发者工具复制包含 JSESSIONID 的 Cookie，导入后即可查询并批量管理在线设备。")) {
-                    TextEditor(text: $cookie)
-                        .frame(minHeight: 120)
-                        .font(.system(size: 13, design: .monospaced))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
+    private var config: [String: Any] {
+        snapshot["config"] as? [String: Any] ?? [:]
+    }
+
+    private var stateDict: [String: Any] {
+        snapshot["state"] as? [String: Any] ?? [:]
+    }
+
+    private var schools: [[String: Any]] {
+        snapshot["schools"] as? [[String: Any]] ?? []
+    }
+
+    private var checks: Int { intValue(stateDict["checks"]) }
+    private var heals: Int { intValue(stateDict["heals"]) }
+
+    private func str(_ any: Any?) -> String {
+        if let s = any as? String { return s }
+        if let n = any as? NSNumber { return n.stringValue }
+        return ""
+    }
+
+    private func intValue(_ any: Any?) -> Int {
+        if let n = any as? NSNumber { return n.intValue }
+        if let s = any as? String { return Int(s) ?? 0 }
+        return 0
+    }
+
+    private func boolValue(_ any: Any?) -> Bool {
+        if let b = any as? Bool { return b }
+        if let n = any as? NSNumber { return n.boolValue }
+        if let s = any as? String { return s == "true" || s == "1" }
+        return false
+    }
+
+    private func configBoolBinding(_ key: String) -> Binding<Bool> {
+        Binding(
+            get: { boolValue(config[key]) },
+            set: { newValue in
+                let label = toggleLabel(key)
+                saveConfig(key, newValue, toast: "\(label)已\(newValue ? "开启" : "关闭")")
             }
-            .navigationTitle("导入会话")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { activeSheet = nil }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("导入") {
-                        activeSheet = nil
-                        importCookie()
-                    }
-                    .disabled(cookie.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
+        )
+    }
+
+    private func toggleLabel(_ key: String) -> String {
+        switch key {
+        case "enabled": return "自动探测与自愈"
+        case "keepalive": return "会话保活"
+        case "wifi_reconnect": return "Wi‑Fi 链路重连"
+        case "notify": return "系统通知"
+        default: return "配置"
         }
     }
 
-    // MARK: - 通用 UI 辅助组件
-
-    private func sectionCard<Content: View>(
-        title: String,
-        icon: String,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(Theme.brand)
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-            }
-            content()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(Theme.surface)
-        .cornerRadius(12)
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.border, lineWidth: 0.5))
+    private func isCookieImported(_ cfg: [String: Any]) -> Bool {
+        !str(cfg["self_service_cookie"]).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private func emptyHint(icon: String, title: String, subtitle: String) -> some View {
-        VStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.system(size: 26))
-                .foregroundColor(.secondary.opacity(0.7))
-            Text(title)
-                .font(.subheadline.weight(.medium))
-                .foregroundColor(.primary)
-            Text(subtitle)
-                .font(.caption)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 16)
+    private var accountName: String {
+        let name = str(config["username"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "未登录" : name
     }
 
-    private func infoRow(_ key: String, _ value: String, mono: Bool = false) -> some View {
-        HStack {
-            Text(key)
-                .font(.caption)
-                .foregroundColor(.secondary)
-            Spacer()
-            Text(value.isEmpty ? "—" : value)
-                .font(mono ? .caption.monospacedDigit() : .caption.weight(.medium))
-                .foregroundColor(.primary)
+    private func schoolKey(_ s: [String: Any]) -> String {
+        str(s["id"])
+    }
+
+    private func schoolName(_ s: [String: Any]) -> String {
+        let name = str(s["name"])
+        return name.isEmpty ? schoolKey(s) : name
+    }
+
+    private var schoolDisplayName: String {
+        let sid = str(config["school_id"])
+        if let hit = schools.first(where: { str($0["id"]) == sid }), !str(hit["name"]).isEmpty {
+            return str(hit["name"])
+        }
+        return sid.isEmpty ? "—" : sid
+    }
+
+    private var statusKey: String {
+        let raw = str(snapshot["status"]).lowercased()
+        if raw == "online" || raw == "portal" || raw == "linkdown" || raw == "unknown" {
+            return raw
+        }
+        let label = str(snapshot["status_label"])
+        if label == "在线" { return "online" }
+        if label == "需要认证" { return "portal" }
+        if label == "链路断开" { return "linkdown" }
+        return "unknown"
+    }
+
+    private var statusTitle: String {
+        switch statusKey {
+        case "online": return "已连接校园网"
+        case "portal": return "需要认证"
+        case "linkdown": return "链路断开"
+        default: return "待探测"
         }
     }
 
-    private func inputField(_ label: String, text: Binding<String>, placeholder: String, secure: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label)
-                .font(.caption)
-                .foregroundColor(.secondary)
-            Group {
-                if secure {
-                    SecureField(placeholder, text: text)
-                } else {
-                    TextField(placeholder, text: text)
-                }
-            }
-            .padding(.horizontal, 12)
-            .frame(height: 40)
-            .background(Theme.elevated)
-            .cornerRadius(8)
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.border, lineWidth: 0.5))
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
+    private var statusColor: Color {
+        switch statusKey {
+        case "online": return HIG.green
+        case "portal": return HIG.orange
+        case "linkdown": return HIG.red
+        default: return HIG.gray
         }
     }
 
-    private func secondaryButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .frame(maxWidth: .infinity, minHeight: 36)
-                .background(Theme.elevated)
-                .foregroundColor(.primary)
-                .cornerRadius(8)
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.border, lineWidth: 0.5))
+    private var sessionText: String {
+        switch statusKey {
+        case "online": return "有效"
+        case "portal": return "需要重新认证"
+        case "linkdown": return "不可达"
+        default: return "待探测"
         }
     }
 
-    private var toastBanner: some View {
-        Text(toast)
-            .font(.caption.weight(.medium))
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(Color.black.opacity(0.84))
-            .foregroundColor(.white)
-            .clipShape(Capsule())
-            .shadow(color: Color.black.opacity(0.2), radius: 8, y: 4)
-            .onAppear {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
-                    withAnimation { toast = "" }
-                }
-            }
+    private var sessionColor: Color {
+        switch statusKey {
+        case "online": return HIG.green
+        case "portal": return HIG.orange
+        case "linkdown": return HIG.red
+        default: return HIG.secondary
+        }
     }
 
-    // MARK: - 排序与搜索计算属性
-
-    private func deviceId(_ d: [String: Any]) -> String {
-        d["identifier"] as? String ?? ""
+    private var bannerSubtitle: String {
+        let detail = str(snapshot["detail"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let head = detail.isEmpty ? "尚未探测网络" : detail
+        let uptime = formatUptime(intValue(stateDict["uptime_sec"]))
+        if uptime.isEmpty { return head }
+        return "\(head) · 已稳定守护 \(uptime)"
     }
 
-    private func lastCheckText(_ raw: String?) -> String {
-        guard let raw, !raw.isEmpty else { return "—" }
-        return raw
+    private func formatUptime(_ seconds: Int) -> String {
+        guard seconds > 0 else { return "" }
+        let days = seconds / 86400
+        let hours = (seconds % 86400) / 3600
+        let minutes = (seconds % 3600) / 60
+        if days > 0 {
+            return hours > 0 ? "\(days) 天 \(hours) 小时" : "\(days) 天"
+        }
+        if hours > 0 {
+            return minutes > 0 ? "\(hours) 小时 \(minutes) 分" : "\(hours) 小时"
+        }
+        if minutes > 0 { return "\(minutes) 分钟" }
+        return "不足 1 分钟"
+    }
+
+    private func deviceName(_ d: [String: Any]) -> String {
+        let name = str(d["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty { return name }
+        let id = str(d["identifier"])
+        return id.isEmpty ? "未知设备" : id
+    }
+
+    private func deviceCategory(_ d: [String: Any]) -> String {
+        let category = str(d["category"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !category.isEmpty { return category }
+        return str(d["kind"]).lowercased() == "nosense" ? "无感认证" : "在线会话"
     }
 
     private func shortTime(_ raw: String) -> String {
-        if raw.count >= 16 {
-            return String(raw.suffix(8))
-        }
+        if raw.count >= 8 { return String(raw.suffix(8)) }
         return raw.isEmpty ? "—" : raw
     }
 
-    private var sortedFilteredDevices: [[String: Any]] {
+    private var filteredDevices: [[String: Any]] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let filtered = q.isEmpty ? devices : devices.filter { d in
-            let hay = [
-                d["name"] as? String ?? "",
-                d["identifier"] as? String ?? "",
-                d["mac"] as? String ?? "",
-                d["category"] as? String ?? "",
-                d["time"] as? String ?? ""
-            ].joined(separator: " ").lowercased()
+        let list: [[String: Any]] = q.isEmpty ? devices : devices.filter { d in
+            let hay = [str(d["name"]), str(d["identifier"]), str(d["mac"]), str(d["category"]), str(d["time"])]
+                .joined(separator: " ")
+                .lowercased()
             return hay.contains(q)
         }
-
-        return filtered.sorted { a, b in
-            let field: String
-            switch sortKey {
-            case .name: field = "name"
-            case .category: field = "category"
-            case .time: field = "time"
-            }
-            let va = (a[field] as? String ?? "").lowercased()
-            let vb = (b[field] as? String ?? "").lowercased()
+        let field = sortKey.rawValue
+        return list.sorted { a, b in
+            let va = str(a[field]).lowercased()
+            let vb = str(b[field]).lowercased()
+            if va == vb { return str(a["name"]) < str(b["name"]) }
             return sortAscending ? (va < vb) : (va > vb)
         }
     }
 
-    private func filteredLogs(from state: [String: Any]) -> [String] {
-        let logs = state["logs"] as? [String] ?? []
+    private func logEntries() -> [LogEntry] {
+        let raw = stateDict["logs"] as? [String] ?? []
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return logs }
-        return logs.filter { $0.lowercased().contains(q) }
+        let filtered = q.isEmpty ? raw : raw.filter { $0.lowercased().contains(q) }
+        let tail = Array(filtered.suffix(100))
+        var out: [LogEntry] = []
+        var idx = 0
+        for line in tail {
+            let parts = splitLog(line)
+            out.append(LogEntry(id: idx, time: parts.0, message: parts.1, level: logLevel(parts.1)))
+            idx += 1
+        }
+        return out.reversed()
     }
 
-    // MARK: - 业务调用
+    private func splitLog(_ line: String) -> (String, String) {
+        if line.hasPrefix("["), let end = line.firstIndex(of: "]") {
+            let time = String(line[line.index(after: line.startIndex)..<end])
+            let rest = line[line.index(after: end)...].trimmingCharacters(in: .whitespaces)
+            return (time.isEmpty ? "--:--:--" : time, rest.isEmpty ? line : rest)
+        }
+        return ("--:--:--", line)
+    }
+
+    private func logLevel(_ msg: String) -> LogLevel {
+        let lower = msg.lowercased()
+        if lower.contains("失败") || lower.contains("错误") || lower.contains("error") || lower.contains("拒绝") {
+            return .err
+        }
+        if lower.contains("暂停") || lower.contains("尚未") || lower.contains("未配置") || lower.contains("等待")
+            || lower.contains("冷却") || lower.contains("不可达") || lower.contains("断开") || lower.contains("拦截") {
+            return .warn
+        }
+        if lower.contains("成功") || lower.contains("完成") || lower.contains("恢复")
+            || lower.contains("已刷新") || lower.contains("已保存") || lower.contains("已导入") || lower.contains("保活") {
+            return .ok
+        }
+        return .normal
+    }
+
+    // MARK: - 反馈与后台执行
 
     private func showToast(_ msg: String) {
-        withAnimation { toast = msg }
+        let text = msg.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        toastWorkItem?.cancel()
+        withAnimation(.easeInOut(duration: 0.18)) { toast = text }
+        let work = DispatchWorkItem {
+            withAnimation(.easeInOut(duration: 0.2)) { toast = "" }
+        }
+        toastWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.9, execute: work)
     }
 
     private func runInBackground(_ work: @escaping () -> Void) {
@@ -1103,11 +1496,63 @@ struct ContentView: View {
         }
     }
 
+    // MARK: - 生命周期与表单
+
+    private func bootstrap() {
+        guard !didBootstrap else { return }
+        didBootstrap = true
+        if let ts = UserDefaults.standard.object(forKey: Self.lastSyncKey) as? Double, ts > 0 {
+            lastDeviceSync = clockText(Date(timeIntervalSince1970: ts))
+        }
+        refresh()
+    }
+
+    private func clockText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: date)
+    }
+
+    private func markDeviceSync() {
+        let now = Date()
+        lastDeviceSync = clockText(now)
+        UserDefaults.standard.set(now.timeIntervalSince1970, forKey: Self.lastSyncKey)
+    }
+
+    private func fillFormIfNeeded(from data: [String: Any]) {
+        let cfg = data["config"] as? [String: Any] ?? [:]
+        portal = str(cfg["portal_base"])
+        username = str(cfg["username"])
+        password = str(cfg["password"])
+        cookie = str(cfg["self_service_cookie"])
+        schoolId = str(cfg["school_id"])
+    }
+
+    private func applySnapshot(_ data: [String: Any], fillForm: Bool) {
+        snapshot = data
+        if fillForm {
+            fillFormIfNeeded(from: data)
+        }
+    }
+
+    private func autoLoadDevicesIfNeeded() {
+        guard !didAutoLoadDevices else { return }
+        guard isCookieImported(config) else { return }
+        didAutoLoadDevices = true
+        loadDevices(announce: false)
+    }
+
+    // MARK: - 业务调用
+
     private func refresh() {
         runInBackground {
             let resp = Core.shared.call("snapshot")
-            if resp["ok"] as? Bool == true, let data = resp["data"] as? [String: Any] {
-                DispatchQueue.main.async { snapshot = data }
+            DispatchQueue.main.async {
+                if resp["ok"] as? Bool == true, let data = resp["data"] as? [String: Any] {
+                    applySnapshot(data, fillForm: snapshot.isEmpty)
+                    autoLoadDevicesIfNeeded()
+                }
             }
         }
     }
@@ -1116,50 +1561,84 @@ struct ContentView: View {
         showToast("正在探测网络…")
         runInBackground {
             let resp = Core.shared.call("probe")
-            if resp["ok"] as? Bool == true, let data = resp["data"] as? [String: Any] {
-                let msg = data["action"] as? String ?? "探测完成"
-                DispatchQueue.main.async {
-                    snapshot = data
-                    showToast(msg)
+            DispatchQueue.main.async {
+                if resp["ok"] as? Bool == true, let data = resp["data"] as? [String: Any] {
+                    applySnapshot(data, fillForm: snapshot.isEmpty)
+                    let action = str(data["action"])
+                    showToast(action.isEmpty ? "探测完成" : action)
+                    autoLoadDevicesIfNeeded()
+                } else {
+                    let err = str(resp["error"])
+                    showToast(err.isEmpty ? "探测失败" : err)
                 }
-            } else {
-                DispatchQueue.main.async {
-                    showToast(resp["error"] as? String ?? "探测失败")
+            }
+        }
+    }
+
+    private func saveConfig(_ key: String, _ value: Any, toast label: String) {
+        var cfg = config
+        guard !cfg.isEmpty else {
+            showToast("尚未加载配置，请稍后重试")
+            return
+        }
+        cfg[key] = value
+        var snap = snapshot
+        snap["config"] = cfg
+        snapshot = snap
+        runInBackground {
+            let resp = Core.shared.call("save_config", cfg)
+            DispatchQueue.main.async {
+                if resp["ok"] as? Bool == true, let data = resp["data"] as? [String: Any] {
+                    applySnapshot(data, fillForm: false)
+                    showToast(label)
+                } else {
+                    let err = str(resp["error"])
+                    showToast(err.isEmpty ? "保存配置失败" : err)
+                    refresh()
                 }
             }
         }
     }
 
     private func login() {
+        let payload: [String: Any] = [
+            "portal_base": portal,
+            "username": username,
+            "password": password,
+            "school_id": schoolId
+        ]
         runInBackground {
-            let resp = Core.shared.call("login", [
-                "portal_base": portal,
-                "username": username,
-                "password": password,
-                "school_id": schoolId
-            ])
+            let resp = Core.shared.call("login", payload)
             DispatchQueue.main.async {
-                showToast(resp["ok"] as? Bool == true ? "已保存并尝试认证" : (resp["error"] as? String ?? "登录失败"))
-                refresh()
+                if resp["ok"] as? Bool == true, let data = resp["data"] as? [String: Any] {
+                    applySnapshot(data, fillForm: false)
+                    let action = str(data["action"])
+                    showToast(action.isEmpty ? "已保存并尝试认证" : action)
+                    autoLoadDevicesIfNeeded()
+                } else {
+                    let err = str(resp["error"])
+                    showToast(err.isEmpty ? "登录失败" : err)
+                }
             }
         }
     }
 
-    private func loadDevices() {
+    private func loadDevices(announce: Bool) {
+        if announce { showToast("正在同步在线设备…") }
         runInBackground {
             let resp = Core.shared.call("devices")
-            if resp["ok"] as? Bool == true,
-               let data = resp["data"] as? [String: Any],
-               let list = data["devices"] as? [[String: Any]] {
-                DispatchQueue.main.async {
+            DispatchQueue.main.async {
+                if resp["ok"] as? Bool == true,
+                   let data = resp["data"] as? [String: Any],
+                   let list = data["devices"] as? [[String: Any]] {
                     devices = list
-                    let valid = Set(list.map { deviceId($0) })
+                    let valid = Set(list.map { str($0["identifier"]) })
                     selectedIds = selectedIds.intersection(valid)
-                    showToast("已同步 \(list.count) 台设备")
-                }
-            } else {
-                DispatchQueue.main.async {
-                    showToast(resp["error"] as? String ?? "查询设备失败")
+                    markDeviceSync()
+                    if announce { showToast("已同步 \(list.count) 台设备") }
+                } else if announce {
+                    let err = str(resp["error"])
+                    showToast(err.isEmpty ? "查询设备失败" : err)
                 }
             }
         }
@@ -1173,15 +1652,34 @@ struct ContentView: View {
                 "new_name": name
             ])
             DispatchQueue.main.async {
-                let ok = resp["ok"] as? Bool == true
-                showToast(ok ? "操作成功" : (resp["error"] as? String ?? "操作失败"))
-                if ok { loadDevices() }
+                if resp["ok"] as? Bool == true {
+                    showToast("操作成功")
+                    loadDevices(announce: true)
+                } else {
+                    let err = str(resp["error"])
+                    showToast(err.isEmpty ? "操作失败" : err)
+                }
             }
         }
     }
 
+    private func requestBatchAlert(_ action: String) {
+        let n = selectedIds.count
+        guard n > 0 else { return }
+        let label = action == "kick" ? "强制下线" : "取消无感认证"
+        let item = AlertItem(
+            title: "确认批量操作",
+            message: "确定要对已选中的 \(n) 台设备执行「\(label)」吗？",
+            confirmTitle: "确认\(label)",
+            destructive: action == "kick",
+            onConfirm: { executeBatchAction(action) }
+        )
+        alertItem = item
+    }
+
     private func executeBatchAction(_ action: String) {
         let targets = Array(selectedIds)
+        guard !targets.isEmpty else { return }
         showToast("正在批量处理 \(targets.count) 台设备…")
         runInBackground {
             var okCount = 0
@@ -1196,7 +1694,7 @@ struct ContentView: View {
             DispatchQueue.main.async {
                 selectedIds.removeAll()
                 showToast("批量完成：成功 \(okCount) / \(targets.count)")
-                loadDevices()
+                loadDevices(announce: false)
             }
         }
     }
@@ -1205,9 +1703,14 @@ struct ContentView: View {
         runInBackground {
             let resp = Core.shared.call("import_cookie", ["cookie": cookie])
             DispatchQueue.main.async {
-                let ok = resp["ok"] as? Bool == true
-                showToast(ok ? "Cookie 已导入" : (resp["error"] as? String ?? "导入失败"))
-                if ok { refresh() }
+                if resp["ok"] as? Bool == true {
+                    showToast("Cookie 已导入")
+                    activeSheet = nil
+                    refresh()
+                } else {
+                    let err = str(resp["error"])
+                    showToast(err.isEmpty ? "导入失败" : err)
+                }
             }
         }
     }
@@ -1215,38 +1718,60 @@ struct ContentView: View {
     private func fetchCaptcha() {
         runInBackground {
             let resp = Core.shared.call("captcha_challenge")
-            if resp["ok"] as? Bool == true,
-               let data = resp["data"] as? [String: Any],
-               let b64 = data["image_base64"] as? String,
-               let raw = Data(base64Encoded: b64),
-               let img = UIImage(data: raw) {
-                let degraded = data["degraded"] as? Bool ?? false
-                DispatchQueue.main.async {
+            DispatchQueue.main.async {
+                if resp["ok"] as? Bool == true,
+                   let data = resp["data"] as? [String: Any],
+                   let b64 = data["image_base64"] as? String,
+                   let raw = Data(base64Encoded: b64),
+                   let img = UIImage(data: raw) {
+                    let degraded = boolValue(data["degraded"])
                     captchaImage = img
                     captchaMsg = degraded ? "已直连统一身份认证获取验证码" : "请输入图中 4 位字符"
-                }
-            } else {
-                DispatchQueue.main.async {
-                    showToast(resp["error"] as? String ?? "获取验证码失败")
+                } else {
+                    let err = str(resp["error"])
+                    showToast(err.isEmpty ? "获取验证码失败" : err)
                 }
             }
         }
     }
 
     private func captchaLogin() {
+        let code = captchaCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !code.isEmpty else {
+            showToast("请先输入图形验证码")
+            return
+        }
         runInBackground {
-            let resp = Core.shared.call("captcha_login", ["code": captchaCode])
+            let resp = Core.shared.call("captcha_login", ["code": code])
             DispatchQueue.main.async {
-                let ok = resp["ok"] as? Bool == true
-                showToast(ok ? "自助服务会话已导入" : (resp["error"] as? String ?? "登录失败"))
-                if ok {
+                if resp["ok"] as? Bool == true {
+                    showToast("自助服务会话已导入")
                     captchaImage = nil
                     captchaCode = ""
                     captchaMsg = ""
                     refresh()
+                } else {
+                    let err = str(resp["error"])
+                    showToast(err.isEmpty ? "登录失败" : err)
                 }
             }
         }
+    }
+
+    private func requestClearLogsAlert() {
+        let n = (stateDict["logs"] as? [String] ?? []).count
+        guard n > 0 else {
+            showToast("暂无日志可清空")
+            return
+        }
+        let item = AlertItem(
+            title: "清空运行日志",
+            message: "确定要清空全部 \(n) 条运行日志吗？此操作不可恢复。",
+            confirmTitle: "清空",
+            destructive: true,
+            onConfirm: { clearLogs() }
+        )
+        alertItem = item
     }
 
     private func clearLogs() {
@@ -1260,27 +1785,55 @@ struct ContentView: View {
     }
 
     private func prepareShareSummary() {
-        let state = snapshot["state"] as? [String: Any] ?? [:]
-        let status = snapshot["status_label"] as? String ?? "待探测"
-        let detail = snapshot["detail"] as? String ?? "暂无"
-        let checks = state["checks"] as? Int ?? 0
-        let heals = state["heals"] as? Int ?? 0
+        let uptime = formatUptime(intValue(stateDict["uptime_sec"]))
+        let detail = str(snapshot["detail"])
+        let cookieState = isCookieImported(config) ? "已导入" : "未导入"
         shareText = """
         校园网自愈守护 状态摘要
-        状态：\(status)（\(detail)）
+        状态：\(statusTitle)（\(detail.isEmpty ? "暂无" : detail)）
         统计：探测 \(checks) 次 · 自愈 \(heals) 次
         在线设备数：\(devices.count)
+        守护：\(boolValue(config["enabled"]) ? "已开启" : "已暂停") · 自助服务会话：\(cookieState)\(uptime.isEmpty ? "" : " · 已稳定守护 \(uptime)")
         """
         activeSheet = .share
     }
-}
 
-// MARK: - 系统分享面板封装
+    // MARK: - 下拉刷新（async 包装）
 
-private struct ActivityView: UIViewControllerRepresentable {
-    let items: [Any]
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    private func refreshAsync() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let resp = Core.shared.call("snapshot")
+                DispatchQueue.main.async {
+                    if resp["ok"] as? Bool == true, let data = resp["data"] as? [String: Any] {
+                        applySnapshot(data, fillForm: snapshot.isEmpty)
+                        autoLoadDevicesIfNeeded()
+                    }
+                    continuation.resume()
+                }
+            }
+        }
     }
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+
+    private func loadDevicesAsync() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let resp = Core.shared.call("devices")
+                DispatchQueue.main.async {
+                    if resp["ok"] as? Bool == true,
+                       let data = resp["data"] as? [String: Any],
+                       let list = data["devices"] as? [[String: Any]] {
+                        devices = list
+                        let valid = Set(list.map { str($0["identifier"]) })
+                        selectedIds = selectedIds.intersection(valid)
+                        markDeviceSync()
+                    } else {
+                        let err = str(resp["error"])
+                        showToast(err.isEmpty ? "查询设备失败" : err)
+                    }
+                    continuation.resume()
+                }
+            }
+        }
+    }
 }

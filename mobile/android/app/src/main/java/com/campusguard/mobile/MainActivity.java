@@ -4,11 +4,16 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.Editable;
@@ -20,34 +25,31 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.ArrayAdapter;
-import android.widget.CheckBox;
+import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
 /**
- * 校园网自愈守护 · Android 端
- * 设计规范融合：
- * - Apple HIG：底部胶囊搜索栏（实时过滤 + 一键清除）
- * - Google Material 3：右下角 16dp 大圆角悬浮操作按钮（FAB）+ Tonal 导航指示
- * - Microsoft Fluent 2：顶部工具栏（同步 / 导入 / 共享 / 更多）
- * - IBM Carbon：可排序复选框数据表格 + 上下文批量操作栏
+ * 校园网自愈守护 · Android 端（Material 3）
+ * 纯代码 View 构建：TopAppBar（普通 / 上下文）→ 搜索条（设备、日志）→ 内容区 → 扩展 FAB → 底部导航。
+ * 业务调用全部走 Core.call JSON 桥接，不在此处重写门户逻辑。
  */
 public class MainActivity extends Activity {
     private static final int TAB_OVERVIEW = 0;
@@ -55,55 +57,91 @@ public class MainActivity extends Activity {
     private static final int TAB_SETTINGS = 2;
     private static final int TAB_LOGS = 3;
 
-    // Color Tokens
-    private static final int C_CANVAS = Color.parseColor("#F4F6FA");
-    private static final int C_SURFACE = Color.WHITE;
-    private static final int C_ELEVATED = Color.parseColor("#EEF2F8");
-    private static final int C_BORDER = Color.parseColor("#DCE3EE");
-    private static final int C_BRAND = Color.parseColor("#0F62FE");
-    private static final int C_BRAND_SOFT = Color.parseColor("#E6F0FF");
-    private static final int C_M3_CONTAINER = Color.parseColor("#D3E3FD");
-    private static final int C_M3_ON_CONTAINER = Color.parseColor("#041E49");
-    private static final int C_TEXT = Color.parseColor("#0F172A");
-    private static final int C_TEXT_MUTED = Color.parseColor("#64748B");
-    private static final int C_ONLINE = Color.parseColor("#16A34A");
-    private static final int C_WARN = Color.parseColor("#EA580C");
-    private static final int C_DANGER = Color.parseColor("#DA1E28");
+    private static final String PREFS = "campusguard";
+    private static final String KEY_LAST_DEVICE_SYNC = "campusguard.last_device_sync";
+    private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
+    private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
+
+    // Material 3 色板（seed #006A6A）
+    private static final int C_PRIMARY = Color.parseColor("#006A6A");
+    private static final int C_ON_PRIMARY = Color.parseColor("#FFFFFF");
+    private static final int C_PRIMARY_CONTAINER = Color.parseColor("#9CF6F6");
+    private static final int C_ON_PRIMARY_CONTAINER = Color.parseColor("#002020");
+    private static final int C_SECONDARY_CONTAINER = Color.parseColor("#CCE8E7");
+    private static final int C_ON_SECONDARY_CONTAINER = Color.parseColor("#051F1F");
+    private static final int C_SURFACE = Color.parseColor("#F5FAF9");
+    private static final int C_ON_SURFACE = Color.parseColor("#171D1D");
+    private static final int C_SURFACE_LOW = Color.parseColor("#EFF5F4");
+    private static final int C_SURFACE_CONTAINER = Color.parseColor("#E9EFEE");
+    private static final int C_SURFACE_HIGH = Color.parseColor("#E3E9E8");
+    private static final int C_SURFACE_HIGHEST = Color.parseColor("#DDE4E3");
+    private static final int C_ON_SURFACE_VARIANT = Color.parseColor("#3F4948");
+    private static final int C_OUTLINE = Color.parseColor("#6F7978");
+    private static final int C_OUTLINE_VARIANT = Color.parseColor("#BEC8C7");
+    private static final int C_ERROR = Color.parseColor("#BA1A1A");
+    private static final int C_ERROR_CONTAINER = Color.parseColor("#FFDAD6");
+    private static final int C_ON_ERROR_CONTAINER = Color.parseColor("#410002");
+    private static final int C_SUCCESS = Color.parseColor("#1F6D3A");
+    private static final int C_WARN = Color.parseColor("#B26A00");
+    private static final int C_DOT_ONLINE = Color.parseColor("#007A5E");
 
     private int tab = TAB_OVERVIEW;
     private JSONObject snapshot = new JSONObject();
     private JSONObject devices = new JSONObject();
     private boolean serviceRunning = false;
 
-    // 搜索与表格状态
+    // 搜索、排序、选择
     private String searchQuery = "";
-    private String sortField = "name";
+    private String sortField = "time";
     private boolean sortAsc = true;
     private final Set<String> selectedIds = new HashSet<>();
+    private boolean searchFocused = false;
 
-    // UI 引用
-    private TextView statusBadge;
-    private TextView fabView;
+    // 壳层引用
+    private LinearLayout appBarHost;
+    private LinearLayout searchHost;
+    private LinearLayout searchBar;
+    private EditText searchInput;
+    private FrameLayout searchClear;
     private ScrollView contentScroll;
     private LinearLayout contentHost;
-    private LinearLayout tabBar;
-    private EditText searchInput;
-    private TextView clearSearchBtn;
+    private LinearLayout navHost;
+    private LinearLayout fabView;
+    private ImageView fabIcon;
+    private TextView fabLabel;
 
-    private EditText portalEdit, userEdit, pwdEdit, cookieEdit, captchaEdit;
-    private Spinner schoolSpin;
-    private ImageView captchaImage;
-    private TextView captchaMsg;
+    // 配置草稿：重绘时保留未提交的输入
+    private boolean draftLoaded = false;
+    private String dPortal = "";
+    private String dUser = "";
+    private String dPwd = "";
+    private String dCookie = "";
+    private String dCaptcha = "";
+    private String dSchoolId = "";
+    private Bitmap captchaBitmap;
+    private String captchaMsg = "";
+
+    private String lastDeviceSync = "";
+    private boolean autoDeviceLoadTried = false;
+
+    @FunctionalInterface
+    private interface CoreCall {
+        JSONObject apply(String payload) throws Exception;
+    }
+
+    // ---------- 生命周期 ----------
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Core.init(this);
+        lastDeviceSync = prefs().getString(KEY_LAST_DEVICE_SYNC, "");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1001);
         }
         buildShell();
+        renderAll();
         refresh();
     }
 
@@ -113,43 +151,49 @@ public class MainActivity extends Activity {
         refresh();
     }
 
-    // ---------- 样式与基础组件 ----------
-
-    private int dp(int v) {
-        return (int) (v * getResources().getDisplayMetrics().density);
+    private SharedPreferences prefs() {
+        return getSharedPreferences(PREFS, MODE_PRIVATE);
     }
 
-    private GradientDrawable roundRect(int fillColor, int radiusDp, int strokeColor, int strokePx) {
+    // ---------- 基础样式 ----------
+
+    private int dp(float v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    private GradientDrawable roundRect(int fillColor, float radiusDp, int strokeColor, float strokeDp) {
         GradientDrawable d = new GradientDrawable();
         d.setColor(fillColor);
         d.setCornerRadius(dp(radiusDp));
-        if (strokePx > 0) d.setStroke(strokePx, strokeColor);
+        if (strokeDp > 0f) d.setStroke(Math.max(1, dp(strokeDp)), strokeColor);
         return d;
     }
 
-    private LinearLayout vbox() {
-        LinearLayout l = new LinearLayout(this);
-        l.setOrientation(LinearLayout.VERTICAL);
-        return l;
+    private GradientDrawable circle(int fillColor) {
+        GradientDrawable d = new GradientDrawable();
+        d.setShape(GradientDrawable.OVAL);
+        d.setColor(fillColor);
+        return d;
     }
 
-    private LinearLayout hbox() {
-        LinearLayout l = new LinearLayout(this);
-        l.setOrientation(LinearLayout.HORIZONTAL);
-        l.setGravity(Gravity.CENTER_VERTICAL);
-        return l;
+    private Drawable ripple(Drawable content, int rippleColor) {
+        return new RippleDrawable(ColorStateList.valueOf(rippleColor), content, null);
     }
 
-    private TextView text(String s, float sp, int color, boolean bold) {
+    private Drawable circleRipple(int rippleColor) {
+        return new RippleDrawable(ColorStateList.valueOf(rippleColor), circle(Color.TRANSPARENT), circle(Color.WHITE));
+    }
+
+    private TextView tv(String s, float sp, int color, boolean medium) {
         TextView t = new TextView(this);
         t.setText(s);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         t.setTextColor(color);
-        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        if (medium) t.setTypeface(Typeface.DEFAULT_BOLD);
         return t;
     }
 
-    private TextView monoText(String s, float sp, int color) {
+    private TextView mono(String s, float sp, int color) {
         TextView t = new TextView(this);
         t.setText(s);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
@@ -158,187 +202,1189 @@ public class MainActivity extends Activity {
         return t;
     }
 
-    private LinearLayout card() {
-        LinearLayout c = vbox();
-        c.setBackground(roundRect(C_SURFACE, 12, C_BORDER, dp(1)));
-        c.setPadding(dp(14), dp(14), dp(14), dp(14));
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        p.topMargin = dp(10);
-        c.setLayoutParams(p);
-        return c;
+    private ImageView icon(int res, float sizeDp, int tint) {
+        ImageView iv = new ImageView(this);
+        iv.setImageResource(res);
+        iv.setImageTintList(ColorStateList.valueOf(tint));
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        return iv;
     }
 
-    private TextView toolbarBtn(String label, boolean primary, View.OnClickListener l) {
-        TextView b = text(label, 12.5f, primary ? Color.WHITE : C_TEXT, primary);
-        b.setGravity(Gravity.CENTER);
-        b.setPadding(dp(12), 0, dp(12), 0);
-        b.setBackground(roundRect(primary ? C_BRAND : C_SURFACE, 6, primary ? C_BRAND : C_BORDER, dp(1)));
-        b.setOnClickListener(l);
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(34));
-        p.rightMargin = dp(6);
-        b.setLayoutParams(p);
-        return b;
+    private ImageView iconButton(int res, float sizeDp, int tint, String desc, View.OnClickListener l) {
+        ImageView iv = icon(res, sizeDp, tint);
+        iv.setContentDescription(desc);
+        iv.setPadding(dp((44f - sizeDp) / 2f), dp((44f - sizeDp) / 2f), dp((44f - sizeDp) / 2f), dp((44f - sizeDp) / 2f));
+        iv.setBackground(circleRipple(Color.argb(26, 63, 73, 72)));
+        iv.setOnClickListener(l);
+        iv.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
+        return iv;
     }
 
-    private TextView actionBtn(String label, boolean primary, View.OnClickListener l) {
-        TextView b = text(label, 13f, primary ? Color.WHITE : C_TEXT, true);
-        b.setGravity(Gravity.CENTER);
-        b.setPadding(dp(14), dp(10), dp(14), dp(10));
-        b.setBackground(roundRect(primary ? C_BRAND : C_ELEVATED, 10, primary ? C_BRAND : C_BORDER, dp(1)));
-        b.setOnClickListener(l);
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        p.topMargin = dp(8);
-        b.setLayoutParams(p);
-        return b;
+    private void toast(String msg) {
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
     }
 
-    private EditText input(String hint, String value, boolean password) {
-        EditText e = new EditText(this);
-        e.setHint(hint);
-        e.setText(value == null ? "" : value);
-        e.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        e.setTextColor(C_TEXT);
-        e.setHintTextColor(C_TEXT_MUTED);
-        e.setSingleLine(true);
-        e.setPadding(dp(12), dp(10), dp(12), dp(10));
-        e.setBackground(roundRect(C_ELEVATED, 8, C_BORDER, dp(1)));
-        if (password) e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        p.topMargin = dp(8);
-        e.setLayoutParams(p);
-        return e;
-    }
-
-    // ---------- 主框架 ----------
+    // ---------- 壳层 ----------
 
     private void buildShell() {
         FrameLayout frame = new FrameLayout(this);
-        frame.setBackgroundColor(C_CANVAS);
+        frame.setBackgroundColor(C_SURFACE);
 
-        LinearLayout root = vbox();
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
 
-        // 顶部标题栏
-        LinearLayout topBar = hbox();
-        topBar.setPadding(dp(16), dp(14), dp(16), dp(8));
-        topBar.addView(text("校园网自愈守护", 19f, C_TEXT, true),
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        statusBadge = text("待探测", 11.5f, C_BRAND, true);
-        statusBadge.setPadding(dp(10), dp(4), dp(10), dp(4));
-        statusBadge.setBackground(roundRect(C_BRAND_SOFT, 12, C_BRAND_SOFT, 0));
-        topBar.addView(statusBadge);
-        root.addView(topBar);
+        appBarHost = new LinearLayout(this);
+        appBarHost.setOrientation(LinearLayout.VERTICAL);
+        root.addView(appBarHost, new LinearLayout.LayoutParams(MATCH, dp(60)));
 
-        // Microsoft Fluent 2 工具栏（同步 / 导入 / 共享 / 更多）
-        LinearLayout toolbar = hbox();
-        toolbar.setPadding(dp(16), 0, dp(16), dp(10));
-        toolbar.addView(toolbarBtn("↻ 同步", true, v -> {
-            if (tab == TAB_DEVICES) loadDevices();
-            else probeNow();
-        }));
-        View divider = new View(this);
-        divider.setBackgroundColor(C_BORDER);
-        LinearLayout.LayoutParams dpv = new LinearLayout.LayoutParams(dp(1), dp(18));
-        dpv.rightMargin = dp(6);
-        toolbar.addView(divider, dpv);
-        toolbar.addView(toolbarBtn("导入", false, v -> showImportDialog()));
-        toolbar.addView(toolbarBtn("共享", false, v -> shareSummary()));
-        View spacer = new View(this);
-        toolbar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
-        toolbar.addView(toolbarBtn("•••", false, v -> showMoreMenu()));
-        root.addView(toolbar);
+        searchHost = new LinearLayout(this);
+        searchHost.setOrientation(LinearLayout.VERTICAL);
+        searchHost.setBackgroundColor(C_SURFACE);
+        searchHost.setPadding(dp(16), dp(2), dp(16), dp(10));
+        searchHost.setVisibility(View.GONE);
+        buildSearchBar();
+        root.addView(searchHost, new LinearLayout.LayoutParams(MATCH, WRAP));
 
-        // 内容滚动区
         contentScroll = new ScrollView(this);
         contentScroll.setFillViewport(true);
-        contentHost = vbox();
-        contentHost.setPadding(dp(16), dp(2), dp(16), dp(140));
-        contentScroll.addView(contentHost);
-        root.addView(contentScroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        contentScroll.setBackgroundColor(C_SURFACE);
+        contentScroll.setVerticalScrollBarEnabled(false);
+        contentHost = new LinearLayout(this);
+        contentHost.setOrientation(LinearLayout.VERTICAL);
+        contentHost.setPadding(dp(16), dp(2), dp(16), dp(104));
+        contentScroll.addView(contentHost, new FrameLayout.LayoutParams(MATCH, WRAP));
+        root.addView(contentScroll, new LinearLayout.LayoutParams(MATCH, 0, 1f));
 
-        // 底部容器：Apple HIG 搜索栏 + Tab 导航
-        LinearLayout bottomDock = vbox();
-        bottomDock.setBackgroundColor(Color.parseColor("#F5FFFFFF"));
-        bottomDock.setPadding(dp(14), dp(8), dp(14), dp(6));
+        navHost = new LinearLayout(this);
+        navHost.setOrientation(LinearLayout.HORIZONTAL);
+        navHost.setGravity(Gravity.TOP);
+        navHost.setBackgroundColor(C_SURFACE_CONTAINER);
+        navHost.setPadding(dp(8), dp(10), dp(8), dp(8));
+        root.addView(navHost, new LinearLayout.LayoutParams(MATCH, dp(80)));
 
-        // Apple HIG 底部胶囊搜索框
-        LinearLayout searchPill = hbox();
-        searchPill.setBackground(roundRect(C_ELEVATED, 22, C_BORDER, dp(1)));
-        searchPill.setPadding(dp(14), 0, dp(10), 0);
-        searchPill.addView(text("⌕", 15f, C_TEXT_MUTED, false));
-        searchInput = new EditText(this);
-        searchInput.setHint("搜索设备、IP、MAC 或日志");
-        searchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        searchInput.setTextColor(C_TEXT);
-        searchInput.setHintTextColor(C_TEXT_MUTED);
-        searchInput.setBackground(null);
-        searchInput.setSingleLine(true);
-        searchInput.setPadding(dp(8), 0, dp(4), 0);
-        searchInput.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
-            @Override public void afterTextChanged(Editable s) {
-                searchQuery = s == null ? "" : s.toString().trim();
-                clearSearchBtn.setVisibility(searchQuery.isEmpty() ? View.GONE : View.VISIBLE);
-                // 配置页包含未保存的输入框，搜索时不重绘表单，避免输入丢失
-                if (tab != TAB_SETTINGS) renderContentOnly();
-            }
-        });
-        searchPill.addView(searchInput, new LinearLayout.LayoutParams(0, dp(42), 1f));
-        clearSearchBtn = text("✕", 13f, C_TEXT_MUTED, true);
-        clearSearchBtn.setPadding(dp(8), dp(6), dp(8), dp(6));
-        clearSearchBtn.setVisibility(View.GONE);
-        clearSearchBtn.setOnClickListener(v -> searchInput.setText(""));
-        searchPill.addView(clearSearchBtn);
-        bottomDock.addView(searchPill);
+        frame.addView(root, new FrameLayout.LayoutParams(MATCH, MATCH));
 
-        // 底部导航 Tab
-        tabBar = hbox();
-        tabBar.setPadding(0, dp(6), 0, dp(2));
-        bottomDock.addView(tabBar);
-
-        root.addView(bottomDock);
-        frame.addView(root, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        // Google Material 3 右下角大圆角悬浮操作按钮 (FAB)
-        fabView = text("＋ 探测", 13.5f, C_M3_ON_CONTAINER, true);
-        fabView.setGravity(Gravity.CENTER);
-        fabView.setPadding(dp(18), 0, dp(18), 0);
-        fabView.setBackground(roundRect(C_M3_CONTAINER, 16, Color.parseColor("#B6CEF8"), dp(1)));
+        // 扩展 FAB（primary-container，56dp 高，16dp 圆角）
+        fabView = new LinearLayout(this);
+        fabView.setOrientation(LinearLayout.HORIZONTAL);
+        fabView.setGravity(Gravity.CENTER_VERTICAL);
+        fabView.setPadding(dp(18), 0, dp(22), 0);
+        fabView.setBackground(ripple(roundRect(C_PRIMARY_CONTAINER, 16, 0, 0), Color.argb(40, 0, 32, 32)));
         fabView.setElevation(dp(6));
         fabView.setOnClickListener(v -> onFabClick());
-        FrameLayout.LayoutParams fabLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(52), Gravity.BOTTOM | Gravity.END);
+        fabIcon = icon(R.drawable.ic_bolt, 22, C_ON_PRIMARY_CONTAINER);
+        fabView.addView(fabIcon, new LinearLayout.LayoutParams(dp(22), dp(22)));
+        fabLabel = tv("", 15f, C_ON_PRIMARY_CONTAINER, true);
+        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        flp.leftMargin = dp(10);
+        fabView.addView(fabLabel, flp);
+        FrameLayout.LayoutParams fabLp = new FrameLayout.LayoutParams(WRAP, dp(56), Gravity.BOTTOM | Gravity.END);
         fabLp.rightMargin = dp(16);
-        fabLp.bottomMargin = dp(116);
+        fabLp.bottomMargin = dp(102);
         frame.addView(fabView, fabLp);
 
         setContentView(frame);
     }
 
-    private void onFabClick() {
+    private void buildSearchBar() {
+        searchBar = new LinearLayout(this);
+        searchBar.setOrientation(LinearLayout.HORIZONTAL);
+        searchBar.setGravity(Gravity.CENTER_VERTICAL);
+        searchBar.setPadding(dp(16), 0, dp(8), 0);
+        searchBar.setLayoutParams(new LinearLayout.LayoutParams(MATCH, dp(52)));
+
+        ImageView searchIcon = icon(R.drawable.ic_search, 22, C_ON_SURFACE_VARIANT);
+        searchBar.addView(searchIcon, new LinearLayout.LayoutParams(dp(22), dp(22)));
+
+        searchInput = new EditText(this);
+        searchInput.setBackground(null);
+        searchInput.setSingleLine(true);
+        searchInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        searchInput.setInputType(InputType.TYPE_CLASS_TEXT);
+        searchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        searchInput.setTextColor(C_ON_SURFACE);
+        searchInput.setHintTextColor(C_ON_SURFACE_VARIANT);
+        searchInput.setPadding(dp(10), 0, 0, 0);
+        searchInput.setIncludeFontPadding(false);
+        LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(0, MATCH, 1f);
+        inputLp.leftMargin = dp(10);
+        searchBar.addView(searchInput, inputLp);
+
+        searchClear = new FrameLayout(this);
+        ImageView clearIcon = icon(R.drawable.ic_close, 19, C_ON_SURFACE_VARIANT);
+        searchClear.addView(clearIcon, new FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER));
+        searchClear.setBackground(circleRipple(Color.argb(26, 63, 73, 72)));
+        searchClear.setContentDescription("清除搜索");
+        searchClear.setOnClickListener(v -> {
+            searchInput.setText("");
+            searchInput.requestFocus();
+        });
+        searchBar.addView(searchClear, new LinearLayout.LayoutParams(dp(36), dp(36)));
+
+        searchInput.setOnFocusChangeListener((v, hasFocus) -> {
+            searchFocused = hasFocus;
+            updateSearchStyle();
+        });
+        searchInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                String q = s == null ? "" : s.toString();
+                if (searchQuery.equals(q)) return;
+                searchQuery = q;
+                updateSearchStyle();
+                renderContentOnly();
+            }
+        });
+
+        searchHost.addView(searchBar);
+    }
+
+    private void updateSearchStyle() {
+        if (searchBar == null) return;
+        searchBar.setBackground(roundRect(searchFocused ? C_SURFACE_LOW : C_SURFACE_HIGH, 26,
+                searchFocused ? C_PRIMARY : 0, searchFocused ? 1.5f : 0f));
+        if (searchClear != null) searchClear.setVisibility(searchQuery.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    // ---------- 渲染：顶栏 / 搜索 / FAB / 导航 ----------
+
+    private String tabTitle() {
         switch (tab) {
-            case TAB_OVERVIEW -> probeNow();
-            case TAB_DEVICES -> showImportDialog();
-            case TAB_SETTINGS -> login();
-            case TAB_LOGS -> refresh();
+            case TAB_DEVICES: return "设备";
+            case TAB_SETTINGS: return "配置";
+            case TAB_LOGS: return "日志";
+            default: return "总览";
         }
     }
 
-    // ---------- 数据调用 ----------
-
-    @FunctionalInterface
-    private interface CoreCall {
-        JSONObject apply(String payload) throws Exception;
+    private void renderAll() {
+        renderTopBar();
+        renderSearchBar();
+        renderFab();
+        renderNav();
+        renderContentOnly();
     }
 
-    private void runAsync(CoreCall task, String payload,
-                          java.util.function.Consumer<JSONObject> onDone) {
+    private void renderTopBar() {
+        appBarHost.removeAllViews();
+        boolean contextual = tab == TAB_DEVICES && !selectedIds.isEmpty();
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        if (contextual) {
+            bar.setBackgroundColor(C_SURFACE_CONTAINER);
+            bar.setPadding(dp(4), 0, dp(4), 0);
+            bar.addView(iconButton(R.drawable.ic_back, 22, C_ON_PRIMARY_CONTAINER, "退出选择", v -> {
+                selectedIds.clear();
+                renderAll();
+            }));
+            TextView title = tv("已选 " + selectedIds.size() + " 项", 19f, C_ON_SURFACE, true);
+            title.setSingleLine(true);
+            title.setEllipsize(TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, WRAP, 1f);
+            tlp.leftMargin = dp(4);
+            bar.addView(title, tlp);
+            bar.addView(iconButton(R.drawable.ic_shield, 21, C_ON_PRIMARY_CONTAINER, "取消无感认证", v -> confirmBatch("cancel_nosense")));
+            bar.addView(iconButton(R.drawable.ic_power, 21, C_ERROR, "强制下线", v -> confirmBatch("kick")));
+        } else {
+            bar.setBackgroundColor(C_SURFACE);
+            bar.setPadding(dp(16), 0, dp(4), 0);
+            TextView title = tv(tabTitle(), 21f, C_ON_SURFACE, true);
+            title.setSingleLine(true);
+            bar.addView(title, new LinearLayout.LayoutParams(0, WRAP, 1f));
+            if (tab == TAB_DEVICES || tab == TAB_LOGS) {
+                bar.addView(iconButton(R.drawable.ic_refresh, 22, C_ON_SURFACE_VARIANT, "刷新", v -> onTopRefresh()));
+            } else {
+                bar.addView(iconButton(R.drawable.ic_more, 22, C_ON_SURFACE_VARIANT, "更多", v -> showMoreMenu()));
+            }
+        }
+        appBarHost.addView(bar, new LinearLayout.LayoutParams(MATCH, MATCH));
+    }
+
+    private void onTopRefresh() {
+        if (tab == TAB_DEVICES) loadDevices();
+        else refreshLogs();
+    }
+
+    private void renderSearchBar() {
+        boolean visible = tab == TAB_DEVICES || tab == TAB_LOGS;
+        searchHost.setVisibility(visible ? View.VISIBLE : View.GONE);
+        if (!visible) {
+            searchFocused = false;
+            return;
+        }
+        searchInput.setHint(tab == TAB_DEVICES ? "搜索设备名、IP 或 MAC" : "搜索日志关键词");
+        updateSearchStyle();
+    }
+
+    private void renderFab() {
+        boolean show = !(tab == TAB_DEVICES && !selectedIds.isEmpty());
+        fabView.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (!show) return;
+        int res;
+        String label;
+        switch (tab) {
+            case TAB_DEVICES: res = R.drawable.ic_import; label = "导入会话"; break;
+            case TAB_SETTINGS: res = R.drawable.ic_check; label = "保存登录"; break;
+            case TAB_LOGS: res = R.drawable.ic_refresh; label = "刷新日志"; break;
+            default: res = R.drawable.ic_bolt; label = "立即探测"; break;
+        }
+        fabIcon.setImageResource(res);
+        fabLabel.setText(label);
+    }
+
+    private void renderNav() {
+        navHost.removeAllViews();
+        int[] icons = {R.drawable.ic_home, R.drawable.ic_devices, R.drawable.ic_gear, R.drawable.ic_doc};
+        String[] labels = {"总览", "设备", "配置", "日志"};
+        for (int i = 0; i < labels.length; i++) {
+            final int idx = i;
+            boolean active = i == tab;
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setGravity(Gravity.CENTER_HORIZONTAL);
+            item.setContentDescription(labels[i]);
+            item.setBackground(ripple(roundRect(Color.TRANSPARENT, 16, 0, 0), Color.argb(24, 0, 106, 106)));
+            item.setOnClickListener(v -> switchTab(idx));
+
+            FrameLayout pill = new FrameLayout(this);
+            pill.setBackground(roundRect(active ? C_SECONDARY_CONTAINER : Color.TRANSPARENT, 16, 0, 0));
+            ImageView iv = icon(icons[i], 22, active ? C_ON_SECONDARY_CONTAINER : C_ON_SURFACE_VARIANT);
+            pill.addView(iv, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+            item.addView(pill, new LinearLayout.LayoutParams(dp(60), dp(32)));
+
+            TextView label = tv(labels[i], 12f, active ? C_ON_SECONDARY_CONTAINER : C_ON_SURFACE_VARIANT, active);
+            LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(WRAP, WRAP);
+            llp.topMargin = dp(4);
+            item.addView(label, llp);
+
+            navHost.addView(item, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        }
+    }
+
+    private void switchTab(int idx) {
+        tab = idx;
+        selectedIds.clear();
+        searchQuery = "";
+        if (searchInput != null) searchInput.setText("");
+        renderAll();
+        contentScroll.post(() -> contentScroll.scrollTo(0, 0));
+    }
+
+    private void onFabClick() {
+        switch (tab) {
+            case TAB_DEVICES: showImportDialog(); break;
+            case TAB_SETTINGS: login(); break;
+            case TAB_LOGS: refreshLogs(); break;
+            default: probeNow(); break;
+        }
+    }
+
+    private void renderContentOnly() {
+        int keep = contentScroll.getScrollY();
+        contentHost.removeAllViews();
+        switch (tab) {
+            case TAB_DEVICES: buildDevices(); break;
+            case TAB_SETTINGS: buildConfig(); break;
+            case TAB_LOGS: buildLogs(); break;
+            default: buildOverview(); break;
+        }
+        contentScroll.post(() -> contentScroll.scrollTo(0, keep));
+    }
+
+    // ---------- 数据辅助 ----------
+
+    private JSONObject state() {
+        return snapshot != null ? snapshot.optJSONObject("state") : null;
+    }
+
+    private JSONObject config() {
+        JSONObject c = snapshot != null ? snapshot.optJSONObject("config") : null;
+        return c != null ? c : new JSONObject();
+    }
+
+    private long stateLong(String key) {
+        JSONObject s = state();
+        return s != null ? s.optLong(key, 0L) : 0L;
+    }
+
+    private int deviceCount() {
+        JSONArray arr = devices != null ? devices.optJSONArray("devices") : null;
+        return arr != null ? arr.length() : 0;
+    }
+
+    private String statusKey() {
+        String s = snapshot != null ? snapshot.optString("status", "") : "";
+        if ("online".equals(s) || "portal".equals(s) || "linkdown".equals(s)) return s;
+        String label = snapshot != null ? snapshot.optString("status_label", "") : "";
+        if ("在线".equals(label)) return "online";
+        if ("需要认证".equals(label)) return "portal";
+        if ("断网".equals(label) || "链路断开".equals(label)) return "linkdown";
+        return "unknown";
+    }
+
+    private String statusTitle() {
+        switch (statusKey()) {
+            case "online": return "已连接校园网";
+            case "portal": return "需要认证";
+            case "linkdown": return "链路断开";
+            default: return "待探测";
+        }
+    }
+
+    private int statusColor() {
+        switch (statusKey()) {
+            case "online": return C_SUCCESS;
+            case "portal": return C_WARN;
+            case "linkdown": return C_ERROR;
+            default: return C_ON_SURFACE_VARIANT;
+        }
+    }
+
+    private int statusDotColor() {
+        switch (statusKey()) {
+            case "online": return C_DOT_ONLINE;
+            case "portal": return C_WARN;
+            case "linkdown": return C_ERROR;
+            default: return C_OUTLINE;
+        }
+    }
+
+    private String statusEyebrow() {
+        switch (statusKey()) {
+            case "online": return "已连接 · 校园网";
+            case "portal": return "待认证 · 被门户拦截";
+            case "linkdown": return "离线 · 链路不可达";
+            default: return "待探测 · 尚未检测";
+        }
+    }
+
+    private String formatUptime(long sec) {
+        if (sec < 60) return "不足 1 分钟";
+        long days = sec / 86400;
+        long hours = (sec % 86400) / 3600;
+        long mins = (sec % 3600) / 60;
+        StringBuilder sb = new StringBuilder();
+        if (days > 0) sb.append(days).append(" 天 ");
+        if (hours > 0) sb.append(hours).append(" 小时 ");
+        if (mins > 0 || sb.length() == 0) sb.append(mins).append(" 分");
+        return sb.toString().trim();
+    }
+
+    private String bannerSubtitle() {
+        String detail = snapshot != null ? snapshot.optString("detail", "") : "";
+        String d = detail.isEmpty() ? "尚未探测网络" : detail;
+        return d + " · 已稳定守护 " + formatUptime(stateLong("uptime_sec"));
+    }
+
+    private String accountValue(String key) {
+        JSONObject s = state();
+        JSONObject acc = s != null ? s.optJSONObject("account") : null;
+        return acc != null ? acc.optString(key, "") : "";
+    }
+
+    private boolean isCookieImported(JSONObject cfg) {
+        return cfg != null && !cfg.optString("self_service_cookie", "").trim().isEmpty();
+    }
+
+    private String sessionValue() {
+        JSONObject cfg = config();
+        switch (statusKey()) {
+            case "online": return "有效";
+            case "portal": return "需要重新认证";
+            case "linkdown": return "不可达";
+            default: return "待探测";
+        }
+    }
+
+    private int sessionColor() {
+        switch (statusKey()) {
+            case "online": return C_SUCCESS;
+            case "portal": return C_WARN;
+            case "linkdown": return C_ERROR;
+            default: return C_ON_SURFACE_VARIANT;
+        }
+    }
+
+    private String schoolName(String id) {
+        JSONArray schools = snapshot != null ? snapshot.optJSONArray("schools") : null;
+        if (schools != null && !TextUtils.isEmpty(id)) {
+            for (int i = 0; i < schools.length(); i++) {
+                JSONObject s = schools.optJSONObject(i);
+                if (s != null && id.equals(s.optString("id"))) return s.optString("name", id);
+            }
+        }
+        return "";
+    }
+
+    private String schoolPortal(String id) {
+        JSONArray schools = snapshot != null ? snapshot.optJSONArray("schools") : null;
+        if (schools != null && !TextUtils.isEmpty(id)) {
+            for (int i = 0; i < schools.length(); i++) {
+                JSONObject s = schools.optJSONObject(i);
+                if (s != null && id.equals(s.optString("id"))) return s.optString("portal_base", "");
+            }
+        }
+        return "";
+    }
+
+    // ---------- 总览页 ----------
+
+    private void buildOverview() {
+        JSONObject cfg = config();
+        JSONObject st = state();
+
+        // Hero 卡
+        LinearLayout hero = new LinearLayout(this);
+        hero.setOrientation(LinearLayout.VERTICAL);
+        hero.setBackground(roundRect(C_PRIMARY_CONTAINER, 24, 0, 0));
+        hero.setPadding(dp(20), dp(20), dp(20), dp(6));
+
+        LinearLayout eyebrow = new LinearLayout(this);
+        eyebrow.setOrientation(LinearLayout.HORIZONTAL);
+        eyebrow.setGravity(Gravity.CENTER_VERTICAL);
+        View dot = new View(this);
+        dot.setBackground(circle(statusDotColor()));
+        eyebrow.addView(dot, new LinearLayout.LayoutParams(dp(8), dp(8)));
+        TextView eb = tv(statusEyebrow(), 12.5f, Color.argb(209, 0, 32, 32), true);
+        LinearLayout.LayoutParams eblp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        eblp.leftMargin = dp(8);
+        eyebrow.addView(eb, eblp);
+        hero.addView(eyebrow);
+
+        TextView h3 = tv(statusTitle(), 28f, C_ON_PRIMARY_CONTAINER, true);
+        LinearLayout.LayoutParams h3lp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        h3lp.topMargin = dp(8);
+        hero.addView(h3, h3lp);
+
+        TextView sub = tv(bannerSubtitle(), 13.5f, Color.argb(199, 0, 32, 32), false);
+        sub.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        subLp.topMargin = dp(4);
+        hero.addView(sub, subLp);
+
+        // 指标行
+        LinearLayout metrics = new LinearLayout(this);
+        metrics.setOrientation(LinearLayout.HORIZONTAL);
+        metrics.setPadding(0, dp(12), 0, dp(14));
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        mlp.topMargin = dp(16);
+        addMetric(metrics, String.valueOf(stateLong("checks")), "探测次数", false);
+        addMetric(metrics, String.valueOf(deviceCount()), "在线设备", true);
+        addMetric(metrics, String.valueOf(stateLong("heals")), "自愈次数", true);
+        hero.addView(metrics, mlp);
+        contentHost.addView(hero, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        // 守护
+        contentHost.addView(sectionTitle("守护", "后台守护进程"));
+        LinearLayout guardList = new LinearLayout(this);
+        guardList.setOrientation(LinearLayout.VERTICAL);
+        guardList.addView(switchRow(cfg, "enabled", R.drawable.ic_bolt, "自动探测与自愈", "断线或被门户拦截时自动重新登录"));
+        guardList.addView(switchRow(cfg, "keepalive", R.drawable.ic_shield, "会话保活", "定时刷新在线会话，防止被下线"));
+        guardList.addView(switchRow(cfg, "wifi_reconnect", R.drawable.ic_wifi, "Wi‑Fi 链路重连", "弱信号或网关切换时自动恢复"));
+        guardList.addView(switchRow(cfg, "notify", R.drawable.ic_bell, "系统通知", "认证结果与异常状态提醒"));
+        contentHost.addView(guardList, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        // 账号
+        contentHost.addView(sectionTitle("账号", "自动续期"));
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(roundRect(C_SURFACE_LOW, 24, 0, 0));
+        card.setPadding(dp(8), dp(6), dp(8), dp(6));
+        String user = cfg.optString("username", "");
+        String school = schoolName(cfg.optString("school_id", ""));
+        String accName = accountValue("user_name");
+        addKv(card, "学号", user.isEmpty() ? (accName.isEmpty() ? "未配置" : accName) : user, C_ON_SURFACE, true);
+        addKv(card, "学校", school.isEmpty() ? "未选择" : school, C_ON_SURFACE, true);
+        addKv(card, "会话", sessionValue(), sessionColor(), true);
+        String ip = accountValue("user_ip");
+        if (!ip.isEmpty()) addKv(card, "IP 地址", ip, C_ON_SURFACE, false);
+        String pkg = accountValue("user_package");
+        if (!pkg.isEmpty()) addKv(card, "套餐", pkg, C_ON_SURFACE, false);
+        contentHost.addView(card, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        // 最近动态（真实日志尾部）
+        contentHost.addView(sectionTitle("最近动态", st != null ? "最新 " + Math.min(5, logLines().size()) + " 条" : "暂无"));
+        List<LogEntry> logs = logEntries(5);
+        if (logs.isEmpty()) {
+            LinearLayout empty = emptyView("暂无运行日志", "点击右下角「立即探测」后这里会出现记录");
+            contentHost.addView(empty, new LinearLayout.LayoutParams(MATCH, WRAP));
+        } else {
+            LinearLayout logCard = new LinearLayout(this);
+            logCard.setOrientation(LinearLayout.VERTICAL);
+            logCard.setBackground(roundRect(C_SURFACE_LOW, 24, 0, 0));
+            logCard.setPadding(dp(6), dp(2), dp(6), dp(2));
+            for (int i = 0; i < logs.size(); i++) {
+                logCard.addView(logRow(logs.get(i), i > 0));
+            }
+            contentHost.addView(logCard, new LinearLayout.LayoutParams(MATCH, WRAP));
+        }
+    }
+
+    private void addMetric(LinearLayout parent, String value, String label, boolean divider) {
+        FrameLayout wrap = new FrameLayout(this);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        if (divider) col.setPadding(dp(14), 0, 0, 0);
+        TextView v = tv(value, 20f, C_ON_PRIMARY_CONTAINER, true);
+        v.setSingleLine(true);
+        col.addView(v);
+        TextView l = tv(label, 12f, Color.argb(184, 0, 32, 32), false);
+        l.setSingleLine(true);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        llp.topMargin = dp(2);
+        col.addView(l, llp);
+        wrap.addView(col, new FrameLayout.LayoutParams(MATCH, WRAP));
+        if (divider) {
+            View line = new View(this);
+            line.setBackgroundColor(Color.argb(31, 0, 32, 32));
+            wrap.addView(line, new FrameLayout.LayoutParams(Math.max(1, dp(1)), MATCH, Gravity.START));
+        }
+        parent.addView(wrap, new LinearLayout.LayoutParams(0, WRAP, 1f));
+    }
+
+    private View switchRow(JSONObject cfg, String key, int iconRes, String title, String subtitle) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(64));
+        row.setPadding(dp(14), dp(10), dp(14), dp(10));
+
+        FrameLayout lead = new FrameLayout(this);
+        lead.setBackground(circle(C_SECONDARY_CONTAINER));
+        lead.addView(icon(iconRes, 21, C_ON_SECONDARY_CONTAINER), new FrameLayout.LayoutParams(dp(21), dp(21), Gravity.CENTER));
+        row.addView(lead, new LinearLayout.LayoutParams(dp(40), dp(40)));
+
+        LinearLayout txt = new LinearLayout(this);
+        txt.setOrientation(LinearLayout.VERTICAL);
+        TextView t1 = tv(title, 16f, C_ON_SURFACE, true);
+        t1.setSingleLine(true);
+        t1.setEllipsize(TextUtils.TruncateAt.END);
+        TextView t2 = tv(subtitle, 13f, C_ON_SURFACE_VARIANT, false);
+        t2.setSingleLine(true);
+        t2.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams t2lp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        t2lp.topMargin = dp(2);
+        txt.addView(t1);
+        txt.addView(t2, t2lp);
+        LinearLayout.LayoutParams txtLp = new LinearLayout.LayoutParams(0, WRAP, 1f);
+        txtLp.leftMargin = dp(14);
+        txtLp.rightMargin = dp(14);
+        row.addView(txt, txtLp);
+
+        M3SwitchView sw = new M3SwitchView(this);
+        sw.setChecked(cfg.optBoolean(key, false), false);
+        sw.setContentDescription(title);
+        sw.setOnCheckedChangeListener((view, isChecked) -> saveConfig(key, isChecked));
+        row.addView(sw, new LinearLayout.LayoutParams(dp(52), dp(32)));
+
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        rowLp.topMargin = dp(2);
+        row.setLayoutParams(rowLp);
+        return row;
+    }
+
+    private TextView addKv(LinearLayout card, String key, String value, int valueColor, boolean medium) {
+        boolean first = card.getChildCount() == 0;
+        if (!first) {
+            View line = new View(this);
+            line.setBackgroundColor(C_OUTLINE_VARIANT);
+            LinearLayout.LayoutParams lineLp = new LinearLayout.LayoutParams(MATCH, Math.max(1, dp(1)));
+            lineLp.leftMargin = dp(14);
+            lineLp.rightMargin = dp(14);
+            card.addView(line, lineLp);
+        }
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(14), dp(12), dp(14), dp(12));
+        TextView k = tv(key, 14.5f, C_ON_SURFACE_VARIANT, false);
+        row.addView(k, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        TextView v = tv(value == null || value.isEmpty() ? "—" : value, 14.5f, valueColor, medium);
+        v.setGravity(Gravity.END);
+        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        vlp.leftMargin = dp(16);
+        row.addView(v, vlp);
+        card.addView(row, new LinearLayout.LayoutParams(MATCH, WRAP));
+        return v;
+    }
+
+    private LinearLayout emptyView(String title, String sub) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(dp(16), dp(36), dp(16), dp(36));
+        TextView t = tv(title, 15f, C_ON_SURFACE, true);
+        t.setGravity(Gravity.CENTER);
+        box.addView(t);
+        TextView s = tv(sub, 14f, C_ON_SURFACE_VARIANT, false);
+        s.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        slp.topMargin = dp(4);
+        box.addView(s, slp);
+        return box;
+    }
+
+    // ---------- 设备页 ----------
+
+    private void buildDevices() {
+        List<JSONObject> rows = sortedDevices();
+
+        contentHost.addView(sectionTitle(searchQuery.isEmpty() ? "在线与无感设备" : "搜索结果", rows.size() + " 台"));
+        contentHost.addView(sortSeg());
+
+        if (rows.isEmpty()) {
+            if (searchQuery.isEmpty()) {
+                LinearLayout empty = emptyView("还没有设备数据", "导入浏览器会话后，可查看并管理在线与无感认证设备");
+                contentHost.addView(empty, new LinearLayout.LayoutParams(MATCH, WRAP));
+                View importBtn = filledButton("导入浏览器 Cookie", R.drawable.ic_import, false, v -> showImportDialog());
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(MATCH, dp(52));
+                blp.leftMargin = dp(32);
+                blp.rightMargin = dp(32);
+                blp.bottomMargin = dp(8);
+                contentHost.addView(importBtn, blp);
+            } else {
+                contentHost.addView(emptyView("没有匹配的设备", "换个设备名、IP 或 MAC 试试"), new LinearLayout.LayoutParams(MATCH, WRAP));
+            }
+            return;
+        }
+
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        for (int i = 0; i < rows.size(); i++) {
+            View row = deviceRow(rows.get(i));
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(MATCH, WRAP);
+            rlp.topMargin = dp(2);
+            list.addView(row, rlp);
+        }
+        contentHost.addView(list, new LinearLayout.LayoutParams(MATCH, WRAP));
+        View gap = new View(this);
+        contentHost.addView(gap, new LinearLayout.LayoutParams(MATCH, dp(8)));
+    }
+
+    private View sortSeg() {
+        String[] fields = {"name", "category", "time"};
+        String[] labels = {"名称", "类型", "时间"};
+        LinearLayout seg = new LinearLayout(this);
+        seg.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < fields.length; i++) {
+            final String field = fields[i];
+            boolean active = sortField.equals(field);
+            LinearLayout btn = new LinearLayout(this);
+            btn.setOrientation(LinearLayout.HORIZONTAL);
+            btn.setGravity(Gravity.CENTER);
+            btn.setMinimumHeight(dp(40));
+            btn.setClickable(true);
+            btn.setContentDescription("按" + labels[i] + "排序");
+            // 圆角仅外侧：用 GradientDrawable 单独设置外角
+            GradientDrawable segBg = new GradientDrawable();
+            segBg.setColor(active ? C_SECONDARY_CONTAINER : Color.TRANSPARENT);
+            segBg.setStroke(Math.max(1, dp(1)), C_OUTLINE);
+            float r = dp(20);
+            if (i == 0) segBg.setCornerRadii(new float[]{r, r, 0, 0, 0, 0, r, r});
+            else if (i == fields.length - 1) segBg.setCornerRadii(new float[]{0, 0, r, r, r, r, 0, 0});
+            btn.setBackground(segBg);
+            // 左邻为激活态时不画左分隔线
+            if (i > 0 && !(sortField.equals(fields[i - 1]))) {
+                View leftLine = new View(this);
+                leftLine.setBackgroundColor(active ? Color.TRANSPARENT : C_OUTLINE);
+                LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(Math.max(1, dp(1)), MATCH);
+                btn.addView(leftLine, llp);
+            }
+            if (active) {
+                ImageView arrow = icon(R.drawable.ic_back, 15, C_ON_SECONDARY_CONTAINER);
+                arrow.setRotation(sortAsc ? 90f : 270f);
+                btn.addView(arrow, new LinearLayout.LayoutParams(dp(15), dp(15)));
+            }
+            TextView label = tv(labels[i], 13.5f, active ? C_ON_SECONDARY_CONTAINER : C_ON_SURFACE, true);
+            label.setSingleLine(true);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(WRAP, WRAP);
+            if (active) tlp.leftMargin = dp(4);
+            btn.addView(label, tlp);
+            btn.setOnClickListener(v -> {
+                if (sortField.equals(field)) sortAsc = !sortAsc;
+                else {
+                    sortField = field;
+                    sortAsc = true;
+                }
+                renderContentOnly();
+            });
+            seg.addView(btn, new LinearLayout.LayoutParams(0, dp(40), 1f));
+        }
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        slp.leftMargin = dp(4);
+        slp.rightMargin = dp(4);
+        slp.bottomMargin = dp(10);
+        seg.setLayoutParams(slp);
+        return seg;
+    }
+
+    private View deviceRow(JSONObject d) {
+        String id = d.optString("identifier", "");
+        String name = d.optString("name", "");
+        String category = d.optString("category", "终端");
+        String time = d.optString("time", "");
+        boolean picked = selectedIds.contains(id);
+        boolean mab = category.contains("无感");
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(4), dp(4), dp(6), dp(4));
+        row.setBackground(ripple(roundRect(picked ? C_SECONDARY_CONTAINER : Color.TRANSPARENT, 20, 0, 0), Color.argb(24, 0, 106, 106)));
+        row.setContentDescription(name + "，" + (picked ? "已选中" : "未选中"));
+
+        // 勾选区 44dp + 20dp 方框
+        FrameLayout check = new FrameLayout(this);
+        FrameLayout box = new FrameLayout(this);
+        box.setBackground(picked ? roundRect(C_PRIMARY, 5, 0, 0) : roundRect(Color.TRANSPARENT, 5, C_ON_SURFACE_VARIANT, 2f));
+        if (picked) {
+            box.addView(icon(R.drawable.ic_check, 14, C_ON_PRIMARY), new FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER));
+        }
+        check.addView(box, new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
+        row.addView(check, new LinearLayout.LayoutParams(dp(44), dp(44)));
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(0, dp(8), 0, dp(8));
+        TextView n = tv(name.isEmpty() ? "未命名设备" : name, 15.5f, C_ON_SURFACE, true);
+        n.setSingleLine(true);
+        n.setEllipsize(TextUtils.TruncateAt.END);
+        TextView sub = mono(id, 12.5f, C_ON_SURFACE_VARIANT);
+        sub.setSingleLine(true);
+        sub.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        subLp.topMargin = dp(2);
+        body.addView(n);
+        body.addView(sub, subLp);
+        LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(0, WRAP, 1f);
+        bodyLp.leftMargin = dp(6);
+        bodyLp.rightMargin = dp(6);
+        row.addView(body, bodyLp);
+
+        // 类型 chip
+        TextView chip = tv(category, 11.5f, mab ? C_ON_PRIMARY_CONTAINER : C_ON_SURFACE_VARIANT, true);
+        chip.setSingleLine(true);
+        chip.setGravity(Gravity.CENTER);
+        chip.setBackground(roundRect(mab ? C_PRIMARY_CONTAINER : C_SURFACE_HIGH, 8, 0, 0));
+        chip.setPadding(dp(9), 0, dp(9), 0);
+        LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(WRAP, dp(24));
+        chipLp.leftMargin = dp(6);
+        row.addView(chip, chipLp);
+
+        // 时间
+        TextView tm = tv(time.isEmpty() ? "—" : time, 11.5f, C_ON_SURFACE_VARIANT, false);
+        tm.setSingleLine(true);
+        tm.setGravity(Gravity.END);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        tlp.leftMargin = dp(6);
+        tlp.rightMargin = dp(6);
+        row.addView(tm, tlp);
+
+        row.setOnClickListener(v -> {
+            if (selectedIds.contains(id)) selectedIds.remove(id);
+            else selectedIds.add(id);
+            renderTopBar();
+            renderFab();
+            renderContentOnly();
+        });
+        row.setOnLongClickListener(v -> {
+            showDeviceMenu(d);
+            return true;
+        });
+        return row;
+    }
+
+    private List<JSONObject> sortedDevices() {
+        List<JSONObject> out = new ArrayList<>();
+        JSONArray list = devices != null ? devices.optJSONArray("devices") : null;
+        if (list == null) return out;
+        String q = searchQuery.trim().toLowerCase(Locale.ROOT);
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject d = list.optJSONObject(i);
+            if (d == null) continue;
+            if (!q.isEmpty()) {
+                String hay = (d.optString("name") + " " + d.optString("identifier") + " "
+                        + d.optString("mac") + " " + d.optString("category") + " "
+                        + d.optString("time")).toLowerCase(Locale.ROOT);
+                if (!hay.contains(q)) continue;
+            }
+            out.add(d);
+        }
+        Collections.sort(out, (a, b) -> {
+            String va = a.optString(sortField, "").toLowerCase(Locale.ROOT);
+            String vb = b.optString(sortField, "").toLowerCase(Locale.ROOT);
+            if (va.equals(vb) && !"name".equals(sortField)) {
+                va = a.optString("name", "").toLowerCase(Locale.ROOT);
+                vb = b.optString("name", "").toLowerCase(Locale.ROOT);
+            }
+            int cmp = va.compareTo(vb);
+            return sortAsc ? cmp : -cmp;
+        });
+        return out;
+    }
+
+    // ---------- 配置页 ----------
+
+    private void buildConfig() {
+        JSONObject cfg = config();
+        if (!draftLoaded) {
+            fillDraftFromConfig(cfg);
+            draftLoaded = true;
+        }
+
+        contentHost.addView(sectionTitle("校园网账号", "仅保存在本机"));
+
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(4), dp(2), dp(4), dp(4));
+        form.addView(textField("学号", InputType.TYPE_CLASS_TEXT, "请输入学号", dUser, false, s -> dUser = s));
+        form.addView(textField("密码", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, "请输入密码", dPwd, false, s -> dPwd = s));
+        form.addView(textField("门户地址", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, "http://eportal.hust.edu.cn/", dPortal, false, s -> dPortal = s));
+
+        String schoolLabel = schoolName(dSchoolId);
+        form.addView(textField("学校", InputType.TYPE_CLASS_TEXT, "选择学校", schoolLabel.isEmpty() ? "未选择" : schoolLabel, true, s -> {}));
+        contentHost.addView(form, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(MATCH, dp(52));
+        blp.topMargin = dp(14);
+        contentHost.addView(filledButton("保存并登录", R.drawable.ic_lock, false, v -> login()), blp);
+
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(MATCH, dp(52));
+        tlp.topMargin = dp(10);
+        contentHost.addView(filledButton("导入浏览器 Cookie", R.drawable.ic_import, true, v -> showImportDialog()), tlp);
+
+        // 自助服务
+        boolean hasCookie = isCookieImported(cfg);
+        contentHost.addView(sectionTitle("自助服务", hasCookie ? "会话已导入" : "未导入会话"));
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(roundRect(C_SURFACE_LOW, 24, 0, 0));
+        card.setPadding(dp(8), dp(6), dp(8), dp(6));
+        addKv(card, "会话状态", sessionValue(), sessionColor(), true);
+        addKv(card, "上次同步", lastDeviceSync.isEmpty() ? "尚未同步" : lastDeviceSync, C_ON_SURFACE, true);
+        long cooldown = snapshot != null ? snapshot.optLong("cooldown_remaining_sec", 0L) : 0L;
+        addKv(card, "操作冷却", cooldown > 0 ? cooldown + " 秒" : "无", cooldown > 0 ? C_WARN : C_ON_SURFACE, true);
+        addKv(card, "Cookie", hasCookie ? "已导入" : "未导入", hasCookie ? C_SUCCESS : C_ON_SURFACE_VARIANT, true);
+        contentHost.addView(card, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        // 统一身份认证验证码
+        contentHost.addView(sectionTitle("统一身份认证", "验证码登录"));
+        LinearLayout cap = new LinearLayout(this);
+        cap.setOrientation(LinearLayout.VERTICAL);
+        cap.setPadding(dp(4), dp(2), dp(4), dp(4));
+        contentHost.addView(cap, new LinearLayout.LayoutParams(MATCH, WRAP));
+        LinearLayout capRow = new LinearLayout(this);
+        capRow.setOrientation(LinearLayout.HORIZONTAL);
+        capRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout capLeft = new LinearLayout(this);
+        capLeft.setOrientation(LinearLayout.VERTICAL);
+        if (captchaBitmap != null) {
+            ImageView img = new ImageView(this);
+            img.setImageBitmap(captchaBitmap);
+            img.setAdjustViewBounds(true);
+            img.setScaleType(ImageView.ScaleType.FIT_START);
+            LinearLayout.LayoutParams imgLp = new LinearLayout.LayoutParams(WRAP, dp(56));
+            imgLp.bottomMargin = dp(6);
+            capLeft.addView(img, imgLp);
+        }
+        capLeft.addView(textField("验证码", InputType.TYPE_CLASS_TEXT, "输入图中 4 位字符", dCaptcha, false, s -> dCaptcha = s));
+        if (!captchaMsg.isEmpty()) {
+            TextView msg = tv(captchaMsg, 12.5f, C_ON_SURFACE_VARIANT, false);
+            msg.setPadding(dp(12), dp(2), dp(12), dp(4));
+            capLeft.addView(msg);
+        }
+        capRow.addView(capLeft, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        TextView getCode = outlinedButton("获取验证码", v -> fetchCaptcha());
+        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(WRAP, dp(40));
+        glp.leftMargin = dp(8);
+        glp.rightMargin = dp(8);
+        capRow.addView(getCode, glp);
+        cap.addView(capRow, new LinearLayout.LayoutParams(MATCH, WRAP));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(MATCH, dp(52));
+        clp.topMargin = dp(10);
+        cap.addView(filledButton("验证码登录", R.drawable.ic_lock, true, v -> captchaLogin()), clp);
+
+        // 后台守护
+        contentHost.addView(sectionTitle("后台守护", serviceRunning ? "运行中" : "已停止"));
+        LinearLayout svc = new LinearLayout(this);
+        svc.setOrientation(LinearLayout.VERTICAL);
+        svc.setBackground(roundRect(C_SURFACE_LOW, 24, 0, 0));
+        svc.setPadding(dp(16), dp(14), dp(16), dp(16));
+        TextView svcSub = tv("开启后以常驻前台服务运行，定时探测并自愈；支持开机自启与通知栏状态。", 13f, C_ON_SURFACE_VARIANT, false);
+        svcSub.setLineSpacing(dp(2), 1f);
+        svc.addView(svcSub);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(MATCH, dp(52));
+        slp.topMargin = dp(12);
+        svc.addView(filledButton(serviceRunning ? "停止后台守护" : "启动后台守护", R.drawable.ic_power, !serviceRunning, v -> toggleService()), slp);
+        contentHost.addView(svc, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        TextView foot = tv("登录信息仅保存在本机应用沙盒，不会上传到任何服务器。", 12.5f, C_ON_SURFACE_VARIANT, false);
+        foot.setPadding(dp(8), dp(14), dp(8), dp(4));
+        contentHost.addView(foot);
+    }
+
+    private void fillDraftFromConfig(JSONObject cfg) {
+        if (cfg == null) return;
+        dPortal = cfg.optString("portal_base", "");
+        dUser = cfg.optString("username", "");
+        dPwd = cfg.optString("password", "");
+        dCookie = cfg.optString("self_service_cookie", "");
+        dSchoolId = cfg.optString("school_id", "");
+    }
+
+    private interface TextSetter {
+        void set(String value);
+    }
+
+    /** M3 文本框：12.5sp 标签 + 54dp 圆角 16 框 + 1.5dp 底部描边；只读样式用于下拉选择。 */
+    private View textField(String label, int inputType, String hint, String value, boolean picker, TextSetter setter) {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(dp(4), dp(6), dp(4), dp(4));
+
+        TextView lab = tv(label, 12.5f, C_ON_SURFACE_VARIANT, false);
+        lab.setPadding(dp(12), 0, dp(12), dp(4));
+        wrap.addView(lab);
+
+        FrameLayout box = new FrameLayout(this);
+        box.setBackground(roundRect(C_SURFACE_HIGH, 16, 0, 0));
+        View line = new View(this);
+        line.setBackgroundColor(C_OUTLINE);
+        FrameLayout.LayoutParams lineLp = new FrameLayout.LayoutParams(MATCH, Math.max(1, dp(1.5f)), Gravity.BOTTOM);
+
+        EditText input = new EditText(this);
+        input.setBackground(null);
+        input.setSingleLine(true);
+        input.setInputType(inputType);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+        input.setTextColor(C_ON_SURFACE);
+        input.setHintTextColor(Color.argb(199, 63, 73, 72));
+        input.setHint(hint);
+        input.setText(value == null ? "" : value);
+        input.setPadding(dp(16), 0, dp(16), 0);
+        input.setIncludeFontPadding(false);
+        input.setFocusable(!picker);
+        input.setCursorVisible(!picker);
+        input.setFocusableInTouchMode(!picker);
+        if (picker) input.setKeyListener(null);
+        if ((inputType & InputType.TYPE_TEXT_VARIATION_URI) != 0) {
+            input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+            input.setImeOptions(EditorInfo.IME_ACTION_NEXT);
+        }
+        box.addView(input, new FrameLayout.LayoutParams(MATCH, MATCH));
+        // 底部线覆盖在输入框之上
+        box.addView(line, lineLp);
+
+        input.setOnFocusChangeListener((v, hasFocus) -> {
+            if (picker) return;
+            box.setBackground(roundRect(hasFocus ? C_SURFACE_LOW : C_SURFACE_HIGH, 16, 0, 0));
+            line.setBackgroundColor(hasFocus ? C_PRIMARY : C_OUTLINE);
+        });
+        if (!picker) {
+            input.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                @Override public void afterTextChanged(Editable s) {
+                    setter.set(s == null ? "" : s.toString());
+                }
+            });
+        } else {
+            box.setOnClickListener(v -> pickSchool());
+            input.setOnClickListener(v -> pickSchool());
+            input.setCursorVisible(false);
+        }
+        wrap.addView(box, new LinearLayout.LayoutParams(MATCH, dp(54)));
+        return wrap;
+    }
+
+    private void pickSchool() {
+        JSONArray schools = snapshot != null ? snapshot.optJSONArray("schools") : null;
+        if (schools == null || schools.length() == 0) {
+            toast("暂无可选学校");
+            return;
+        }
+        final String[] ids = new String[schools.length()];
+        final String[] names = new String[schools.length()];
+        int checked = -1;
+        for (int i = 0; i < schools.length(); i++) {
+            JSONObject s = schools.optJSONObject(i);
+            ids[i] = s != null ? s.optString("id") : "";
+            names[i] = s != null ? s.optString("name") : "学校";
+            if (ids[i].equals(dSchoolId)) checked = i;
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("选择学校")
+                .setSingleChoiceItems(names, checked, (d, which) -> {
+                    dSchoolId = ids[which];
+                    String portal = schoolPortal(ids[which]);
+                    if (!TextUtils.isEmpty(portal)) dPortal = portal;
+                    d.dismiss();
+                    renderContentOnly();
+                })
+                .setNegativeButton("取消", null);
+        b.show();
+    }
+
+    private View filledButton(String label, int iconRes, boolean tonal, View.OnClickListener l) {
+        int bgColor = tonal ? C_SECONDARY_CONTAINER : C_PRIMARY;
+        int fgColor = tonal ? C_ON_SECONDARY_CONTAINER : C_ON_PRIMARY;
+        LinearLayout btn = new LinearLayout(this);
+        btn.setOrientation(LinearLayout.HORIZONTAL);
+        btn.setGravity(Gravity.CENTER);
+        btn.setMinimumHeight(dp(52));
+        btn.setPadding(dp(20), 0, dp(20), 0);
+        btn.setBackground(ripple(roundRect(bgColor, 26, 0, 0), Color.argb(46, fgColor)));
+        btn.setContentDescription(label);
+        btn.addView(icon(iconRes, 18, fgColor), new LinearLayout.LayoutParams(dp(18), dp(18)));
+        TextView t = tv(label, 15f, fgColor, true);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        tlp.leftMargin = dp(8);
+        btn.addView(t, tlp);
+        btn.setOnClickListener(l);
+        return btn;
+    }
+
+    private TextView outlinedButton(String label, View.OnClickListener l) {
+        TextView b = tv(label, 14f, C_PRIMARY, true);
+        b.setSingleLine(true);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(20), 0, dp(20), 0);
+        b.setBackground(ripple(roundRect(Color.TRANSPARENT, 20, C_OUTLINE, 1f), Color.argb(20, 0, 106, 106)));
+        b.setOnClickListener(l);
+        return b;
+    }
+
+    // ---------- 日志页 ----------
+
+    private static final class LogEntry {
+        final String time;
+        final String message;
+        final String level;
+        LogEntry(String time, String message, String level) {
+            this.time = time;
+            this.message = message;
+            this.level = level;
+        }
+    }
+
+    private List<String> logLines() {
+        List<String> out = new ArrayList<>();
+        JSONObject s = state();
+        JSONArray logs = s != null ? s.optJSONArray("logs") : null;
+        if (logs == null) return out;
+        for (int i = 0; i < logs.length(); i++) {
+            String line = logs.optString(i, "");
+            if (!line.isEmpty()) out.add(line);
+        }
+        return out;
+    }
+
+    private List<LogEntry> logEntries(int limit) {
+        List<String> raw = logLines();
+        String q = searchQuery.trim().toLowerCase(Locale.ROOT);
+        List<String> filtered = new ArrayList<>();
+        for (String line : raw) {
+            if (q.isEmpty() || line.toLowerCase(Locale.ROOT).contains(q)) filtered.add(line);
+        }
+        int from = Math.max(0, filtered.size() - limit);
+        List<String> tail = filtered.subList(from, filtered.size());
+        List<LogEntry> out = new ArrayList<>();
+        for (String line : tail) {
+            String[] parts = splitLog(line);
+            out.add(new LogEntry(parts[0], parts[1], logLevel(parts[1])));
+        }
+        Collections.reverse(out);
+        return out;
+    }
+
+    private String[] splitLog(String line) {
+        if (line != null && line.startsWith("[")) {
+            int end = line.indexOf(']');
+            if (end > 1) {
+                String t = line.substring(1, end).trim();
+                String m = line.substring(end + 1).trim();
+                return new String[]{t, m.isEmpty() ? line : m};
+            }
+        }
+        return new String[]{"", line == null ? "" : line};
+    }
+
+    private String logLevel(String msg) {
+        String m = msg == null ? "" : msg.toLowerCase(Locale.ROOT);
+        if (m.contains("失败") || m.contains("错误") || m.contains("error") || m.contains("拒绝")) return "err";
+        if (m.contains("暂停") || m.contains("尚未") || m.contains("未配置") || m.contains("等待")
+                || m.contains("冷却") || m.contains("不可达") || m.contains("断开") || m.contains("拦截")) return "warn";
+        if (m.contains("成功") || m.contains("完成") || m.contains("恢复") || m.contains("已刷新")
+                || m.contains("已保存") || m.contains("已导入") || m.contains("保活")) return "ok";
+        return "normal";
+    }
+
+    private View logRow(LogEntry e, boolean divider) {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        if (divider) {
+            View line = new View(this);
+            line.setBackgroundColor(C_OUTLINE_VARIANT);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, Math.max(1, dp(1)));
+            lp.leftMargin = dp(14);
+            lp.rightMargin = dp(14);
+            wrap.addView(line, lp);
+        }
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(dp(14), dp(13), dp(14), dp(13));
+
+        int dotColor = C_PRIMARY;
+        if ("warn".equals(e.level)) dotColor = C_WARN;
+        else if ("err".equals(e.level)) dotColor = C_ERROR;
+        View dot = new View(this);
+        dot.setBackground(circle(dotColor));
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(8), dp(8));
+        dlp.topMargin = dp(6);
+        row.addView(dot, dlp);
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        if (!e.time.isEmpty()) {
+            TextView t = mono(e.time, 11.5f, C_ON_SURFACE_VARIANT);
+            body.addView(t);
+        }
+        TextView m = tv(e.message, 13.5f, C_ON_SURFACE, false);
+        m.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        if (!e.time.isEmpty()) mlp.topMargin = dp(2);
+        body.addView(m, mlp);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, WRAP, 1f);
+        blp.leftMargin = dp(12);
+        row.addView(body, blp);
+        wrap.addView(row, new LinearLayout.LayoutParams(MATCH, WRAP));
+        return wrap;
+    }
+
+    private void buildLogs() {
+        List<LogEntry> entries = logEntries(100);
+        contentHost.addView(sectionTitle(searchQuery.isEmpty() ? "最近活动" : "搜索结果", entries.size() + " 条"));
+        if (entries.isEmpty()) {
+            contentHost.addView(emptyView("没有匹配的日志", "换个关键词试试"), new LinearLayout.LayoutParams(MATCH, WRAP));
+            return;
+        }
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(roundRect(C_SURFACE_LOW, 24, 0, 0));
+        card.setPadding(dp(6), dp(2), dp(6), dp(2));
+        for (int i = 0; i < entries.size(); i++) {
+            card.addView(logRow(entries.get(i), i > 0), new LinearLayout.LayoutParams(MATCH, WRAP));
+        }
+        contentHost.addView(card, new LinearLayout.LayoutParams(MATCH, WRAP));
+        View gap = new View(this);
+        contentHost.addView(gap, new LinearLayout.LayoutParams(MATCH, dp(8)));
+    }
+
+    // ---------- 业务调用 ----------
+
+    private void runAsync(CoreCall task, String payload, java.util.function.Consumer<JSONObject> onDone) {
         new Thread(() -> {
             JSONObject result;
             try {
@@ -355,337 +1401,140 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    private void applySnapshot(JSONObject data) {
+        if (data == null) return;
+        snapshot = data;
+        JSONObject cfg = data.optJSONObject("config");
+        if (cfg != null && !draftLoaded) {
+            fillDraftFromConfig(cfg);
+            draftLoaded = true;
+        }
+    }
+
     private void refresh() {
         runAsync(p -> Core.call("snapshot"), "{}", resp -> {
-            if (resp.optBoolean("ok")) snapshot = resp.optJSONObject("data");
-            render();
+            if (resp.optBoolean("ok")) applySnapshot(resp.optJSONObject("data"));
+            renderAll();
+            autoLoadDevicesIfNeeded();
+        });
+    }
+
+    private void refreshLogs() {
+        runAsync(p -> Core.call("snapshot"), "{}", resp -> {
+            if (resp.optBoolean("ok")) {
+                applySnapshot(resp.optJSONObject("data"));
+                toast("已刷新日志");
+            } else {
+                toastError(resp);
+            }
+            renderAll();
+        });
+    }
+
+    private void autoLoadDevicesIfNeeded() {
+        if (autoDeviceLoadTried) return;
+        JSONObject cfg = config();
+        if (!isCookieImported(cfg)) return;
+        autoDeviceLoadTried = true;
+        loadDevices(true);
+    }
+
+    private void markDeviceSync() {
+        lastDeviceSync = new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date());
+        prefs().edit().putString(KEY_LAST_DEVICE_SYNC, lastDeviceSync).apply();
+    }
+
+    private void loadDevices() {
+        loadDevices(false);
+    }
+
+    private void loadDevices(boolean silent) {
+        if (!silent) toast("正在同步在线设备…");
+        runAsync(p -> Core.call("devices"), "{}", resp -> {
+            if (resp.optBoolean("ok")) {
+                JSONObject data = resp.optJSONObject("data");
+                devices = data != null ? data : new JSONObject();
+                markDeviceSync();
+                if (!silent) toast("设备列表已更新");
+            } else if (!silent) {
+                toastError(resp);
+            }
+            renderAll();
         });
     }
 
     private void probeNow() {
-        Toast.makeText(this, "正在探测网络…", Toast.LENGTH_SHORT).show();
+        toast("正在探测网络…");
         runAsync(p -> Core.call("probe"), "{}", resp -> {
             if (resp.optBoolean("ok")) {
-                snapshot = resp.optJSONObject("data");
-                String action = snapshot != null ? snapshot.optString("action", "探测完成") : "探测完成";
-                Toast.makeText(this, action, Toast.LENGTH_SHORT).show();
+                JSONObject data = resp.optJSONObject("data");
+                applySnapshot(data);
+                String action = data != null ? data.optString("action", "") : "";
+                toast(action.isEmpty() ? "探测完成" : action);
             } else {
                 toastError(resp);
             }
-            render();
+            renderAll();
+            autoLoadDevicesIfNeeded();
         });
+    }
+
+    private void saveConfig(String key, boolean value) {
+        JSONObject cfg = config();
+        if (cfg.length() == 0) {
+            toast("尚未加载配置，请稍后重试");
+            renderContentOnly();
+            return;
+        }
+        try {
+            JSONObject next = new JSONObject(cfg.toString());
+            next.put(key, value);
+            // 乐观更新，开关即时响应
+            JSONObject s = snapshot != null ? snapshot.optJSONObject("config") : null;
+            if (s != null) s.put(key, value);
+            renderContentOnly();
+            String label = toggleLabel(key);
+            runAsync(p -> Core.call("save_config", p), next.toString(), resp -> {
+                if (resp.optBoolean("ok")) {
+                    applySnapshot(resp.optJSONObject("data"));
+                    toast(label + "已" + (value ? "开启" : "关闭"));
+                } else {
+                    toastError(resp);
+                }
+                renderAll();
+            });
+        } catch (Exception e) {
+            toast("保存失败：" + e.getMessage());
+            refresh();
+        }
+    }
+
+    private String toggleLabel(String key) {
+        switch (key) {
+            case "enabled": return "自动探测与自愈";
+            case "keepalive": return "会话保活";
+            case "wifi_reconnect": return "Wi‑Fi 链路重连";
+            case "notify": return "系统通知";
+            default: return "配置";
+        }
     }
 
     private void toggleService() {
         if (serviceRunning) {
             GuardService.stop(this);
             serviceRunning = false;
-            Toast.makeText(this, "已停止后台守护", Toast.LENGTH_SHORT).show();
+            toast("已停止后台守护");
         } else {
             GuardService.start(this);
             serviceRunning = true;
-            Toast.makeText(this, "已启动后台守护", Toast.LENGTH_SHORT).show();
+            toast("已启动后台守护");
         }
-        render();
+        renderAll();
     }
 
     private void toastError(JSONObject resp) {
-        Toast.makeText(this, "操作失败：" + resp.optString("error", "未知错误"), Toast.LENGTH_LONG).show();
-    }
-
-    // ---------- 渲染 ----------
-
-    private void render() {
-        String label = snapshot != null ? snapshot.optString("status_label", "待探测") : "待探测";
-        int color = "在线".equals(label) ? C_ONLINE : "需要认证".equals(label) ? C_WARN : C_DANGER;
-        statusBadge.setText(label);
-        statusBadge.setTextColor(color);
-        statusBadge.setBackground(roundRect(Color.argb(28, Color.red(color), Color.green(color), Color.blue(color)), 12, 0, 0));
-
-        // 更新 FAB 文案
-        switch (tab) {
-            case TAB_OVERVIEW -> fabView.setText("⚡ 立即探测");
-            case TAB_DEVICES -> fabView.setText("＋ 导入会话");
-            case TAB_SETTINGS -> fabView.setText("✓ 保存登录");
-            case TAB_LOGS -> fabView.setText("↻ 刷新日志");
-        }
-
-        // 更新底部 Tab
-        tabBar.removeAllViews();
-        String[] labels = {"总览", "设备", "配置", "日志"};
-        for (int i = 0; i < labels.length; i++) {
-            final int idx = i;
-            boolean active = (i == tab);
-            LinearLayout item = vbox();
-            item.setGravity(Gravity.CENTER);
-            item.setOnClickListener(v -> {
-                tab = idx;
-                render();
-            });
-            TextView pill = text(labels[i], 12.5f, active ? C_M3_ON_CONTAINER : C_TEXT_MUTED, active);
-            pill.setGravity(Gravity.CENTER);
-            pill.setPadding(dp(14), dp(6), dp(14), dp(6));
-            if (active) pill.setBackground(roundRect(C_M3_CONTAINER, 14, 0, 0));
-            item.addView(pill);
-            tabBar.addView(item, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        }
-
-        renderContentOnly();
-    }
-
-    private void renderContentOnly() {
-        contentHost.removeAllViews();
-        JSONObject state = snapshot != null ? snapshot.optJSONObject("state") : null;
-
-        // 顶部紧凑状态卡
-        LinearLayout statusCard = card();
-        String detail = snapshot == null ? "等待首次探测" : snapshot.optString("detail", "等待首次探测");
-        statusCard.addView(text(detail, 13.5f, C_TEXT, true));
-        if (state != null) {
-            String stats = String.format(Locale.CHINA,
-                    "探测 %d · 自愈 %d · 保活 %d · 守护：%s",
-                    state.optLong("checks"), state.optLong("heals"), state.optLong("keepalives"),
-                    serviceRunning ? "运行中" : "已暂停");
-            TextView st = monoText(stats, 11f, C_TEXT_MUTED);
-            st.setPadding(0, dp(4), 0, 0);
-            statusCard.addView(st);
-        }
-        contentHost.addView(statusCard);
-
-        switch (tab) {
-            case TAB_OVERVIEW -> renderOverview(state);
-            case TAB_DEVICES -> renderDevicesTable();
-            case TAB_SETTINGS -> renderSettings();
-            case TAB_LOGS -> renderLogs(state);
-        }
-    }
-
-    private void renderOverview(JSONObject state) {
-        LinearLayout c = card();
-        c.addView(text("在线账号信息", 14.5f, C_TEXT, true));
-        if (state != null && !state.isNull("account")) {
-            JSONObject acc = state.optJSONObject("account");
-            if (acc != null) {
-                addKvRow(c, "账号", acc.optString("user_name"));
-                addKvRow(c, "IP 地址", acc.optString("user_ip"));
-                addKvRow(c, "套餐", acc.optString("user_package"));
-                addKvRow(c, "账户余额", acc.optString("account_fee"));
-                addKvRow(c, "接入方式", acc.optString("ssid") + " / " + acc.optString("login_type"));
-            }
-        } else {
-            TextView hint = text("尚未获取在线账号信息，点击右下角「立即探测」刷新。", 12f, C_TEXT_MUTED, false);
-            hint.setPadding(0, dp(8), 0, 0);
-            c.addView(hint);
-        }
-        contentHost.addView(c);
-
-        LinearLayout logs = card();
-        logs.addView(text("最近动态", 14.5f, C_TEXT, true));
-        JSONArray lines = state != null ? state.optJSONArray("logs") : null;
-        StringBuilder sb = new StringBuilder();
-        String q = searchQuery.toLowerCase(Locale.ROOT);
-        if (lines != null) {
-            for (int i = Math.max(0, lines.length() - 8); i < lines.length(); i++) {
-                String line = lines.optString(i);
-                if (q.isEmpty() || line.toLowerCase(Locale.ROOT).contains(q)) {
-                    sb.append(line).append('\n');
-                }
-            }
-        }
-        TextView logTv = monoText(sb.length() == 0 ? "暂无匹配动态" : sb.toString().trim(), 11f, C_TEXT_MUTED);
-        logTv.setPadding(0, dp(6), 0, 0);
-        logs.addView(logTv);
-        contentHost.addView(logs);
-    }
-
-    private void addKvRow(LinearLayout parent, String k, String v) {
-        LinearLayout row = hbox();
-        row.setPadding(0, dp(7), 0, dp(2));
-        row.addView(text(k, 12f, C_TEXT_MUTED, false),
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        row.addView(monoText(TextUtils.isEmpty(v) ? "—" : v, 12f, C_TEXT));
-        parent.addView(row);
-    }
-
-    // ---------- IBM Carbon 风格可排序多选数据表 ----------
-
-    private void renderDevicesTable() {
-        LinearLayout c = vbox();
-        c.setBackground(roundRect(C_SURFACE, 12, C_BORDER, dp(1)));
-        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cp.topMargin = dp(10);
-        c.setLayoutParams(cp);
-
-        List<JSONObject> rows = getSortedFilteredDevices();
-
-        LinearLayout head = hbox();
-        head.setPadding(dp(14), dp(12), dp(14), dp(10));
-        LinearLayout titles = vbox();
-        titles.addView(text("在线与无感认证设备", 14.5f, C_TEXT, true));
-        titles.addView(text("共 " + rows.size() + " 台 · 点击表头排序 · 勾选批量操作", 11f, C_TEXT_MUTED, false));
-        head.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        head.addView(toolbarBtn("刷新", false, v -> loadDevices()));
-        c.addView(head);
-
-        // Carbon 上下文批量操作栏
-        if (!selectedIds.isEmpty()) {
-            LinearLayout batch = hbox();
-            batch.setBackgroundColor(C_BRAND);
-            batch.setPadding(dp(12), dp(8), dp(10), dp(8));
-            batch.addView(text("已选中 " + selectedIds.size() + " 项", 12.5f, Color.WHITE, true),
-                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            TextView cancelNs = text("取消无感", 11.5f, Color.WHITE, true);
-            cancelNs.setPadding(dp(8), dp(4), dp(8), dp(4));
-            cancelNs.setOnClickListener(v -> confirmBatch("cancel_nosense"));
-            batch.addView(cancelNs);
-            TextView kick = text("批量下线", 11.5f, Color.WHITE, true);
-            kick.setPadding(dp(10), dp(4), dp(10), dp(4));
-            kick.setBackground(roundRect(C_DANGER, 4, 0, 0));
-            kick.setOnClickListener(v -> confirmBatch("kick"));
-            batch.addView(kick);
-            TextView clear = text("取消", 11.5f, Color.WHITE, false);
-            clear.setPadding(dp(10), dp(4), dp(4), dp(4));
-            clear.setOnClickListener(v -> {
-                selectedIds.clear();
-                renderContentOnly();
-            });
-            batch.addView(clear);
-            c.addView(batch);
-        }
-
-        // Carbon 表头（全选 + 可排序列）
-        LinearLayout th = hbox();
-        th.setBackgroundColor(C_ELEVATED);
-        th.setPadding(dp(8), dp(6), dp(12), dp(6));
-        CheckBox selectAll = new CheckBox(this);
-        boolean allChecked = !rows.isEmpty();
-        for (JSONObject r : rows) {
-            if (!selectedIds.contains(r.optString("identifier"))) {
-                allChecked = false;
-                break;
-            }
-        }
-        selectAll.setChecked(allChecked);
-        selectAll.setOnClickListener(v -> {
-            if (selectAll.isChecked()) {
-                for (JSONObject r : rows) selectedIds.add(r.optString("identifier"));
-            } else {
-                for (JSONObject r : rows) selectedIds.remove(r.optString("identifier"));
-            }
-            renderContentOnly();
-        });
-        th.addView(selectAll);
-        th.addView(sortHeaderView("设备名", "name", 1f));
-        th.addView(sortHeaderView("类型", "category", 0.45f));
-        th.addView(sortHeaderView("时间", "time", 0.45f));
-        c.addView(th);
-
-        if (rows.isEmpty()) {
-            TextView empty = text(searchQuery.isEmpty() ? "暂无在线设备数据，请先导入 Cookie 或刷新。"
-                    : "没有匹配「" + searchQuery + "」的设备。", 12f, C_TEXT_MUTED, false);
-            empty.setGravity(Gravity.CENTER);
-            empty.setPadding(dp(16), dp(22), dp(16), dp(22));
-            c.addView(empty);
-        } else {
-            for (int i = 0; i < rows.size(); i++) {
-                JSONObject d = rows.get(i);
-                String id = d.optString("identifier");
-                boolean checked = selectedIds.contains(id);
-
-                LinearLayout tr = hbox();
-                tr.setBackgroundColor(checked ? C_BRAND_SOFT : C_SURFACE);
-                tr.setPadding(dp(8), dp(8), dp(12), dp(8));
-
-                CheckBox cb = new CheckBox(this);
-                cb.setChecked(checked);
-                cb.setOnClickListener(v -> {
-                    if (cb.isChecked()) selectedIds.add(id);
-                    else selectedIds.remove(id);
-                    renderContentOnly();
-                });
-                tr.addView(cb);
-
-                LinearLayout nameCol = vbox();
-                nameCol.addView(text(d.optString("name", "未命名设备"), 12.5f, C_TEXT, true));
-                nameCol.addView(monoText(id, 10.5f, C_TEXT_MUTED));
-                tr.addView(nameCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-                TextView cat = text(d.optString("category", "终端"), 10.5f, C_BRAND, true);
-                cat.setPadding(dp(6), dp(2), dp(6), dp(2));
-                cat.setBackground(roundRect(C_BRAND_SOFT, 4, 0, 0));
-                tr.addView(cat);
-
-                TextView tm = monoText(shortTime(d.optString("time")), 10.5f, C_TEXT_MUTED);
-                tm.setPadding(dp(8), 0, 0, 0);
-                tr.addView(tm);
-
-                tr.setOnClickListener(v -> {
-                    if (selectedIds.contains(id)) selectedIds.remove(id);
-                    else selectedIds.add(id);
-                    renderContentOnly();
-                });
-                tr.setOnLongClickListener(v -> {
-                    showDeviceMenu(d);
-                    return true;
-                });
-                c.addView(tr);
-
-                if (i < rows.size() - 1) {
-                    View line = new View(this);
-                    line.setBackgroundColor(C_BORDER);
-                    c.addView(line, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
-                }
-            }
-        }
-        contentHost.addView(c);
-    }
-
-    private TextView sortHeaderView(String title, String field, float weight) {
-        boolean active = sortField.equals(field);
-        String arrow = active ? (sortAsc ? " ▲" : " ▼") : " ⇅";
-        TextView tv = text(title + arrow, 11f, active ? C_BRAND : C_TEXT_MUTED, true);
-        tv.setPadding(dp(4), dp(4), dp(4), dp(4));
-        tv.setOnClickListener(v -> {
-            if (sortField.equals(field)) sortAsc = !sortAsc;
-            else {
-                sortField = field;
-                sortAsc = true;
-            }
-            renderContentOnly();
-        });
-        tv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight));
-        return tv;
-    }
-
-    private List<JSONObject> getSortedFilteredDevices() {
-        List<JSONObject> out = new ArrayList<>();
-        JSONArray list = devices != null ? devices.optJSONArray("devices") : null;
-        if (list == null) return out;
-        String q = searchQuery.toLowerCase(Locale.ROOT);
-        for (int i = 0; i < list.length(); i++) {
-            JSONObject d = list.optJSONObject(i);
-            if (d == null) continue;
-            if (!q.isEmpty()) {
-                String hay = (d.optString("name") + " " + d.optString("identifier") + " "
-                        + d.optString("mac") + " " + d.optString("category") + " "
-                        + d.optString("time")).toLowerCase(Locale.ROOT);
-                if (!hay.contains(q)) continue;
-            }
-            out.add(d);
-        }
-        Collections.sort(out, (a, b) -> {
-            String va = a.optString(sortField, "").toLowerCase(Locale.ROOT);
-            String vb = b.optString(sortField, "").toLowerCase(Locale.ROOT);
-            int cmp = va.compareTo(vb);
-            return sortAsc ? cmp : -cmp;
-        });
-        return out;
-    }
-
-    private String shortTime(String raw) {
-        if (raw == null || raw.isEmpty()) return "—";
-        return raw.length() >= 8 ? raw.substring(raw.length() - 8) : raw;
+        String err = resp != null ? resp.optString("error", "") : "";
+        toast("操作失败：" + (err.isEmpty() ? "未知错误" : err));
     }
 
     private void confirmBatch(String action) {
@@ -693,14 +1542,14 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle("确认批量操作")
                 .setMessage("确定要对已选中的 " + selectedIds.size() + " 台设备执行「" + label + "」吗？")
-                .setPositiveButton("确认", (d, w) -> executeBatch(action))
                 .setNegativeButton("取消", null)
+                .setPositiveButton("确认", (d, w) -> executeBatch(action))
                 .show();
     }
 
     private void executeBatch(String action) {
         List<String> ids = new ArrayList<>(selectedIds);
-        Toast.makeText(this, "正在批量处理 " + ids.size() + " 台设备…", Toast.LENGTH_SHORT).show();
+        toast("正在批量处理 " + ids.size() + " 台设备…");
         new Thread(() -> {
             int ok = 0;
             for (String id : ids) {
@@ -716,36 +1565,26 @@ public class MainActivity extends Activity {
             int finalOk = ok;
             runOnUiThread(() -> {
                 selectedIds.clear();
-                Toast.makeText(this, "批量完成：成功 " + finalOk + " / " + ids.size(), Toast.LENGTH_LONG).show();
-                loadDevices();
+                toast("批量完成：成功 " + finalOk + " / " + ids.size());
+                renderAll();
+                loadDevices(true);
             });
         }).start();
     }
 
     private void showDeviceMenu(JSONObject d) {
-        String id = d.optString("identifier");
+        String id = d.optString("identifier", "");
+        String name = d.optString("name", "");
         String[] items = {"设备改名", "取消无感认证", "强制下线"};
         new AlertDialog.Builder(this)
-                .setTitle(d.optString("name", id))
+                .setTitle(name.isEmpty() ? "设备操作" : name)
                 .setItems(items, (dialog, which) -> {
-                    if (which == 0) renameDevice(id, d.optString("name"));
+                    if (which == 0) renameDevice(id, name);
                     else if (which == 1) deviceAction("cancel_nosense", id, "");
                     else deviceAction("kick", id, "");
                 })
+                .setNegativeButton("取消", null)
                 .show();
-    }
-
-    private void loadDevices() {
-        Toast.makeText(this, "正在同步在线设备…", Toast.LENGTH_SHORT).show();
-        runAsync(p -> Core.call("devices"), "{}", resp -> {
-            if (resp.optBoolean("ok")) {
-                devices = resp.optJSONObject("data");
-                Toast.makeText(this, "设备列表已更新", Toast.LENGTH_SHORT).show();
-            } else {
-                toastError(resp);
-            }
-            render();
-        });
     }
 
     private void deviceAction(String action, String id, String newName) {
@@ -757,8 +1596,10 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {}
         runAsync(p -> Core.call("device_action", p), payload.toString(), resp -> {
             if (resp.optBoolean("ok")) {
-                Toast.makeText(this, "操作成功", Toast.LENGTH_SHORT).show();
-                loadDevices();
+                JSONObject data = resp.optJSONObject("data");
+                String msg = data != null ? data.optString("message", "") : "";
+                toast(msg.isEmpty() ? "操作成功" : msg);
+                loadDevices(true);
             } else {
                 toastError(resp);
             }
@@ -769,113 +1610,89 @@ public class MainActivity extends Activity {
         EditText e = new EditText(this);
         e.setText(current);
         e.setSingleLine(true);
+        e.setHint("输入新的设备名称");
+        e.setPadding(dp(20), dp(12), dp(20), dp(12));
         new AlertDialog.Builder(this)
                 .setTitle("设备改名")
                 .setView(e)
-                .setPositiveButton("保存", (d, w) -> deviceAction("rename", id, e.getText().toString()))
                 .setNegativeButton("取消", null)
+                .setPositiveButton("保存", (d, w) -> deviceAction("rename", id, e.getText().toString().trim()))
                 .show();
     }
 
-    // ---------- 配置与登录 ----------
-
-    private void renderSettings() {
-        JSONObject cfg = snapshot != null ? snapshot.optJSONObject("config") : null;
-        if (cfg == null) cfg = new JSONObject();
-        JSONArray schools = snapshot != null ? snapshot.optJSONArray("schools") : null;
-
-        LinearLayout c = card();
-        c.addView(text("学校与校园网账号", 14.5f, C_TEXT, true));
-        if (schools != null && schools.length() > 0) {
-            String[] names = new String[schools.length()];
-            int selected = 0;
-            for (int i = 0; i < schools.length(); i++) {
-                JSONObject s = schools.optJSONObject(i);
-                names[i] = s != null ? s.optString("name") : "学校";
-                if (s != null && s.optString("id").equals(cfg.optString("school_id"))) selected = i;
-            }
-            schoolSpin = new Spinner(this);
-            schoolSpin.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, names));
-            schoolSpin.setSelection(selected);
-            c.addView(schoolSpin);
-        }
-        portalEdit = input("门户地址，如 http://eportal.hust.edu.cn/", cfg.optString("portal_base"), false);
-        userEdit = input("校园网账号", cfg.optString("username"), false);
-        pwdEdit = input("校园网密码", cfg.optString("password"), true);
-        c.addView(portalEdit);
-        c.addView(userEdit);
-        c.addView(pwdEdit);
-        c.addView(actionBtn("保存并登录", true, v -> login()));
-        contentHost.addView(c);
-
-        LinearLayout c2 = card();
-        c2.addView(text("自助服务会话（可选）", 14.5f, C_TEXT, true));
-        c2.addView(text("粘贴浏览器 Cookie（含 JSESSIONID），或通过统一身份认证验证码登录", 11.5f, C_TEXT_MUTED, false));
-        cookieEdit = input("JSESSIONID=...", cfg.optString("self_service_cookie"), false);
-        c2.addView(cookieEdit);
-        LinearLayout ops = hbox();
-        ops.setPadding(0, dp(8), 0, 0);
-        ops.addView(toolbarBtn("导入 Cookie", false, v -> importCookie()));
-        ops.addView(toolbarBtn("获取验证码", false, v -> fetchCaptcha()));
-        c2.addView(ops);
-        captchaImage = new ImageView(this);
-        captchaImage.setAdjustViewBounds(true);
-        captchaImage.setMaxHeight(dp(90));
-        captchaImage.setVisibility(View.GONE);
-        c2.addView(captchaImage);
-        captchaEdit = input("输入图形验证码", "", false);
-        captchaEdit.setVisibility(View.GONE);
-        c2.addView(captchaEdit);
-        captchaMsg = text("", 11f, C_TEXT_MUTED, false);
-        c2.addView(captchaMsg);
-        c2.addView(actionBtn("验证码登录", false, v -> captchaLogin()));
-        contentHost.addView(c2);
-
-        LinearLayout c3 = card();
-        c3.addView(text("后台守护服务", 14.5f, C_TEXT, true));
-        c3.addView(text("开启后以常驻前台服务运行，每 15 秒自动探测并自愈；支持开机自启。", 12f, C_TEXT_MUTED, false));
-        c3.addView(actionBtn(serviceRunning ? "停止后台守护" : "启动后台守护", !serviceRunning, v -> toggleService()));
-        contentHost.addView(c3);
-    }
+    // ---------- 登录 / Cookie / 验证码 ----------
 
     private void login() {
-        if (portalEdit == null || userEdit == null || pwdEdit == null) {
+        if (dUser.trim().isEmpty() || dPwd.isEmpty()) {
             tab = TAB_SETTINGS;
-            render();
+            toast("请输入校园网账号和密码");
+            renderAll();
             return;
         }
         JSONObject payload = new JSONObject();
         try {
-            payload.put("portal_base", portalEdit.getText().toString().trim());
-            payload.put("username", userEdit.getText().toString().trim());
-            payload.put("password", pwdEdit.getText().toString());
-            if (schoolSpin != null && schoolSpin.getSelectedItem() != null
-                    && snapshot != null && snapshot.optJSONArray("schools") != null) {
-                JSONObject s = snapshot.optJSONArray("schools").optJSONObject(schoolSpin.getSelectedItemPosition());
-                if (s != null) payload.put("school_id", s.optString("id"));
-            }
+            payload.put("portal_base", dPortal.trim());
+            payload.put("username", dUser.trim());
+            payload.put("password", dPwd);
+            if (!TextUtils.isEmpty(dSchoolId)) payload.put("school_id", dSchoolId);
         } catch (Exception ignored) {}
+        toast("正在保存并登录…");
         runAsync(p -> Core.call("login", p), payload.toString(), resp -> {
             if (resp.optBoolean("ok")) {
-                snapshot = resp.optJSONObject("data");
-                Toast.makeText(this, "登录配置已保存，正在探测", Toast.LENGTH_SHORT).show();
+                JSONObject data = resp.optJSONObject("data");
+                applySnapshot(data);
+                JSONObject cfg = data != null ? data.optJSONObject("config") : null;
+                if (cfg != null) fillDraftFromConfig(cfg);
+                String action = data != null ? data.optString("action", "") : "";
+                toast(action.isEmpty() ? "登录配置已保存" : action);
             } else {
                 toastError(resp);
             }
-            render();
+            renderAll();
+            autoLoadDevicesIfNeeded();
         });
     }
 
-    private void importCookie() {
-        if (cookieEdit == null) return;
+    private void importCookieFrom(String cookie) {
         JSONObject p = new JSONObject();
         try {
-            p.put("cookie", cookieEdit.getText().toString().trim());
+            p.put("cookie", cookie == null ? "" : cookie.trim());
         } catch (Exception ignored) {}
         runAsync(x -> Core.call("import_cookie", x), p.toString(), resp -> {
-            if (resp.optBoolean("ok")) Toast.makeText(this, "Cookie 已导入", Toast.LENGTH_SHORT).show();
-            else toastError(resp);
+            if (resp.optBoolean("ok")) {
+                JSONObject data = resp.optJSONObject("data");
+                JSONObject cfg = data != null ? data.optJSONObject("config") : null;
+                if (cfg != null) {
+                    dCookie = cfg.optString("self_service_cookie", dCookie);
+                    JSONObject s = snapshot != null ? snapshot.optJSONObject("config") : null;
+                    if (s != null) s.put("self_service_cookie", dCookie);
+                    toast("Cookie 已导入");
+                } else {
+                    toast("Cookie 已导入");
+                }
+                renderAll();
+                loadDevices(true);
+            } else {
+                toastError(resp);
+            }
         });
+    }
+
+    private void showImportDialog() {
+        EditText e = new EditText(this);
+        e.setHint("粘贴 JSESSIONID=...");
+        e.setText(dCookie);
+        e.setSingleLine(false);
+        e.setMinLines(3);
+        e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        e.setPadding(dp(20), dp(12), dp(20), dp(12));
+        new AlertDialog.Builder(this)
+                .setTitle("导入浏览器 Cookie")
+                .setMessage("登录自助服务后，从浏览器开发者工具复制 Cookie（含 JSESSIONID）")
+                .setView(e)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("导入", (d, w) -> importCookieFrom(e.getText().toString()))
+                .show();
     }
 
     private void fetchCaptcha() {
@@ -884,11 +1701,14 @@ public class MainActivity extends Activity {
                 JSONObject d = resp.optJSONObject("data");
                 String b64 = d != null ? d.optString("image_base64", "") : "";
                 if (!TextUtils.isEmpty(b64)) {
-                    byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
-                    captchaImage.setImageBitmap(BitmapFactory.decodeByteArray(bytes, 0, bytes.length));
-                    captchaImage.setVisibility(View.VISIBLE);
-                    captchaEdit.setVisibility(View.VISIBLE);
-                    captchaMsg.setText(d.optBoolean("degraded") ? "已直连统一身份认证获取验证码" : "请输入图中 4 位字符");
+                    try {
+                        byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
+                        captchaBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                    } catch (Exception ignored) {}
+                    captchaMsg = d != null && d.optBoolean("degraded", false) ? "已直连统一身份认证获取验证码" : "请输入图中 4 位字符";
+                    renderAll();
+                } else {
+                    toast("未获取到验证码图片，请稍后重试");
                 }
             } else {
                 toastError(resp);
@@ -897,76 +1717,41 @@ public class MainActivity extends Activity {
     }
 
     private void captchaLogin() {
-        if (captchaEdit == null) return;
+        if (TextUtils.isEmpty(dCaptcha.trim())) {
+            toast("请输入图中验证码");
+            return;
+        }
         JSONObject p = new JSONObject();
         try {
-            p.put("code", captchaEdit.getText().toString().trim());
+            p.put("code", dCaptcha.trim());
         } catch (Exception ignored) {}
         runAsync(x -> Core.call("captcha_login", x), p.toString(), resp -> {
             if (resp.optBoolean("ok")) {
-                captchaMsg.setText("登录成功");
-                captchaEdit.setText("");
-                Toast.makeText(this, "自助服务会话已导入", Toast.LENGTH_SHORT).show();
-                refresh();
+                captchaMsg = "登录成功";
+                dCaptcha = "";
+                JSONObject data = resp.optJSONObject("data");
+                JSONObject cfg = data != null ? data.optJSONObject("config") : null;
+                if (cfg != null) {
+                    dCookie = cfg.optString("self_service_cookie", dCookie);
+                    JSONObject s = snapshot != null ? snapshot.optJSONObject("config") : null;
+                    if (s != null) s.put("self_service_cookie", dCookie);
+                }
+                toast("自助服务会话已导入");
+                renderAll();
+                loadDevices(true);
             } else {
                 toastError(resp);
             }
+            renderContentOnly();
         });
     }
 
-    // ---------- 日志 ----------
-
-    private void renderLogs(JSONObject state) {
-        LinearLayout c = card();
-        LinearLayout row = hbox();
-        row.addView(text("运行日志", 14.5f, C_TEXT, true),
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        row.addView(toolbarBtn("清空", false, v -> runAsync(p -> Core.call("clear_logs"), "{}", r -> refresh())));
-        c.addView(row);
-        JSONArray logs = state != null ? state.optJSONArray("logs") : null;
-        StringBuilder sb = new StringBuilder();
-        String q = searchQuery.toLowerCase(Locale.ROOT);
-        if (logs != null) {
-            for (int i = logs.length() - 1; i >= Math.max(0, logs.length() - 100); i--) {
-                String line = logs.optString(i);
-                if (q.isEmpty() || line.toLowerCase(Locale.ROOT).contains(q)) {
-                    sb.append(line).append('\n');
-                }
-            }
-        }
-        TextView tv = monoText(sb.length() == 0 ? "暂无匹配日志" : sb.toString().trim(), 11f, C_TEXT_MUTED);
-        tv.setPadding(0, dp(8), 0, 0);
-        c.addView(tv);
-        contentHost.addView(c);
-    }
-
-    // ---------- 工具栏弹窗与分享 ----------
-
-    private void showImportDialog() {
-        EditText e = new EditText(this);
-        e.setHint("粘贴 JSESSIONID=...");
-        e.setSingleLine(false);
-        e.setMinLines(3);
-        new AlertDialog.Builder(this)
-                .setTitle("导入自助服务 Cookie")
-                .setView(e)
-                .setPositiveButton("导入", (d, w) -> {
-                    JSONObject p = new JSONObject();
-                    try {
-                        p.put("cookie", e.getText().toString().trim());
-                    } catch (Exception ignored) {}
-                    runAsync(x -> Core.call("import_cookie", x), p.toString(), resp -> {
-                        if (resp.optBoolean("ok")) Toast.makeText(this, "Cookie 已导入", Toast.LENGTH_SHORT).show();
-                        else toastError(resp);
-                    });
-                })
-                .setNegativeButton("取消", null)
-                .show();
-    }
+    // ---------- 更多菜单 / 分享 / 清空日志 ----------
 
     private void showMoreMenu() {
         String[] items = {
                 serviceRunning ? "停止后台守护" : "启动后台守护",
+                "分享状态摘要",
                 "刷新本地快照",
                 "清空运行日志"
         };
@@ -974,22 +1759,43 @@ public class MainActivity extends Activity {
                 .setTitle("更多操作")
                 .setItems(items, (d, which) -> {
                     if (which == 0) toggleService();
-                    else if (which == 1) refresh();
-                    else runAsync(p -> Core.call("clear_logs"), "{}", r -> refresh());
+                    else if (which == 1) shareSummary();
+                    else if (which == 2) {
+                        refresh();
+                        toast("已刷新本地快照");
+                    } else confirmClearLogs();
                 })
                 .show();
     }
 
+    private void confirmClearLogs() {
+        new AlertDialog.Builder(this)
+                .setTitle("清空运行日志")
+                .setMessage("确定要清空全部运行日志吗？此操作不可撤销。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("清空", (d, w) -> runAsync(p -> Core.call("clear_logs"), "{}", r -> {
+                    if (r.optBoolean("ok")) toast("日志已清空");
+                    else toastError(r);
+                    refresh();
+                }))
+                .show();
+    }
+
     private void shareSummary() {
-        JSONObject state = snapshot != null ? snapshot.optJSONObject("state") : null;
-        String status = snapshot != null ? snapshot.optString("status_label", "待探测") : "待探测";
-        String detail = snapshot != null ? snapshot.optString("detail", "暂无") : "暂无";
-        long checks = state != null ? state.optLong("checks") : 0;
-        long heals = state != null ? state.optLong("heals") : 0;
-        String text = "校园网自愈守护 状态摘要\n状态：" + status + "（" + detail + "）\n探测 " + checks + " 次 · 自愈 " + heals + " 次";
+        JSONObject st = state();
+        String detail = snapshot != null ? snapshot.optString("detail", "") : "";
+        String uptime = formatUptime(stateLong("uptime_sec"));
+        boolean cookie = isCookieImported(config());
+        String summary = "校园网自愈守护 状态摘要\n"
+                + "状态：" + statusTitle() + "（" + (detail.isEmpty() ? "暂无" : detail) + "）\n"
+                + "统计：探测 " + stateLong("checks") + " 次 · 自愈 " + stateLong("heals") + " 次\n"
+                + "在线设备数：" + deviceCount() + "\n"
+                + "守护：" + (config().optBoolean("enabled", false) ? "已开启" : "已暂停")
+                + " · 自助服务会话：" + (cookie ? "已导入" : "未导入")
+                + (uptime.isEmpty() ? "" : " · 已稳定守护 " + uptime);
         Intent send = new Intent(Intent.ACTION_SEND);
         send.setType("text/plain");
-        send.putExtra(Intent.EXTRA_TEXT, text);
-        startActivity(Intent.createChooser(send, "共享状态摘要"));
+        send.putExtra(Intent.EXTRA_TEXT, summary);
+        startActivity(Intent.createChooser(send, "分享状态摘要"));
     }
 }

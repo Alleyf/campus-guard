@@ -54,8 +54,8 @@ fn main() {
         "#pragma code_page(65001)\n\
          1 ICON \"{ico_path}\"\n\
          1 VERSIONINFO\n\
-         FILEVERSION 1,3,2,0\n\
-         PRODUCTVERSION 1,3,2,0\n\
+         FILEVERSION 1,3,3,0\n\
+         PRODUCTVERSION 1,3,3,0\n\
          FILEFLAGSMASK 0x3fL\n\
          FILEFLAGS 0\n\
          FILEOS 0x40004L\n\
@@ -68,11 +68,11 @@ fn main() {
              BEGIN\n\
                VALUE \"CompanyName\", \"校园网自愈守护 Campus Guard\"\n\
                VALUE \"FileDescription\", \"校园网自愈守护 · 多高校认证自愈助手\"\n\
-               VALUE \"FileVersion\", \"1.3.2.0\"\n\
+               VALUE \"FileVersion\", \"1.3.3.0\"\n\
                VALUE \"InternalName\", \"campus_guard\"\n\
                VALUE \"OriginalFilename\", \"campus_guard.exe\"\n\
                VALUE \"ProductName\", \"校园网自愈守护 Campus Guard\"\n\
-               VALUE \"ProductVersion\", \"1.3.2\"\n\
+               VALUE \"ProductVersion\", \"1.3.3\"\n\
              END\n\
            END\n\
            BLOCK \"VarFileInfo\"\n\

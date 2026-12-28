@@ -1,14 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- Material 3 基线主题：由 #006A6A 种子生成的 teal 配色 -->
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:colorPrimary">#0F62FE</item>
-        <item name="android:colorPrimaryDark">#0043CE</item>
-        <item name="android:colorAccent">#0F62FE</item>
-        <item name="android:windowBackground">#F4F6FA</item>
-        <item name="android:textColorPrimary">#0F172A</item>
-        <item name="android:statusBarColor">#F4F6FA</item>
+        <item name="android:colorPrimary">#006A6A</item>
+        <item name="android:colorPrimaryDark">#004D4D</item>
+        <item name="android:colorAccent">#006A6A</item>
+        <item name="android:windowBackground">#F5FAF9</item>
+        <item name="android:colorBackground">#F5FAF9</item>
+        <item name="android:textColorPrimary">#171D1D</item>
+        <item name="android:textColorSecondary">#3F4948</item>
+        <item name="android:statusBarColor">#F5FAF9</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:navigationBarColor">#FFFFFF</item>
+        <item name="android:navigationBarColor">#E9EFEE</item>
         <item name="android:windowLightNavigationBar">true</item>
     </style>
 </resources>
