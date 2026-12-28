@@ -1684,7 +1684,9 @@ public class MainActivity extends Activity {
                 if (cfg != null) {
                     dCookie = cfg.optString("self_service_cookie", dCookie);
                     JSONObject s = snapshot != null ? snapshot.optJSONObject("config") : null;
-                    if (s != null) s.put("self_service_cookie", dCookie);
+                    if (s != null) {
+                        try { s.put("self_service_cookie", dCookie); } catch (Exception ignored) {}
+                    }
                     toast("Cookie 已导入");
                 } else {
                     toast("Cookie 已导入");
@@ -1753,7 +1755,9 @@ public class MainActivity extends Activity {
                 if (cfg != null) {
                     dCookie = cfg.optString("self_service_cookie", dCookie);
                     JSONObject s = snapshot != null ? snapshot.optJSONObject("config") : null;
-                    if (s != null) s.put("self_service_cookie", dCookie);
+                    if (s != null) {
+                        try { s.put("self_service_cookie", dCookie); } catch (Exception ignored) {}
+                    }
                 }
                 toast("自助服务会话已导入");
                 renderAll();
