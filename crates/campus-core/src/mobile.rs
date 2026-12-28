@@ -64,6 +64,7 @@ pub struct MobileCore {
     last_keepalive_retry_at: Option<Instant>,
     keepalive_failures: u32,
     last_account: Option<Instant>,
+    last_account_retry_at: Option<Instant>,
     last_net: (String, String),
     last_gate_reason: String,
     network_wifi: Option<bool>,
@@ -92,6 +93,7 @@ impl MobileCore {
             last_keepalive_retry_at: None,
             keepalive_failures: 0,
             last_account: None,
+            last_account_retry_at: None,
             last_net,
             last_gate_reason: String::new(),
             network_wifi: None,
@@ -368,18 +370,25 @@ impl MobileCore {
                         }
                     }
                 } else if self
-                    .last_account
-                    .map(|t| t.elapsed() >= Duration::from_secs(60))
+                    .last_account_retry_at
+                    .map(|t| now >= t)
                     .unwrap_or(true)
+                    && self
+                        .last_account
+                        .map(|t| t.elapsed() >= Duration::from_secs(60))
+                        .unwrap_or(true)
                 {
                     match net::get_online_info(&self.cfg) {
                         Ok((_, account)) => {
                             self.state.account = Some(account);
                             self.state.account_at = now_hms();
                             self.last_account = Some(now);
+                            self.last_account_retry_at = None;
                             action = "已刷新账号信息".into();
                         }
                         Err(e) => {
+                            // 刷新失败时退避 30 秒，避免每轮探测都打门户导致日志刷屏/会话抖动
+                            self.last_account_retry_at = Some(now + Duration::from_secs(30));
                             if e.contains("未获取到在线会话")
                                 || e.contains("获取用户信息失败")
                                 || e.contains("下线")

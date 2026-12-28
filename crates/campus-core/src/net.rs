@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) CampusGuard/1.0";
 
@@ -161,11 +161,34 @@ pub fn http_req(
     let mut data = raw[header_end..].to_vec();
     if max_body > 0 {
         let limit = content_length.map(|n| n.min(max_body)).unwrap_or(max_body);
+        let deadline = Instant::now() + timeout;
         while data.len() < limit {
+            if Instant::now() >= deadline {
+                return Err(format!("响应体读取超时（已收 {}/{limit} 字节）", data.len()));
+            }
             match stream.read(&mut buf) {
-                Ok(0) => break,
+                Ok(0) => {
+                    // 声明了 Content-Length 却提前结束：绝不能把半包 JSON 交给上层解析
+                    if content_length.is_some() {
+                        return Err(format!("响应体不完整（已收 {}/{limit} 字节）", data.len()));
+                    }
+                    break;
+                }
                 Ok(n) => data.extend_from_slice(&buf[..n.min(limit - data.len())]),
-                Err(_) => break,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return Err(format!("响应体读取超时（已收 {}/{limit} 字节）", data.len()));
+                }
+                Err(_) => {
+                    if content_length.is_some() {
+                        return Err(format!("响应体读取失败（已收 {}/{limit} 字节）", data.len()));
+                    }
+                    break;
+                }
             }
         }
         if chunked {
@@ -725,8 +748,7 @@ pub fn login(cfg: &Config, query_string: &str) -> Result<String, String> {
         timeout,
         16384,
     )?;
-    let pi_json: serde_json::Value = serde_json::from_slice(&pi.body)
-        .map_err(|_| "pageInfo 响应解析失败".to_string())?;
+    let pi_json = parse_json_body(&pi, "pageInfo")?;
     let enc = json_str(&pi_json, "passwordEncrypt").eq_ignore_ascii_case("true");
     let password = if enc {
         let mac = param_from_query(&qs, "mac");
@@ -770,8 +792,7 @@ pub fn login(cfg: &Config, query_string: &str) -> Result<String, String> {
         timeout,
         16384,
     )?;
-    let res: serde_json::Value = serde_json::from_slice(&resp.body)
-        .map_err(|_| "登录响应解析失败".to_string())?;
+    let res = parse_json_body(&resp, "登录响应")?;
     if json_str(&res, "result").eq_ignore_ascii_case("success") {
         let msg = json_str(&res, "message");
         Ok(if msg.is_empty() { "认证成功".into() } else { msg })
@@ -807,6 +828,28 @@ pub struct AccountInfo {
     pub synced: bool,
 }
 
+/// 解析门户 JSON 响应；失败时携带状态码、字节数与正文预览，便于在移动端日志定位
+fn parse_json_body(resp: &HttpResp, api: &str) -> Result<serde_json::Value, String> {
+    let raw = resp
+        .body
+        .strip_prefix(&[0xEF, 0xBB, 0xBF])
+        .unwrap_or(&resp.body);
+    let text = String::from_utf8_lossy(raw).trim().to_string();
+    serde_json::from_str(&text).map_err(|e| {
+        let preview: String = text.chars().filter(|c| !c.is_control()).take(120).collect();
+        let preview = if preview.is_empty() {
+            "<空响应>".to_string()
+        } else {
+            preview
+        };
+        format!(
+            "{api} 响应解析失败（HTTP {}，{} 字节，{e}：{preview}）",
+            resp.status,
+            resp.body.len()
+        )
+    })
+}
+
 fn post_json(url: &str, body: &str, timeout: Duration) -> Option<serde_json::Value> {
     http_req(
         url,
@@ -817,7 +860,7 @@ fn post_json(url: &str, body: &str, timeout: Duration) -> Option<serde_json::Val
         16384,
     )
     .ok()
-    .and_then(|r| serde_json::from_slice(&r.body).ok())
+    .and_then(|r| parse_json_body(&r, "门户接口").ok())
 }
 
 /// 门户通知分类：区分「本机被挤掉」与「本机登录挤掉另一台设备」
@@ -960,18 +1003,15 @@ pub fn get_online_info_with_retry(
         } else {
             "userIndex=".to_string()
         };
-        let (referer, cookie) = if use_query {
+        // Referer 固定为门户自身的 index.jsp，不能用 index.jsp 302 跳向外网的 Location
+        let cookie = if use_query {
             http_req(&format!("{base}index.jsp?{qs}"), "GET", &[], &[], timeout, 256)
-                .map(|r| (r.location, r.cookie))
+                .map(|r| r.cookie)
                 .unwrap_or_default()
         } else {
-            (String::new(), String::new())
+            String::new()
         };
-        let referer = if referer.is_empty() {
-            format!("{base}index.jsp?{qs}")
-        } else {
-            referer
-        };
+        let referer = format!("{base}index.jsp?{qs}");
         let mut extra: Vec<(&str, &str)> =
             vec![("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")];
         if use_query {
@@ -981,8 +1021,7 @@ pub fn get_online_info_with_retry(
             }
         }
         let info = match http_req(&url, "POST", body.as_bytes(), &extra, timeout, 16384) {
-            Ok(r) => serde_json::from_slice::<serde_json::Value>(&r.body)
-                .map_err(|_| "getOnlineUserInfo 响应解析失败".to_string()),
+            Ok(r) => parse_json_body(&r, "getOnlineUserInfo"),
             Err(e) => Err(format!("getOnlineUserInfo 请求失败：{e}")),
         };
         let info = match info {
@@ -1165,5 +1204,64 @@ mod tests {
         set_wifi_ifindex(7);
         assert_eq!(wifi_ifindex(), 7);
         set_wifi_ifindex(0);
+    }
+
+    #[test]
+    fn parse_json_body_handles_bom_and_reports_html_diagnostic() {
+        let bom = b"\xEF\xBB\xBF  {\"result\":\"success\"} \r\n";
+        let v = parse_json_body(
+            &HttpResp {
+                status: 200,
+                location: String::new(),
+                cookie: String::new(),
+                body: bom.to_vec(),
+            },
+            "getOnlineUserInfo",
+        )
+        .unwrap();
+        assert_eq!(json_str(&v, "result"), "success");
+
+        let html = b"<!DOCTYPE html><html><body>device not registered</body></html>";
+        let err = parse_json_body(
+            &HttpResp {
+                status: 200,
+                location: String::new(),
+                cookie: String::new(),
+                body: html.to_vec(),
+            },
+            "getOnlineUserInfo",
+        )
+        .unwrap_err();
+        assert!(err.contains("getOnlineUserInfo 响应解析失败"), "{err}");
+        assert!(err.contains("HTTP 200"), "{err}");
+        assert!(err.contains("device not registered"), "{err}");
+    }
+
+    #[test]
+    fn http_req_rejects_truncated_content_length_body() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 200\r\nConnection: close\r\n\r\n{\"userIndex\":\"abc\"",
+            );
+            let _ = s.flush();
+            drop(s);
+        });
+        let err = http_req(
+            &format!("http://{addr}/test"),
+            "GET",
+            &[],
+            &[],
+            Duration::from_secs(2),
+            16384,
+        )
+        .unwrap_err();
+        t.join().unwrap();
+        assert!(err.contains("响应体不完整"), "{err}");
     }
 }
