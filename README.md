@@ -89,6 +89,49 @@ cd packaging && makensis CampusGuard.nsi
 
 技术栈：Rust + `cpui 0.4.3` / `cpui-desktop 0.4.3`（无 WebView，立即模式原生 UI）+ `resvg 0.51` + `windows 0.62`（含 WLAN API）。发布构建开启 LTO、`opt-level = "z"`、`strip = true`。
 
+## 跨端移动端（Android APK / iOS IPA）
+
+三端共享同一套 Rust 业务逻辑，避免门户协议、RSA 加密、设备管理与防封策略出现分叉：
+
+| 层 | 路径 | 职责 |
+|---|---|---|
+| 共享核心 | `crates/campus-core` | 纯 std 的门户探测/登录/保活、账号信息、自助服务设备与验证码、配置/状态持久化，以及面向移动端的 `mobile::MobileCore` JSON API |
+| FFI 桥接 | `crates/campus-mobile` | C ABI（`cg_init` / `cg_call` / `cg_free`）+ Android JNI；编译为 Android `.so` 与 iOS `.a` |
+| Windows 桌面 | `src/` | CPUI 原生界面、托盘、WLAN 自愈、计划任务自启，复用 `campus-core` |
+| Android | `mobile/android` | Java + 原生 Views，JNI 接入共享核心，前台服务定时探测与开机自启 |
+| iOS | `mobile/ios` | SwiftUI + C 桥接头文件，BGTaskScheduler 后台刷新，Xcode 工程与 IPA 打包脚本 |
+
+移动端统一 JSON 方法：`snapshot`、`probe`、`login`、`save_config`、`select_school`、`devices`、`device_action`、`import_cookie`、`captcha_challenge`、`captcha_login`、`clear_logs`。
+
+### 构建 Android APK
+
+需要 JDK 17（标准发行版，如 Temurin；GraalVM 的 `jlink` 缺少 AGP 所需的 `system-modules` 插件）、Android SDK 35 与 NDK 27：
+
+```bash
+# 1) 编译 arm64-v8a / armeabi-v7a / x86_64 三架构 Rust 动态库并复制到 jniLibs
+bash mobile/android/build_rust.sh [<NDK 路径>]
+# 2) 构建 APK（输出 mobile/android/app/build/outputs/apk/release/app-release.apk）
+cd mobile/android && ./gradlew assembleRelease
+```
+
+应用清单已开启 `usesCleartextTraffic` 与明文网络安全配置（校园门户为纯 HTTP），前台服务与开机广播均已声明。
+
+### 构建 iOS IPA
+
+iOS 真机 IPA **必须在 macOS + Xcode 上签名构建**（Windows 无法运行 Apple 工具链）。仓库已包含 SwiftUI 工程 `mobile/ios/CampusGuard.xcodeproj`、应用图标、ATS 放行配置与已编译的 `aarch64-apple-ios` 静态库 `libcampus_mobile.a`。在 Mac 上执行：
+
+```bash
+TEAM_ID=<Apple Developer Team ID> bash mobile/ios/build_ios.sh
+```
+
+脚本会重新编译真机/模拟器 Rust 静态库、生成 `CampusCore.xcframework`、archive 并导出 `mobile/ios/build/ipa/CampusGuard.ipa`；未设置 `TEAM_ID` 时生成未签名 IPA 供编译与结构验证。也可在 GitHub Actions 运行 `Build Mobile (APK + IPA)`（`APPLE_TEAM_ID` 配置到仓库 Secrets 后自动产出真机可安装 IPA）。
+
+### 平台能力差异
+
+- **Windows 桌面**：完整支持 WLAN API 校园 Wi-Fi 链路自愈、系统托盘与 Toast 通知、登录计划任务自启、Wi-Fi 下拉选择。
+- **Android**：前台服务每 15 秒探测/自愈、开机自启、自助服务设备管理与验证码登录；Android 10+ 限制普通应用直接关联 Wi-Fi，无线开关需用户在系统设置中开启。
+- **iOS**：BGTaskScheduler 后台刷新（受系统调度限制，周期通常 ≥15 分钟，不如桌面/安卓频繁）；支持探测、登录、保活、设备管理与会话导入。
+
 ## 安全说明
 
 仓库不包含任何账号密码或校园网凭据；运行时配置 `config.json`、`guard_state.json`、`disconnect_history.json`、`devices.json`、`schools.json` 仅保存在本机程序目录，且已在 `.gitignore` 中排除。自助服务密码与从浏览器导入的会话 Cookie 仅以明文保存在本机 `config.json`（用于设备查询与管理），请勿随意分享该文件；验证码由用户本人识别填写，应用不截取、不 OCR、不接入第三方打码服务；下线设备属于影响实际网络会话的操作，界面需二次确认。Wi-Fi 自愈只调用系统已保存的配置，不读取或导出无线密码。

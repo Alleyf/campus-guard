@@ -1,0 +1,103 @@
+//! 移动端 FFI 桥接：iOS 通过 C ABI、Android 通过 JNI 调用相同的 campus_core::mobile::MobileCore。
+use campus_core::mobile::MobileCore;
+use std::ffi::{c_char, CStr, CString};
+use std::sync::{Mutex, OnceLock};
+
+static CORE: OnceLock<Mutex<Option<MobileCore>>> = OnceLock::new();
+
+fn core() -> &'static Mutex<Option<MobileCore>> {
+    CORE.get_or_init(|| Mutex::new(None))
+}
+
+fn to_str<'a>(ptr: *const c_char) -> &'a str {
+    if ptr.is_null() {
+        return "";
+    }
+    unsafe { CStr::from_ptr(ptr) }.to_str().unwrap_or("")
+}
+
+fn into_c_string(s: String) -> *mut c_char {
+    CString::new(s.replace('\0', ""))
+        .unwrap_or_else(|_| CString::new("{}").unwrap())
+        .into_raw()
+}
+
+/// 初始化核心并指定应用私有数据目录（Android getFilesDir / iOS Documents）
+#[no_mangle]
+pub extern "C" fn cg_init(data_dir: *const c_char) {
+    let dir = to_str(data_dir).to_string();
+    if let Ok(mut guard) = core().lock() {
+        *guard = Some(MobileCore::new(&dir));
+    }
+}
+
+/// 统一 JSON 调用入口，返回新分配的 C 字符串（由调用方用 cg_free 释放）
+#[no_mangle]
+pub extern "C" fn cg_call(method: *const c_char, payload: *const c_char) -> *mut c_char {
+    let method = to_str(method);
+    let payload = to_str(payload);
+    let result = match core().lock() {
+        Ok(mut guard) => match guard.as_mut() {
+            Some(c) => c.call(method, payload),
+            None => "{\"ok\":false,\"error\":\"核心尚未初始化\"}".to_string(),
+        },
+        Err(_) => "{\"ok\":false,\"error\":\"核心锁异常\"}".to_string(),
+    };
+    into_c_string(result)
+}
+
+#[no_mangle]
+pub extern "C" fn cg_free(ptr: *mut c_char) {
+    if !ptr.is_null() {
+        unsafe {
+            drop(CString::from_raw(ptr));
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+mod android {
+    use super::*;
+    use jni::objects::{JClass, JString};
+    use jni::sys::jstring;
+    use jni::EnvUnowned;
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_campusguard_mobile_Core_nativeInit<'local>(
+        mut env: EnvUnowned<'local>,
+        _class: JClass<'local>,
+        data_dir: JString<'local>,
+    ) {
+        let _ = env.with_env(|e| -> jni::errors::Result<()> {
+            let dir: String = e.get_string(&data_dir)?.into();
+            let c_dir = CString::new(dir.replace('\0', ""))
+                .unwrap_or_else(|_| CString::new("").unwrap());
+            cg_init(c_dir.as_ptr());
+            Ok(())
+        });
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_campusguard_mobile_Core_nativeCall<'local>(
+        mut env: EnvUnowned<'local>,
+        _class: JClass<'local>,
+        method: JString<'local>,
+        payload: JString<'local>,
+    ) -> jstring {
+        let mut out: jstring = std::ptr::null_mut();
+        let _ = env.with_env(|e| -> jni::errors::Result<()> {
+            let method: String = e.get_string(&method)?.into();
+            let payload: String = e.get_string(&payload)?.into();
+            let m = CString::new(method.replace('\0', ""))
+                .unwrap_or_else(|_| CString::new("").unwrap());
+            let p = CString::new(payload.replace('\0', ""))
+                .unwrap_or_else(|_| CString::new("").unwrap());
+            let raw = cg_call(m.as_ptr(), p.as_ptr());
+            let result = unsafe { CStr::from_ptr(raw) }.to_str().unwrap_or("{}").to_string();
+            cg_free(raw);
+            out = e.new_string(result)?.into_raw();
+            Ok(())
+        });
+        out
+    }
+}

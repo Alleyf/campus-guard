@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub const HUST_SVG: &[u8] = include_bytes!("../assets/hust_logo.svg");
+pub const HUST_SVG: &[u8] = include_bytes!("../../../assets/hust_logo.svg");
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SchoolProfile {

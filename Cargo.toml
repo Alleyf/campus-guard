@@ -1,9 +1,13 @@
+[workspace]
+members = ["crates/campus-core", "crates/campus-mobile"]
+
 [package]
 name = "campus_guard"
 version = "1.3.0"
 edition = "2021"
 
 [dependencies]
+campus-core = { path = "crates/campus-core" }
 cpui = { version = "0.4.3", features = ["jpeg"] }
 cpui-desktop = "0.4.3"
 num-bigint = "0.4"

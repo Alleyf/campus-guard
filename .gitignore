@@ -15,4 +15,10 @@
 /dist/schools.json
 /dist/schools/
 /dist/assets/
+/dist/*.apk
+/mobile/android/.gradle/
+/mobile/android/build/
+/mobile/android/app/build/
+/mobile/android/local.properties
+/mobile/ios/build/
 *.log

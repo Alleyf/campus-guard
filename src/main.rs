@@ -1,17 +1,13 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-mod config;
-mod history;
+mod autostart;
 mod icons;
-mod net;
 mod notify;
 mod prompt;
-mod schools;
-mod selfservice;
-mod state;
 mod wifi;
 mod worker;
 
+use campus_core::{config, history, net, schools, selfservice, state};
 use cpui::{App, AppControl, Appearance, Bitmap, Color, IconName, Options, Theme, Tone, Ui, Window};
 use cpui_desktop::{Acquired, SingleInstance, Tray, TrayEvent, TrayItem, TrayMenu};
 use std::collections::HashMap;
@@ -20,7 +16,8 @@ use std::os::windows::process::CommandExt;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use config::{autostart_enabled, clamp, set_autostart, Config};
+use autostart::{autostart_enabled, set_autostart};
+use config::{clamp, Config};
 use history::{Cause, DisconnectEvent};
 use net::NetStatus;
 use schools::SchoolProfile;
@@ -381,11 +378,32 @@ fn tray_icon_for(label: &str, profile: &SchoolProfile) -> (Bitmap, String, u8) {
     )
 }
 
+/// 桌面端把核心合成出的 RGBA（或原始 JPEG/PNG）转换为 CPUI 位图
+fn captcha_bitmap(bytes: &[u8]) -> Result<Bitmap, String> {
+    match selfservice::captcha_rgba(bytes)? {
+        Some((w, h, rgba)) => Bitmap::from_rgba(w, h, rgba)
+            .ok_or_else(|| "验证码位图构造失败".to_string()),
+        None => {
+            if bytes.starts_with(b"\xff\xd8") {
+                if let Ok(b) = Bitmap::from_jpeg(bytes) {
+                    return Ok(b);
+                }
+            }
+            if bytes.starts_with(b"\x89PNG") {
+                if let Ok(b) = Bitmap::from_png(bytes) {
+                    return Ok(b);
+                }
+            }
+            Err("不支持的验证码图片格式".into())
+        }
+    }
+}
+
 fn open_url(url: &str) {
     let mut cmd = std::process::Command::new("cmd");
     cmd.args(["/C", "start", "", url]);
     #[cfg(windows)]
-    cmd.creation_flags(config::CREATE_NO_WINDOW);
+    cmd.creation_flags(autostart::CREATE_NO_WINDOW);
     let _ = cmd.spawn();
 }
 
@@ -2069,7 +2087,7 @@ impl GuardApp {
                 self.captcha_msg = "正在获取验证码…".into();
                 std::thread::spawn(move || {
                     let res = selfservice::cas_challenge(&cfg).and_then(|ch| {
-                        let bitmap = selfservice::captcha_bitmap(&ch.captcha)?;
+                        let bitmap = captcha_bitmap(&ch.captcha)?;
                         Ok((ch, bitmap))
                     });
                     let _ = tx.send(res);
@@ -2375,7 +2393,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.iter().any(|a| a == "--captcha-check") {
         match selfservice::cas_challenge(&cfg) {
             Ok(ch) => {
-                let dec = selfservice::captcha_bitmap(&ch.captcha);
+                let dec = captcha_bitmap(&ch.captcha);
                 println!(
                     "验证码挑战获取成功：{} 字节，头部={:02X?}，多帧合成解码={}，表单令牌={}",
                     ch.captcha.len(),

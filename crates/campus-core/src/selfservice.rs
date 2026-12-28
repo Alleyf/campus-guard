@@ -581,23 +581,16 @@ pub fn cas_challenge(cfg: &Config) -> Result<CasChallenge, String> {
     })
 }
 
-/// 把 CAS 验证码（JPEG / PNG / 动画 GIF）解码为 CPUI 可显示的位图。
+/// 把 CAS 动画 GIF 验证码逐帧合成 3 倍放大的 RGBA 位图，供各端 UI 自行渲染。
 /// 学校验证码是 4 帧动画 GIF：每帧只把部分字符加深、其余淡化或擦除，单帧只能看到 3 位。
 /// 逐帧按像素取最深色合成后，全部 4 位字符才会完整呈现。
-pub fn captcha_bitmap(bytes: &[u8]) -> Result<cpui::Bitmap, String> {
-    if bytes.starts_with(b"\xff\xd8") {
-        if let Ok(b) = cpui::Bitmap::from_jpeg(bytes) {
-            return Ok(b);
-        }
-    }
-    if bytes.starts_with(b"\x89PNG") {
-        if let Ok(b) = cpui::Bitmap::from_png(bytes) {
-            return Ok(b);
-        }
+/// JPEG / PNG 返回 None，由调用方直接按原字节解码。
+pub fn captcha_rgba(bytes: &[u8]) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+    if bytes.starts_with(b"\xff\xd8") || bytes.starts_with(b"\x89PNG") {
+        return Ok(None);
     }
     let (w, h, rgba) = merge_gif_frames(bytes)?;
-    let (rw, rh, scaled) = upscale_nearest(w, h, &rgba, 3);
-    cpui::Bitmap::from_rgba(rw, rh, scaled).ok_or_else(|| "验证码位图构造失败".to_string())
+    Ok(Some(upscale_nearest(w, h, &rgba, 3)))
 }
 
 /// 解码动画 GIF 的每一帧，并在每个像素上取最深（最暗）颜色合成
@@ -1179,7 +1172,7 @@ mod tests {
 
     #[test]
     fn parse_live_device_html() {
-        let html = include_str!("../assets/testdata/onlinedevice_list_hk.html");
+        let html = include_str!("../../../assets/testdata/onlinedevice_list_hk.html");
         let devs = parse_devices(html);
         assert_eq!(devs.len(), 4, "应解析出 3 台在线会话 + 1 台无感认证设备");
         assert!(devs.iter().any(|d| d.identifier == "10.0.0.11" && d.kind == DeviceKind::Session));
@@ -1191,7 +1184,7 @@ mod tests {
 
     #[test]
     fn parse_device_action_keys() {
-        let html = include_str!("../assets/testdata/onlinedevice_list_hk.html");
+        let html = include_str!("../../../assets/testdata/onlinedevice_list_hk.html");
         let devs = parse_devices(html);
         let pc = devs.iter().find(|d| d.identifier == "10.0.0.12").unwrap();
         assert_eq!(pc.uuid, "838383818f8724770190bd1e24db72cd0");
@@ -1272,7 +1265,7 @@ mod tests {
 
     #[test]
     fn real_animated_captcha_bitmap() {
-        let raw = include_bytes!("../assets/testdata/captcha_sample.gif");
+        let raw = include_bytes!("../../../assets/testdata/captcha_sample.gif");
         let (w, h, rgba) = merge_gif_frames(raw).unwrap();
         assert_eq!((w, h), (90, 58));
         let dark = rgba
@@ -1280,7 +1273,7 @@ mod tests {
             .filter(|p| p[0] < 130 && p[1] < 130 && p[2] < 130)
             .count();
         assert!(dark > 80, "合成后应包含完整 4 位字符，暗像素={dark}");
-        assert!(captcha_bitmap(raw).is_ok());
+        assert!(captcha_rgba(raw).unwrap().is_some());
     }
 
     #[test]
