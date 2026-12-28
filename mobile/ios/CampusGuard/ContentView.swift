@@ -163,6 +163,7 @@ struct ContentView: View {
     @State private var cookie = ""
     @State private var schoolId = ""
     @State private var captchaCode = ""
+    @State private var captchaPassword = ""
     @State private var captchaImage: UIImage?
     @State private var captchaMsg = ""
 
@@ -933,7 +934,7 @@ struct ContentView: View {
 
     private var captchaCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("未配置时会先自动沿用门户账号密码尝试一次。若提示密码错误，请改用统一身份认证密码或导入浏览器 Cookie（密码可能与校园网 ePortal 不同）。图形验证码会自动合成 4 位字符，请本人识别后输入。")
+            Text("验证码登录会沿用已保存的校园网密码；若统一身份认证密码与校园网 ePortal 不同，请在下方直接输入一次，或导入浏览器 Cookie。图形验证码会自动合成 4 位字符，请本人识别后输入。")
                 .font(.system(size: 13))
                 .foregroundColor(HIG.secondary)
                 .lineSpacing(2)
@@ -989,6 +990,15 @@ struct ContentView: View {
                     }
                     .buttonStyle(.plain)
                 }
+                SecureField("统一身份认证密码（留空沿用校园网密码）", text: $captchaPassword)
+                    .font(.system(size: 15))
+                    .foregroundColor(HIG.label)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .padding(.horizontal, 12)
+                    .frame(height: 40)
+                    .background(HIG.fill)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
         }
         .padding(16)
@@ -1975,7 +1985,7 @@ struct ContentView: View {
                    let img = UIImage(data: raw) {
                     let degraded = boolValue(data["degraded"])
                     captchaImage = img
-                    captchaMsg = (degraded ? "已直连统一身份认证获取验证码；" : "") + "已合成全部帧，请输入完整 4 位字符"
+                    captchaMsg = (degraded ? "已直连统一身份认证获取验证码；" : "") + "已合成全部帧，请输入完整 4 位字符；密码留空沿用校园网密码"
                 } else {
                     let err = str(resp["error"])
                     showToast(err.isEmpty ? "获取验证码失败" : err)
@@ -1990,13 +2000,17 @@ struct ContentView: View {
             showToast("请先输入图形验证码")
             return
         }
+        let pwd = captchaPassword.trimmingCharacters(in: .whitespacesAndNewlines)
+        var payload: [String: Any] = ["code": code]
+        if !pwd.isEmpty { payload["password"] = pwd }
         runInBackground {
-            let resp = Core.shared.call("captcha_login", ["code": code])
+            let resp = Core.shared.call("captcha_login", payload)
             DispatchQueue.main.async {
                 if resp["ok"] as? Bool == true {
                     showToast("自助服务会话已导入")
                     captchaImage = nil
                     captchaCode = ""
+                    captchaPassword = ""
                     captchaMsg = ""
                     refresh()
                 } else {

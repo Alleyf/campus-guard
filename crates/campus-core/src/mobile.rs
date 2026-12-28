@@ -645,13 +645,13 @@ impl MobileCore {
             "image_base64": image,
             "degraded": degraded,
             "merged_frames": true,
-            "hint": "已合成验证码全部帧，请输入完整 4 位字符"
+            "hint": "已合成验证码全部帧，请输入完整 4 位字符；密码留空将沿用校园网密码"
         }))
     }
 
-    fn do_captcha_login(&mut self, code: &str) -> Result<Value, String> {
+    fn do_captcha_login(&mut self, code: &str, password: Option<&str>) -> Result<Value, String> {
         let ch = self.cas.clone().ok_or_else(|| "请先获取验证码".to_string())?;
-        let count = selfservice::login_cas_with_code(&mut self.cfg, &ch, code)?;
+        let count = selfservice::login_cas_with_code_and_pwd(&mut self.cfg, &ch, code, password)?;
         let _ = self.cfg.save();
         self.cas = None;
         self.log(format_args!("统一身份认证登录成功，写入 {} 条会话", count));
@@ -703,7 +703,12 @@ impl MobileCore {
             "captcha_challenge" => self.do_captcha_challenge(),
             "captcha_login" => {
                 let code = value.get("code").and_then(|v| v.as_str()).unwrap_or("");
-                self.do_captcha_login(code)
+                let password = value
+                    .get("password")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                self.do_captcha_login(code, password)
             }
             "clear_logs" => {
                 self.state.logs.clear();

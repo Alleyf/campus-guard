@@ -747,8 +747,35 @@ fn upscale_nearest(w: u32, h: u32, rgba: &[u8], scale: u32) -> (u32, u32, Vec<u8
     (nw, nh, out)
 }
 
+/// 解析验证码登录使用的密码：本次输入 > 已配置的统一身份认证密码 > 校园网门户密码。
+/// 验证码登录由用户手动发起，因此未单独配置自助服务密码时可安全沿用门户密码。
+fn cas_login_password<'a>(cfg: &'a Config, pwd_override: Option<&'a str>) -> Result<&'a str, String> {
+    if let Some(p) = pwd_override.map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(p);
+    }
+    let self_pwd = cfg.self_service_password.trim();
+    if !self_pwd.is_empty() {
+        return Ok(self_pwd);
+    }
+    let portal_pwd = cfg.password.trim();
+    if !portal_pwd.is_empty() {
+        return Ok(portal_pwd);
+    }
+    Err("请先填写校园网/统一身份认证密码，或在验证码卡片中直接输入统一身份认证密码".into())
+}
+
 /// 用户本人填写验证码后完成 CAS 登录，并持久化自助服务会话（免后续重复验证）
 pub fn login_cas_with_code(cfg: &mut Config, ch: &CasChallenge, code: &str) -> Result<usize, String> {
+    login_cas_with_code_and_pwd(cfg, ch, code, None)
+}
+
+/// 同 `login_cas_with_code`，可传入本次临时输入的统一身份认证密码（不落盘保存）
+pub fn login_cas_with_code_and_pwd(
+    cfg: &mut Config,
+    ch: &CasChallenge,
+    code: &str,
+    pwd_override: Option<&str>,
+) -> Result<usize, String> {
     let code = code.trim();
     if code.is_empty() || code.len() > 12 || !code.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err("请输入正确的图形验证码".into());
@@ -758,10 +785,7 @@ pub fn login_cas_with_code(cfg: &mut Config, ch: &CasChallenge, code: &str) -> R
     } else {
         cfg.self_service_username.trim()
     };
-    let pwd = cfg.self_service_password.trim();
-    if pwd.is_empty() {
-        return Err("请先填写校园网/统一身份认证密码".into());
-    }
+    let pwd = cas_login_password(cfg, pwd_override)?;
     let rsa_url = join_url(&ch.cas_url, "rsa");
     let key_resp = req(&rsa_url, "POST", &[], &[("Referer", &ch.cas_url), ("Cookie", &ch.cookie)])?;
     let key_json: serde_json::Value =
@@ -1344,6 +1368,28 @@ mod tests {
         assert_eq!(
             cas_login_url_for(sso),
             "http://pass.hust.edu.cn/cas/login?service=http%3A%2F%2Fmyself.hust.edu.cn%3A8080%2Fselfservice%2Fmodule%2Fscgroup%2Fweb%2Fsso.jsf"
+        );
+    }
+
+    #[test]
+    fn cas_login_password_precedence() {
+        let mut cfg = Config::default();
+        assert!(cas_login_password(&cfg, None).is_err());
+        cfg.password = "portal-pwd".into();
+        assert_eq!(cas_login_password(&cfg, None).unwrap(), "portal-pwd");
+        assert_eq!(
+            cas_login_password(&cfg, Some("cas-pwd")).unwrap(),
+            "cas-pwd"
+        );
+        cfg.self_service_password = "saved-cas-pwd".into();
+        assert_eq!(cas_login_password(&cfg, None).unwrap(), "saved-cas-pwd");
+        assert_eq!(
+            cas_login_password(&cfg, Some("  ")).unwrap(),
+            "saved-cas-pwd"
+        );
+        assert_eq!(
+            cas_login_password(&cfg, Some("typed-pwd")).unwrap(),
+            "typed-pwd"
         );
     }
 
