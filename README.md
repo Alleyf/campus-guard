@@ -25,10 +25,10 @@
 
 在 [Releases](../../releases) 中下载：
 
-- `CampusGuard-1.3.0-Setup.exe`：用户级安装版（无需管理员权限，自动注册开始菜单与 Toast 权限，安装向导含品牌页眉与**开机自启可选组件**；安装后可通过开始菜单「启用开机自启 / 关闭开机自启」、应用设置页或 `--autostart=on|off|status` 随时启停，卸载时自动清理自启项）
-- `CampusGuard-1.3.0-Portable.zip`：便携版，解压即用（用安装目录下的 `install_autostart.bat` / `uninstall_autostart.bat` 启停自启）
-- `CampusGuard-1.3.0-Android.apk`：Android 端（arm64-v8a / armeabi-v7a / x86_64 三架构）
-- `CampusGuard-*.ipa`：iOS 端（需配置 `APPLE_TEAM_ID` 才能产出真机可安装签名包；未配置时为未签名 IPA）
+- `CampusGuard-1.3.2-Setup.exe`：用户级安装版（无需管理员权限，自动注册开始菜单与 Toast 权限，安装向导含品牌页眉与**开机自启可选组件**；安装后可通过开始菜单「启用开机自启 / 关闭开机自启」、应用设置页或 `--autostart=on|off|status` 随时启停，卸载时自动清理自启项）
+- `CampusGuard-1.3.2-Portable.zip`：便携版，解压即用（用安装目录下的 `install_autostart.bat` / `uninstall_autostart.bat` 启停自启）
+- `CampusGuard-1.3.2-Android.apk`：Android 端（arm64-v8a / armeabi-v7a / x86_64 三架构）
+- `CampusGuard-<版本>-unsigned.ipa`：iOS 端自签底包（**无需任何 Apple 证书**；下载后使用 Sideloadly / AltStore / 爱思助手 / ESign 等工具用自己的 Apple ID 重签安装，TrollStore 可直接安装）
 
 双击 `campus_guard.exe` 不会挂起终端（Windows GUI 子系统）。配置和状态保存在 exe 同目录，便于备份与迁移。
 
@@ -74,7 +74,8 @@ campus_guard.exe --minimized         # 仅托盘启动（配合开机自启）
 | v1.0.0 | 核心自愈 | Rust + CPUI 重写、后台守护、托盘、防封、断线归因 | 已交付 |
 | v1.1.0 | 产品化与品牌 | 首次登录门槛、官方矢量校徽与每校进程图标、Toast 通知、安装版/便携版、多学校与 Agent 提示词 | 已交付 |
 | v1.2.0 | 全链路自愈 + 品牌套件 | Wi-Fi 链路自动重连、产品品牌 Logo 与素材包、安装器品牌视觉、PRD 与路线图 | 已交付 |
-| **v1.3.0** | **同账号在线设备清单 + 网页端功能复刻** | **对接校园网自助服务系统，解析在线会话与无感认证设备、本机高亮、自动同步与防锁定冷却；完整复刻设备改名、强制下线、关闭无感认证，支持浏览器会话 Cookie 导入与统一身份认证验证码辅助登录** | **当前版本** |
+| v1.3.0 | 同账号在线设备清单 + 网页端功能复刻 | 对接校园网自助服务系统，解析在线会话与无感认证设备、本机高亮、自动同步与防锁定冷却；完整复刻设备改名、强制下线、关闭无感认证，支持浏览器会话 Cookie 导入与统一身份认证验证码辅助登录 | 已交付 |
+| **v1.3.2** | **移动端体验重构 + 免证书 iOS 打包** | **iOS SwiftUI 与 Android 界面按 Apple HIG 底部搜索、Material 3 FAB、Fluent 2 工具栏、Carbon 可排序多选数据表重构；修复 IPA 无法安装问题（AppIcon 去 Alpha、Info.plist 权限与方向、清理元数据），iOS 改为免证书构建自签底包，用户可用 Sideloadly / AltStore / 爱思助手 / ESign / TrollStore 自行签名安装** | **当前版本** |
 | v1.4.0 | 可观测性与舒适体验 | 健康度统计/日报、勿扰时段、一键脱敏诊断包、休眠唤醒即时补探 | 规划中 |
 | v2.0.0 | 平台与生态 | macOS/Linux 支持、协议插件化、多账号配置、学校档案分享 | 远期 |
 
@@ -118,15 +119,30 @@ cd mobile/android && ./gradlew assembleRelease
 
 应用清单已开启 `usesCleartextTraffic` 与明文网络安全配置（校园门户为纯 HTTP），前台服务与开机广播均已声明。
 
-### 构建 iOS IPA
+### 构建 iOS IPA（免证书，用户自签）
 
-iOS 真机 IPA **必须在 macOS + Xcode 上签名构建**（Windows 无法运行 Apple 工具链）。仓库已包含 SwiftUI 工程 `mobile/ios/CampusGuard.xcodeproj`、应用图标、ATS 放行配置与已编译的 `aarch64-apple-ios` 静态库 `libcampus_mobile.a`。在 Mac 上执行：
+iOS 应用只能在 macOS + Xcode 上编译打包（Windows 无法运行 Apple 工具链），但**不需要任何 Apple Developer 证书或描述文件**。仓库已包含 SwiftUI 工程 `mobile/ios/CampusGuard.xcodeproj`、应用图标、ATS 放行配置与 C 桥接源码。在 Mac 或 GitHub Actions（`macos-latest`）上执行：
 
 ```bash
-TEAM_ID=<Apple Developer Team ID> bash mobile/ios/build_ios.sh
+bash mobile/ios/build_ios.sh
 ```
 
-脚本会重新编译真机/模拟器 Rust 静态库、生成 `CampusCore.xcframework`、archive 并导出 `mobile/ios/build/ipa/CampusGuard.ipa`；未设置 `TEAM_ID` 时生成未签名 IPA 供编译与结构验证。
+脚本固定以 `CODE_SIGNING_ALLOWED=NO` 编译，流程为：重编真机/模拟器 Rust 静态库 → 生成 `CampusCore.xcframework` → Release 构建 `CampusGuard.app` → 清理 `xattr` / `.DS_Store` / `._*` / `_CodeSignature` → 可选 ad-hoc 签名（`codesign --sign -`）→ 打包 `mobile/ios/build/ipa/CampusGuard-<版本>-unsigned.ipa` → 解包校验 `Info.plist`、`Assets.car`、可执行文件与 `arm64` 架构、且不含 `__MACOSX` 垃圾文件。
+
+可选环境变量：`BUNDLE_ID`（默认 `com.campusguard.mobile`，与他人自签冲突时可改）、`BUILD_NUMBER`（默认由版本号推导）。
+
+### 下载后如何自签安装
+
+产出的 IPA 是**未包含 Apple 描述文件的自签底包**，不能直接点开安装，需要在自己的设备上用个人 Apple ID 重签一次（免费 Apple ID 即可，签名有效期 7 天，到期用同一工具续签；付费开发者账号为 1 年）：
+
+| 工具 | 平台 | 说明 |
+|---|---|---|
+| **Sideloadly** | Windows / macOS | 拖入 IPA，填自己的 Apple ID，连接设备点击 Start 即可安装；Windows 需先装 iTunes / Apple Devices |
+| **AltStore / SideStore** | Windows+iPhone / 仅 iPhone | 安装 AltServer 后把 IPA 发送到手机，支持后台自动续签（需同一 Wi-Fi 或配合 WireGuard） |
+| **爱思助手** | Windows | 「工具箱 → IPA 签名」导入 IPA，使用 Apple ID 签名后安装到已连接设备 |
+| **ESign / TrollStore** | 仅 iPhone | 直接在手机上导入 IPA 签名安装；TrollStore 支持的系统可安装已 ad-hoc 签名的包并永久有效 |
+
+自签后如出现「不受信任的开发者」提示，到 iPhone **设置 → 通用 → VPN 与设备管理** 中信任自己的 Apple ID 证书即可。Bundle ID 与他人冲突导致无法安装时，用 `BUNDLE_ID=com.<你的名字>.campusguard bash mobile/ios/build_ios.sh` 重新构建，或在 Sideloadly 中直接修改 Bundle ID。
 
 ### 远程 Release 自动打包
 
@@ -139,7 +155,7 @@ gh release create v1.3.1 --generate-notes
 # 或对已有 Release 手动重跑：Actions → Release (Windows + Android APK + iOS IPA) → Run workflow，填 tag
 ```
 
-- 要产出**真机可安装的签名 IPA**，需在仓库 Settings → Secrets and variables → Actions 配置 `APPLE_TEAM_ID`（可选 `APPLE_EXPORT_METHOD`，默认 `development`）；未配置时仍会产出未签名 `CampusGuard-unsigned.ipa` 与 `CampusCore.xcframework` 供验证。
+- iOS 任务**不需要配置任何 Secrets**：直接产出 `CampusGuard-<版本>-unsigned.ipa` 与 `CampusCore.xcframework`，上传为 Actions 产物 `campusguard-ios-ipa`，并随 Release 挂到 Assets；用户下载后按上文「下载后如何自签安装」自签即可。
 - Android 使用调试密钥签名，APK 可直接安装；Windows 端由 NSIS 生成用户级安装版。
 
 ### 平台能力差异

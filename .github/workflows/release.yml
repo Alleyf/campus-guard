@@ -60,11 +60,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Build IPA and XCFramework
-        env:
-          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          EXPORT_METHOD: ${{ secrets.APPLE_EXPORT_METHOD || 'development' }}
-        run: bash mobile/ios/build_ios.sh
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - name: Build self-signable IPA and XCFramework (no certificate required)
+        run: |
+          chmod +x mobile/ios/build_ios.sh
+          bash mobile/ios/build_ios.sh
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:

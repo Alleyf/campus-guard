@@ -467,7 +467,7 @@ dependencies = [
 
 [[package]]
 name = "campus-core"
-version = "1.3.0"
+version = "1.3.2"
 dependencies = [
  "encoding_rs",
  "gif",
@@ -478,7 +478,7 @@ dependencies = [
 
 [[package]]
 name = "campus-mobile"
-version = "1.3.0"
+version = "1.3.2"
 dependencies = [
  "campus-core",
  "jni",
@@ -487,7 +487,7 @@ dependencies = [
 
 [[package]]
 name = "campus_guard"
-version = "1.3.0"
+version = "1.3.2"
 dependencies = [
  "campus-core",
  "cpui",
