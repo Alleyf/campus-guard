@@ -1332,13 +1332,13 @@ mod tests {
         assert_eq!(pc.user_ip, "10.0.0.12");
         assert_eq!(pc.devicetype, "3");
         assert_eq!(pc.systemtype, "Linux");
-        assert_eq!(pc.rename_mac, "FCA9F537534F");
+        assert_eq!(pc.rename_mac, "AABBCCDDEE33");
         assert_eq!(pc.nosense_uuid, "838383819ac0ff7a01a051bd083e5b74");
         assert!(pc.can_rename() && pc.can_kick() && pc.can_cancel_no_sense());
         // rename key = devicenameuuid:userId:devicetype:systemtype:newname:usermac
         assert_eq!(
             format!("{}:TESTUSER:{}:{}:{}:{}", pc.devicenameuuid, pc.devicetype, pc.systemtype, "宿舍电脑", pc.rename_mac),
-            "kn:TESTUSER:3:Linux:宿舍电脑:FCA9F537534F"
+            "kn:TESTUSER:3:Linux:宿舍电脑:AABBCCDDEE33"
         );
         let mab = devs.iter().find(|d| d.kind == DeviceKind::NoSense).unwrap();
         assert_eq!(mab.uuid, "3");

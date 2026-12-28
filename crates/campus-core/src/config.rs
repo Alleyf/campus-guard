@@ -177,8 +177,9 @@ impl Config {
                         let _ = cfg.save();
                     }
                 }
-                // 旧版本把某台设备的样例 queryString 写进了默认配置；清除它，等待探测写入本机参数
-                if cfg.portal_url.contains("wlanuserip=282ea181fb8ddb1c") {
+                // 启动时丢弃上次持久化的 queryString（含与具体设备绑定的 wlanuserip/mac），
+                // 等待探测写入当前设备参数，避免把旧设备会话参数带到新环境
+                if cfg.portal_url.contains("wlanuserip=") {
                     cfg.clear_portal_query();
                     let _ = cfg.save();
                 }

@@ -1294,12 +1294,12 @@ mod tests {
         // 与 cpui 之前 Python 复刻 + 官方 security.js(Node) 实测向量一致
         let exp = "10001";
         let modulus = "94dd2a8675fb779e6b9f7103698634cd400f27a154afa67af6166a43fc26417222a79506d34cacc7641946abda1785b7acf9910ad6a0978c91ec84d40b71d2891379af19ffb333e7517e390bd26ac312fe940c340466b4a5d4af1d65c3b5944078f96a1a51a5a53e4bc302818b7c9f63c4a1b07bd7d874cef1c3d4b2f5eb7871";
-        let raw = "123456>818e406a058b61785560ff1aeadc0803";
+        let raw = "123456>00112233445566778899aabbccddeeff";
         let reversed: String = raw.chars().rev().collect();
         let got = rsa_encrypt(&reversed, exp, modulus).unwrap();
         assert_eq!(
             got,
-            "1f27a643eaea578b61c30c7e94f1eca6ccc9528bda198df91a980bb50c4d31e7b7ec166b3efdcc7145a29cc0b40c04e69a245711abefa43fa681267daf34ba65e4571f568860bd7a5a399a46fa46480ce42fd24753081dc98811a7849941457c2e7bbe1e71bb8638e02288324edb69944e17a120b7e532957b4577779b7789ba"
+            "408f2c46b89f4ec5dc8366ce828d62bc80626b52c43fb1c8b07894d3046fbdbca33b709eb70e455c1e734da6c8c73433f5916191ce2f55797de1b995311fa6cbae14620217cf6a39a9dd0a1de1327038fc6d3f7d9a9dd1c439a9dcbd29832c74077afab3a6bc9c9ff4e45ad8bcec546557f6718814acbfb7a608e8df457af7f9"
         );
     }
 
@@ -1469,17 +1469,17 @@ mod tests {
     #[test]
     fn parse_portal_devices_from_info() {
         let info = serde_json::json!({
-            "userIp": "10.17.120.37",
-            "userMac": "5847ca71bda9",
+            "userIp": "10.0.0.21",
+            "userMac": "aabbccddeeff",
             "userName": "测试",
-            "mabInfo": r#"[{"userMac":"FCA9F537534F","deviceName":"","deviceType":"无线移动终端","systemType":"Android","createTime":"2026-12-29","userMabInfoUuid":"uuid-1"}]"#
+            "mabInfo": r#"[{"userMac":"112233445566","deviceName":"","deviceType":"无线移动终端","systemType":"Android","createTime":"2026-12-29","userMabInfoUuid":"uuid-1"}]"#
         });
         let devs = parse_portal_devices(&info);
         assert_eq!(devs.len(), 2);
         assert_eq!(devs[0].kind, DeviceKind::Session);
-        assert_eq!(devs[0].identifier, "10.17.120.37");
+        assert_eq!(devs[0].identifier, "10.0.0.21");
         assert_eq!(devs[1].kind, DeviceKind::NoSense);
-        assert_eq!(devs[1].mac, "FCA9F537534F");
+        assert_eq!(devs[1].mac, "112233445566");
         assert_eq!(devs[1].nosense_uuid, "uuid-1");
         assert_eq!(devs[1].name, "Android 设备");
     }
