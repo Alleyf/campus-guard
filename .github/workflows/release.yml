@@ -55,9 +55,13 @@ jobs:
           if-no-files-found: error
 
   ios:
-    name: iOS IPA
-    # 固定到 macos-15-intel（x64）池：与 macos-latest / macos-15（arm64）分开容量，避免排队拥塞
-    runs-on: macos-15-intel
+    name: iOS IPA (${{ matrix.runner }})
+    # GitHub 托管 macOS 池容量紧张时任务会排队 15 分钟后被取消；两个池同时排队，任一成功即可产出 IPA
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -70,7 +74,7 @@ jobs:
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: campusguard-ios-ipa
+          name: campusguard-ios-ipa-${{ matrix.runner }}
           path: |
             mobile/ios/build/ipa/*.ipa
             mobile/ios/build/CampusCore.xcframework
@@ -124,12 +128,17 @@ jobs:
   publish:
     name: Attach to GitHub Release
     needs: [android, ios, desktop]
+    # iOS 矩阵中任一池成功即可发布（另一个池被取消不应阻塞）
+    if: ${{ !cancelled() && needs.android.result == 'success' && needs.desktop.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
+      - name: Require iOS IPA artifact
+        run: |
+          test -n "$(find release-assets -maxdepth 3 -name '*.ipa' -print -quit)" || { echo "::error::未找到 iOS IPA 构建产物（iOS 构建未成功）"; exit 1; }
       - name: List built assets
         run: |
           find release-assets -maxdepth 2 -type f -printf '%p (%s bytes)\n'
