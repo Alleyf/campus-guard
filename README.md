@@ -27,6 +27,8 @@
 
 - `CampusGuard-1.3.0-Setup.exe`：用户级安装版（无需管理员权限，自动注册开始菜单与 Toast 权限，安装向导含品牌页眉与**开机自启可选组件**；安装后可通过开始菜单「启用开机自启 / 关闭开机自启」、应用设置页或 `--autostart=on|off|status` 随时启停，卸载时自动清理自启项）
 - `CampusGuard-1.3.0-Portable.zip`：便携版，解压即用（用安装目录下的 `install_autostart.bat` / `uninstall_autostart.bat` 启停自启）
+- `CampusGuard-1.3.0-Android.apk`：Android 端（arm64-v8a / armeabi-v7a / x86_64 三架构）
+- `CampusGuard-*.ipa`：iOS 端（需配置 `APPLE_TEAM_ID` 才能产出真机可安装签名包；未配置时为未签名 IPA）
 
 双击 `campus_guard.exe` 不会挂起终端（Windows GUI 子系统）。配置和状态保存在 exe 同目录，便于备份与迁移。
 
@@ -124,7 +126,21 @@ iOS 真机 IPA **必须在 macOS + Xcode 上签名构建**（Windows 无法运�
 TEAM_ID=<Apple Developer Team ID> bash mobile/ios/build_ios.sh
 ```
 
-脚本会重新编译真机/模拟器 Rust 静态库、生成 `CampusCore.xcframework`、archive 并导出 `mobile/ios/build/ipa/CampusGuard.ipa`；未设置 `TEAM_ID` 时生成未签名 IPA 供编译与结构验证。也可在 GitHub Actions 运行 `Build Mobile (APK + IPA)`（`APPLE_TEAM_ID` 配置到仓库 Secrets 后自动产出真机可安装 IPA）。
+脚本会重新编译真机/模拟器 Rust 静态库、生成 `CampusCore.xcframework`、archive 并导出 `mobile/ios/build/ipa/CampusGuard.ipa`；未设置 `TEAM_ID` 时生成未签名 IPA 供编译与结构验证。
+
+### 远程 Release 自动打包
+
+`.github/workflows/release.yml` 在 **GitHub Release 发布（published）** 或手动触发 `Run workflow` 时，并行执行 `android` / `ios` / `desktop` 三个构建任务，并把 `Setup.exe`、`Portable.zip`、`.apk`、`.ipa` 全部挂载到该 Release 的 Assets：
+
+```bash
+# 打 tag 并发布 Release，即自动触发三端构建与上传
+git tag v1.3.1 && git push origin v1.3.1
+gh release create v1.3.1 --generate-notes
+# 或对已有 Release 手动重跑：Actions → Release (Windows + Android APK + iOS IPA) → Run workflow，填 tag
+```
+
+- 要产出**真机可安装的签名 IPA**，需在仓库 Settings → Secrets and variables → Actions 配置 `APPLE_TEAM_ID`（可选 `APPLE_EXPORT_METHOD`，默认 `development`）；未配置时仍会产出未签名 `CampusGuard-unsigned.ipa` 与 `CampusCore.xcframework` 供验证。
+- Android 使用调试密钥签名，APK 可直接安装；Windows 端由 NSIS 生成用户级安装版。
 
 ### 平台能力差异
 

@@ -29,6 +29,7 @@ xcodebuild -create-xcframework \
   -library "$BUILD/ios-sim/libcampus_mobile.a" -headers "$IOS/CampusGuard/CampusCore/include" \
   -output "$BUILD/CampusCore.xcframework"
 
+mkdir -p "$BUILD/ipa"
 if [ -n "$TEAM_ID" ]; then
   echo "==> 3/4 Archive + 正式签名导出 IPA (TEAM_ID=$TEAM_ID)"
   sed "s/REPLACE_WITH_TEAM_ID/$TEAM_ID/; s|<string>development</string>|<string>$EXPORT_METHOD</string>|" \
@@ -45,9 +46,9 @@ else
     -sdk iphoneos -derivedDataPath "$BUILD/derived" \
     CODE_SIGNING_ALLOWED=NO build
   APP="$BUILD/derived/Build/Products/Release-iphoneos/CampusGuard.app"
-  mkdir -p "$BUILD/ipa/Payload" "$BUILD/ipa"
-  rm -rf "$BUILD/ipa/Payload/CampusGuard.app"
+  rm -rf "$BUILD/ipa/Payload" "$BUILD/ipa/CampusGuard-unsigned.ipa"
+  mkdir -p "$BUILD/ipa/Payload"
   cp -R "$APP" "$BUILD/ipa/Payload/"
-  (cd "$BUILD/ipa" && zip -qry "$BUILD/CampusGuard-unsigned.ipa" Payload)
-  echo "==> 4/4 完成：$BUILD/CampusGuard-unsigned.ipa（真机安装需在 Xcode 中选择团队重签名）"
+  (cd "$BUILD/ipa" && zip -qry "$BUILD/ipa/CampusGuard-unsigned.ipa" Payload)
+  echo "==> 4/4 完成：$BUILD/ipa/CampusGuard-unsigned.ipa（真机安装需在 Xcode 中选择团队重签名）"
 fi

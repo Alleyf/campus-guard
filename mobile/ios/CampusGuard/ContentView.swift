@@ -172,7 +172,8 @@ struct ContentView: View {
                 if devices.isEmpty {
                     Text("暂无设备数据").font(.caption).foregroundColor(.secondary)
                 } else {
-                    ForEach(devices, id: \.self) { d in
+                    ForEach(devices.indices, id: \.self) { idx in
+                        let d = devices[idx]
                         VStack(alignment: .leading, spacing: 6) {
                             Text("\(d["name"] as? String ?? "") · \(d["category"] as? String ?? "")")
                                 .font(.subheadline.weight(.semibold))
@@ -204,7 +205,8 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     if !schools.isEmpty {
                         Picker("学校", selection: $schoolId) {
-                            ForEach(schools, id: \.self) { s in
+                            ForEach(schools.indices, id: \.self) { idx in
+                                let s = schools[idx]
                                 Text(s["name"] as? String ?? "学校")
                                     .tag(s["id"] as? String ?? "")
                             }

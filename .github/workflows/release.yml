@@ -1,0 +1,140 @@
+name: Release (Windows + Android APK + iOS IPA)
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '已发布的 Release 标签（如 v1.3.1）；留空则仅构建并上传 Actions Artifacts'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.release.tag_name || inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - name: Install Android NDK and platform
+        run: |
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0" >/dev/null
+          echo "ANDROID_NDK_HOME=$SDK/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - name: Build Rust libraries
+        run: bash mobile/android/build_rust.sh "$ANDROID_NDK_HOME"
+      - name: Build APK
+        working-directory: mobile/android
+        run: ./gradlew assembleRelease --no-daemon
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: campusguard-android-apk
+          path: mobile/android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+  ios:
+    name: iOS IPA
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build IPA and XCFramework
+        env:
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          EXPORT_METHOD: ${{ secrets.APPLE_EXPORT_METHOD || 'development' }}
+        run: bash mobile/ios/build_ios.sh
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: campusguard-ios-ipa
+          path: |
+            mobile/ios/build/ipa/*.ipa
+            mobile/ios/build/CampusCore.xcframework
+          if-no-files-found: error
+
+  desktop:
+    name: Windows Setup / Portable
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build desktop binary
+        run: cargo build -p campus_guard --release
+      - name: Package Setup and Portable
+        shell: pwsh
+        run: |
+          $root = $env:GITHUB_WORKSPACE
+          $ver = (Select-String -Path "$root\Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if (-not $ver) { throw "无法从 Cargo.toml 读取版本号" }
+          New-Item -ItemType Directory -Force -Path "$root\dist\schools\hust" | Out-Null
+          Copy-Item "$root\target\release\campus_guard.exe" "$root\dist\campus_guard.exe" -Force
+          Copy-Item "$root\target\release\campus_guard.exe" "$root\dist\schools\hust\campus_guard_hust.exe" -Force
+          $portable = "$root\dist\CampusGuard-$ver-Portable.zip"
+          $items = @(
+            "$root\dist\campus_guard.exe",
+            "$root\dist\AGENT_SETUP_PROMPT.txt",
+            "$root\dist\install_autostart.bat",
+            "$root\dist\uninstall_autostart.bat",
+            "$root\dist\start_tray.vbs",
+            "$root\packaging\README.txt"
+          )
+          Compress-Archive -Path $items -DestinationPath $portable -Force
+          $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (-not (Test-Path $makensis)) { $makensis = "$env:ProgramFiles\NSIS\makensis.exe" }
+          if (-not (Test-Path $makensis)) {
+            choco install nsis -y --no-progress
+            $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          }
+          & $makensis "/DPRODUCT_VERSION=$ver" "/DDIST_DIR=$root\dist" "/DASSET_DIR=$root\assets" "$root\packaging\CampusGuard.nsi"
+          if ($LASTEXITCODE -ne 0) { throw "NSIS 打包失败" }
+          "RELEASE_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Upload desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: campusguard-windows
+          path: |
+            dist/CampusGuard-*-Setup.exe
+            dist/CampusGuard-*-Portable.zip
+          if-no-files-found: error
+
+  publish:
+    name: Attach to GitHub Release
+    needs: [android, ios, desktop]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: List built assets
+        run: |
+          find release-assets -maxdepth 2 -type f -printf '%p (%s bytes)\n'
+      - name: Upload to Release
+        if: github.event_name == 'release' || inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          gh release view "$TAG" >/dev/null
+          find release-assets -maxdepth 2 -type f \( -name '*.apk' -o -name '*.ipa' -o -name '*.exe' -o -name '*.zip' \) -print0 \
+            | xargs -0 -I{} gh release upload "$TAG" "{}" --clobber
+          gh release view "$TAG" --json assets --jq '.assets[].name'
