@@ -636,10 +636,17 @@ impl MobileCore {
 
     fn do_captcha_challenge(&mut self) -> Result<Value, String> {
         let ch = selfservice::cas_challenge(&self.cfg)?;
-        let image = base64_encode(&ch.captcha);
+        // 动画 GIF 单帧只有 3 位：核心逐帧合成完整 4 位并输出 PNG，避免各端只渲染首帧
+        let rendered = selfservice::captcha_png(&ch.captcha)?;
+        let image = base64_encode(&rendered);
         let degraded = ch.degraded;
         self.cas = Some(ch);
-        Ok(json!({ "image_base64": image, "degraded": degraded }))
+        Ok(json!({
+            "image_base64": image,
+            "degraded": degraded,
+            "merged_frames": true,
+            "hint": "已合成验证码全部帧，请输入完整 4 位字符"
+        }))
     }
 
     fn do_captcha_login(&mut self, code: &str) -> Result<Value, String> {

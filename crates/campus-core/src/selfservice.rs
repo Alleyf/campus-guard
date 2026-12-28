@@ -641,6 +641,30 @@ pub fn captcha_rgba(bytes: &[u8]) -> Result<Option<(u32, u32, Vec<u8>)>, String>
     Ok(Some(upscale_nearest(w, h, &rgba, 3)))
 }
 
+/// 把动画 GIF 验证码逐帧合成为可直接展示的完整 4 位 PNG。
+/// 移动端直接解码原始 GIF 时只会显示第一帧（仅 3 位数字），因此统一由核心输出合成后的 PNG；
+/// JPEG / PNG 原样返回。
+pub fn captcha_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    match captcha_rgba(bytes)? {
+        Some((w, h, rgba)) => {
+            let mut out = Vec::new();
+            {
+                let mut enc = png::Encoder::new(&mut out, w, h);
+                enc.set_color(png::ColorType::Rgba);
+                enc.set_depth(png::BitDepth::Eight);
+                let mut writer = enc
+                    .write_header()
+                    .map_err(|e| format!("验证码 PNG 编码失败：{e}"))?;
+                writer
+                    .write_image_data(&rgba)
+                    .map_err(|e| format!("验证码 PNG 写入失败：{e}"))?;
+            }
+            Ok(out)
+        }
+        None => Ok(bytes.to_vec()),
+    }
+}
+
 /// 解码动画 GIF 的每一帧，并在每个像素上取最深（最暗）颜色合成
 fn merge_gif_frames(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     use std::io::Cursor;
@@ -1366,6 +1390,23 @@ mod tests {
             .count();
         assert!(dark > 80, "合成后应包含完整 4 位字符，暗像素={dark}");
         assert!(captcha_rgba(raw).unwrap().is_some());
+    }
+
+    #[test]
+    fn real_animated_captcha_png() {
+        use std::io::Cursor;
+        let raw = include_bytes!("../../../assets/testdata/captcha_sample.gif");
+        let png_bytes = captcha_png(raw).unwrap();
+        assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let mut reader = png::Decoder::new(Cursor::new(&png_bytes)).read_info().unwrap();
+        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buf).unwrap();
+        assert_eq!((info.width, info.height), (270, 174));
+        let dark = buf[..info.buffer_size()]
+            .chunks_exact(4)
+            .filter(|p| p[0] < 130 && p[1] < 130 && p[2] < 130)
+            .count();
+        assert!(dark > 80, "合成 PNG 应包含完整 4 位字符，暗像素={dark}");
     }
 
     #[test]

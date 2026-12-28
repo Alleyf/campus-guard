@@ -1336,7 +1336,7 @@ public class MainActivity extends Activity {
             img.setImageBitmap(captchaBitmap);
             img.setAdjustViewBounds(true);
             img.setScaleType(ImageView.ScaleType.FIT_START);
-            LinearLayout.LayoutParams imgLp = new LinearLayout.LayoutParams(WRAP, dp(56));
+            LinearLayout.LayoutParams imgLp = new LinearLayout.LayoutParams(WRAP, dp(76));
             imgLp.bottomMargin = dp(6);
             capLeft.addView(img, imgLp);
         }
@@ -1984,7 +1984,8 @@ public class MainActivity extends Activity {
                         byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
                         captchaBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
                     } catch (Exception ignored) {}
-                    captchaMsg = d != null && d.optBoolean("degraded", false) ? "已直连统一身份认证获取验证码" : "请输入图中 4 位字符";
+                    captchaMsg = (d != null && d.optBoolean("degraded", false) ? "已直连统一身份认证获取验证码；" : "")
+                            + "已合成全部帧，请输入完整 4 位字符";
                     renderAll();
                 } else {
                     toast("未获取到验证码图片，请稍后重试");

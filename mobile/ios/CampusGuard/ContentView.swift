@@ -966,7 +966,7 @@ struct ContentView: View {
                     .resizable()
                     .scaledToFit()
                     .frame(maxWidth: .infinity)
-                    .frame(maxHeight: 88)
+                    .frame(maxHeight: 112)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 HStack(spacing: 10) {
                     TextField("输入 4 位字符", text: $captchaCode)
@@ -1975,7 +1975,7 @@ struct ContentView: View {
                    let img = UIImage(data: raw) {
                     let degraded = boolValue(data["degraded"])
                     captchaImage = img
-                    captchaMsg = degraded ? "已直连统一身份认证获取验证码" : "请输入图中 4 位字符"
+                    captchaMsg = (degraded ? "已直连统一身份认证获取验证码；" : "") + "已合成全部帧，请输入完整 4 位字符"
                 } else {
                     let err = str(resp["error"])
                     showToast(err.isEmpty ? "获取验证码失败" : err)
