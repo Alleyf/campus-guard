@@ -43,12 +43,15 @@ jobs:
         run: bash mobile/android/build_rust.sh "$ANDROID_NDK_HOME"
       - name: Build APK
         working-directory: mobile/android
-        run: chmod +x gradlew && ./gradlew assembleRelease --no-daemon
+        run: |
+          chmod +x gradlew && ./gradlew assembleRelease --no-daemon
+          VER=$(grep -m1 '^version = ' ../../Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          cp app/build/outputs/apk/release/app-release.apk "app/build/outputs/apk/release/CampusGuard-$VER-Android.apk"
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: campusguard-android-apk
-          path: mobile/android/app/build/outputs/apk/release/*.apk
+          path: mobile/android/app/build/outputs/apk/release/CampusGuard-*.apk
           if-no-files-found: error
 
   ios:
