@@ -291,6 +291,8 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
 pub fn probe(cfg: &Config) -> (NetStatus, String, String) {
     let timeout = Duration::from_secs(cfg.timeout_sec);
     let marker = cfg.online_marker.trim().to_ascii_lowercase();
+    let mut empty_portal_detail = String::new();
+    let mut tried_portal_index = false;
     for target in &cfg.check_targets {
         if let Ok(resp) = http_req(target, "GET", &[], &[], timeout, 4096) {
             let body_lower = String::from_utf8_lossy(&resp.body).to_ascii_lowercase();
@@ -305,27 +307,30 @@ pub fn probe(cfg: &Config) -> (NetStatus, String, String) {
                 || contains_bytes(&resp.body, "上网认证".as_bytes());
             if is_portal {
                 if q.is_empty() {
-                    // 拦截页可能未带参数；再向门户入口请求一次，拿重定向里的 queryString
-                    let portal_index =
-                        format!("{}/index.jsp", cfg.portal_base.trim_end_matches('/'));
-                    if let Ok(r2) = http_req(&portal_index, "GET", &[], &[], timeout, 4096) {
-                        let q2 = {
-                            let from_loc = query_from_url(&r2.location);
-                            if from_loc.is_empty() {
-                                query_from_body(&r2.body)
-                            } else {
-                                from_loc
+                    // 某个探测目标可能只返回不带参数的拦截页；继续尝试其他目标
+                    if !tried_portal_index {
+                        tried_portal_index = true;
+                        let portal_index =
+                            format!("{}/index.jsp", cfg.portal_base.trim_end_matches('/'));
+                        if let Ok(r2) = http_req(&portal_index, "GET", &[], &[], timeout, 4096) {
+                            let q2 = {
+                                let from_loc = query_from_url(&r2.location);
+                                if from_loc.is_empty() {
+                                    query_from_body(&r2.body)
+                                } else {
+                                    from_loc
+                                }
+                            };
+                            if !q2.is_empty() {
+                                return (NetStatus::Portal, q2, "被认证门户拦截".into());
                             }
-                        };
-                        if !q2.is_empty() {
-                            return (NetStatus::Portal, q2, "被认证门户拦截".into());
                         }
                     }
-                    return (
-                        NetStatus::Portal,
-                        q,
-                        "被认证门户拦截（未从响应中取得认证参数）".into(),
-                    );
+                    if empty_portal_detail.is_empty() {
+                        empty_portal_detail =
+                            "被认证门户拦截（未从响应中取得认证参数）".into();
+                    }
+                    continue;
                 }
                 return (NetStatus::Portal, q, "被认证门户拦截".into());
             }
@@ -339,6 +344,29 @@ pub fn probe(cfg: &Config) -> (NetStatus, String, String) {
             }
         }
     }
+    if !empty_portal_detail.is_empty() {
+        // 再试几个常见的 HTTP 强制门户探测地址，直到拿到带参数的跳转
+        for target in [
+            "http://captive.apple.com/hotspot-detect.html",
+            "http://connectivitycheck.gstatic.com/generate_204",
+            "http://www.google.com/",
+        ] {
+            if let Ok(resp) = http_req(target, "GET", &[], &[], timeout, 4096) {
+                let q = {
+                    let from_loc = query_from_url(&resp.location);
+                    if from_loc.is_empty() {
+                        query_from_body(&resp.body)
+                    } else {
+                        from_loc
+                    }
+                };
+                if !q.is_empty() {
+                    return (NetStatus::Portal, q, "被认证门户拦截".into());
+                }
+            }
+        }
+        return (NetStatus::Portal, String::new(), empty_portal_detail);
+    }
     // 外网不可达时，看门户本身是否可达
     let base = cfg.portal_base.trim_end_matches('/');
     let portal = format!("{base}/index.jsp");
@@ -351,7 +379,12 @@ pub fn probe(cfg: &Config) -> (NetStatus, String, String) {
                 from_loc
             }
         };
-        return (NetStatus::Portal, q, "外网不通但门户可达".into());
+        let detail = if q.is_empty() {
+            "外网不通但门户可达（未从响应中取得认证参数）"
+        } else {
+            "外网不通但门户可达"
+        };
+        return (NetStatus::Portal, q, detail.into());
     }
     (NetStatus::LinkDown, String::new(), "链路/DNS 暂不可达".into())
 }

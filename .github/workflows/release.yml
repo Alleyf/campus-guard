@@ -55,13 +55,10 @@ jobs:
           if-no-files-found: error
 
   ios:
-    name: iOS IPA (${{ matrix.runner }})
-    # GitHub 托管 macOS 池容量紧张时任务会排队 15 分钟后被取消；两个池同时排队，任一成功即可产出 IPA
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-15, macos-15-intel]
-    runs-on: ${{ matrix.runner }}
+    name: iOS IPA (macos-15-intel)
+    # 固定使用 intel 池：交叉编译产物与宿主架构无关；macos-15 池经常排队超时
+    runs-on: macos-15-intel
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -74,7 +71,7 @@ jobs:
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: campusguard-ios-ipa-${{ matrix.runner }}
+          name: campusguard-ios-ipa
           path: |
             mobile/ios/build/ipa/*.ipa
             mobile/ios/build/CampusCore.xcframework

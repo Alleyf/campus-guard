@@ -14,7 +14,7 @@ BUNDLE_ID="${BUNDLE_ID:-com.campusguard.mobile}"
 
 # 从 Cargo.toml 同步版本号
 APP_VERSION="$(grep -m1 '^version = ' "$ROOT/Cargo.toml" | sed -E 's/.*"([^"]+)".*/\1/' || true)"
-APP_VERSION="${APP_VERSION:-1.3.6}"
+APP_VERSION="${APP_VERSION:-1.3.7}"
 BUILD_NUMBER="${BUILD_NUMBER:-$(echo "$APP_VERSION" | awk -F. '{printf "%d%02d%02d", $1, $2, $3}')}"
 
 echo "==> CampusGuard iOS 自签底包构建 v${APP_VERSION} (${BUILD_NUMBER}) · BundleID=${BUNDLE_ID}"
