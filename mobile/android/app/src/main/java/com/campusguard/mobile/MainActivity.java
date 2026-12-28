@@ -785,6 +785,24 @@ public class MainActivity extends Activity {
         return row;
     }
 
+    private LinearLayout sectionTitle(String title, String trailing) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(6), dp(14), dp(6), dp(8));
+        TextView t = tv(title, 16f, C_ON_SURFACE, true);
+        t.setSingleLine(true);
+        row.addView(t, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        if (trailing != null && !trailing.isEmpty()) {
+            TextView r = tv(trailing, 12.5f, C_ON_SURFACE_VARIANT, false);
+            r.setSingleLine(true);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(WRAP, WRAP);
+            rlp.leftMargin = dp(12);
+            row.addView(r, rlp);
+        }
+        return row;
+    }
+
     private TextView addKv(LinearLayout card, String key, String value, int valueColor, boolean medium) {
         boolean first = card.getChildCount() == 0;
         if (!first) {
@@ -1235,7 +1253,8 @@ public class MainActivity extends Activity {
         btn.setGravity(Gravity.CENTER);
         btn.setMinimumHeight(dp(52));
         btn.setPadding(dp(20), 0, dp(20), 0);
-        btn.setBackground(ripple(roundRect(bgColor, 26, 0, 0), Color.argb(46, fgColor)));
+        int rippleColor = Color.argb(46, Color.red(fgColor), Color.green(fgColor), Color.blue(fgColor));
+        btn.setBackground(ripple(roundRect(bgColor, 26, 0, 0), rippleColor));
         btn.setContentDescription(label);
         btn.addView(icon(iconRes, 18, fgColor), new LinearLayout.LayoutParams(dp(18), dp(18)));
         TextView t = tv(label, 15f, fgColor, true);
