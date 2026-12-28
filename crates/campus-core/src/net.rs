@@ -75,6 +75,31 @@ pub fn http_req(
     timeout: Duration,
     max_body: usize,
 ) -> Result<HttpResp, String> {
+    http_req_inner(url, method, body, extra, timeout, max_body, true)
+}
+
+/// 门户探测/HTML 页面用宽松读取：允许提前 EOF 或截断时返回已收到的数据，
+/// 避免声明的 Content-Length 不准确时整个探测被放弃；JSON API 仍走严格的 `http_req`。
+pub fn http_req_lenient(
+    url: &str,
+    method: &str,
+    body: &[u8],
+    extra: &[(&str, &str)],
+    timeout: Duration,
+    max_body: usize,
+) -> Result<HttpResp, String> {
+    http_req_inner(url, method, body, extra, timeout, max_body, false)
+}
+
+fn http_req_inner(
+    url: &str,
+    method: &str,
+    body: &[u8],
+    extra: &[(&str, &str)],
+    timeout: Duration,
+    max_body: usize,
+    strict_body: bool,
+) -> Result<HttpResp, String> {
     let (host, port, path) = parse_url(url)?;
     let bound_if = wifi_ifindex();
     let ips = resolve_ips(&host, bound_if, timeout)?;
@@ -164,12 +189,16 @@ pub fn http_req(
         let deadline = Instant::now() + timeout;
         while data.len() < limit {
             if Instant::now() >= deadline {
-                return Err(format!("响应体读取超时（已收 {}/{limit} 字节）", data.len()));
+                if strict_body {
+                    return Err(format!("响应体读取超时（已收 {}/{limit} 字节）", data.len()));
+                }
+                break;
             }
             match stream.read(&mut buf) {
                 Ok(0) => {
-                    // 声明了 Content-Length 却提前结束：绝不能把半包 JSON 交给上层解析
-                    if content_length.is_some() {
+                    // 声明了 Content-Length 却提前结束：JSON API 绝不能把半包交给解析层；
+                    // 门户 HTML/探测允许返回已收到的部分内容（queryString 往往在前几 KB）
+                    if strict_body && content_length.is_some() {
                         return Err(format!("响应体不完整（已收 {}/{limit} 字节）", data.len()));
                     }
                     break;
@@ -181,10 +210,13 @@ pub fn http_req(
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                     ) =>
                 {
-                    return Err(format!("响应体读取超时（已收 {}/{limit} 字节）", data.len()));
+                    if strict_body {
+                        return Err(format!("响应体读取超时（已收 {}/{limit} 字节）", data.len()));
+                    }
+                    break;
                 }
                 Err(_) => {
-                    if content_length.is_some() {
+                    if strict_body && content_length.is_some() {
                         return Err(format!("响应体读取失败（已收 {}/{limit} 字节）", data.len()));
                     }
                     break;
@@ -596,7 +628,7 @@ pub fn probe(cfg: &Config) -> (NetStatus, String, String) {
     let mut empty_portal_detail = String::new();
     let mut tried_portal_index = false;
     for target in &cfg.check_targets {
-        if let Ok(resp) = http_req(target, "GET", &[], &[], timeout, 4096) {
+        if let Ok(resp) = http_req_lenient(target, "GET", &[], &[], timeout, 4096) {
             let body_lower = String::from_utf8_lossy(&resp.body).to_ascii_lowercase();
             let loc_lower = resp.location.to_ascii_lowercase();
             let mut q = query_from_url(&resp.location);
@@ -614,7 +646,7 @@ pub fn probe(cfg: &Config) -> (NetStatus, String, String) {
                         tried_portal_index = true;
                         let portal_index =
                             format!("{}/index.jsp", cfg.portal_base.trim_end_matches('/'));
-                        if let Ok(r2) = http_req(&portal_index, "GET", &[], &[], timeout, 4096) {
+                        if let Ok(r2) = http_req_lenient(&portal_index, "GET", &[], &[], timeout, 4096) {
                             let q2 = {
                                 let from_loc = query_from_url(&r2.location);
                                 if from_loc.is_empty() {
@@ -653,7 +685,7 @@ pub fn probe(cfg: &Config) -> (NetStatus, String, String) {
             "http://connectivitycheck.gstatic.com/generate_204",
             "http://www.google.com/",
         ] {
-            if let Ok(resp) = http_req(target, "GET", &[], &[], timeout, 4096) {
+            if let Ok(resp) = http_req_lenient(target, "GET", &[], &[], timeout, 4096) {
                 let q = {
                     let from_loc = query_from_url(&resp.location);
                     if from_loc.is_empty() {
@@ -672,7 +704,7 @@ pub fn probe(cfg: &Config) -> (NetStatus, String, String) {
     // 外网不可达时，看门户本身是否可达
     let base = cfg.portal_base.trim_end_matches('/');
     let portal = format!("{base}/index.jsp");
-    if let Ok(resp) = http_req(&portal, "GET", &[], &[], timeout, 4096) {
+    if let Ok(resp) = http_req_lenient(&portal, "GET", &[], &[], timeout, 4096) {
         let q = {
             let from_loc = query_from_url(&resp.location);
             if from_loc.is_empty() {
@@ -722,9 +754,34 @@ fn json_str(v: &serde_json::Value, key: &str) -> String {
         .unwrap_or_default()
 }
 
+/// 主动向门户索取当前设备的 queryString（wlanuserip/mac/nasip 等）。
+/// probe 没拿到参数、或已在线但未建立本账号会话时作为兜底；全部失败才回退同门户记住的参数。
+pub fn fetch_portal_query(cfg: &Config) -> String {
+    let timeout = Duration::from_secs(cfg.timeout_sec);
+    let base = cfg.portal_base.trim_end_matches('/').to_string() + "/";
+    for url in [
+        format!("{base}index.jsp"),
+        base,
+        "http://www.msftconnecttest.com/connecttest.txt".into(),
+        "http://www.baidu.com/".into(),
+    ] {
+        if let Ok(resp) = http_req_lenient(&url, "GET", &[], &[], timeout, 8192) {
+            let q = query_from_url(&resp.location);
+            if !q.is_empty() {
+                return q;
+            }
+            let q = query_from_body(&resp.body);
+            if !q.is_empty() {
+                return q;
+            }
+        }
+    }
+    query_from_url(&cfg.portal_url)
+}
+
 pub fn login(cfg: &Config, query_string: &str) -> Result<String, String> {
     let qs = if query_string.is_empty() {
-        query_from_url(&cfg.portal_url)
+        fetch_portal_query(cfg)
     } else {
         query_string.to_string()
     };
@@ -1263,5 +1320,35 @@ mod tests {
         .unwrap_err();
         t.join().unwrap();
         assert!(err.contains("响应体不完整"), "{err}");
+    }
+
+    #[test]
+    fn http_req_lenient_keeps_partial_portal_html() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 200\r\nConnection: close\r\n\r\nwlanuserip=10.1.1.1&nasip=172.18.18.61",
+            );
+            drop(s);
+        });
+        let resp = http_req_lenient(
+            &format!("http://{addr}/test"),
+            "GET",
+            &[],
+            &[],
+            Duration::from_secs(2),
+            8192,
+        )
+        .unwrap();
+        t.join().unwrap();
+        assert_eq!(
+            query_from_body(&resp.body),
+            "wlanuserip=10.1.1.1&nasip=172.18.18.61"
+        );
     }
 }

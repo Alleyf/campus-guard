@@ -302,6 +302,15 @@ impl MobileCore {
                         }
                         Ok(()) => {
                             self.auth_record();
+                            let qs = if qs.is_empty() {
+                                let fetched = net::fetch_portal_query(&self.cfg);
+                                if !fetched.is_empty() {
+                                    self.remember_qs(&fetched);
+                                }
+                                fetched
+                            } else {
+                                qs
+                            };
                             match net::login(&self.cfg, &qs) {
                                 Ok(msg) => {
                                     action = self.refresh_after_login(&msg);
@@ -485,6 +494,15 @@ impl MobileCore {
             return Ok(self.no_change_snapshot(reason, false));
         }
         self.auth_record();
+        let qs = if qs.is_empty() {
+            let fetched = net::fetch_portal_query(&self.cfg);
+            if !fetched.is_empty() {
+                self.remember_qs(&fetched);
+            }
+            fetched
+        } else {
+            qs
+        };
         match net::login(&self.cfg, &qs) {
             Ok(msg) => {
                 let action = self.refresh_after_login(&msg);

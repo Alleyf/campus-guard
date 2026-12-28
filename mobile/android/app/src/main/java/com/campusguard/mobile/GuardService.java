@@ -37,6 +37,7 @@ public class GuardService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        Core.init(this);
         createChannel();
         startForeground(NOTIFY_ID, buildNotification("校园网守护已启动", "正在周期探测网络状态"));
         tick = new Runnable() {

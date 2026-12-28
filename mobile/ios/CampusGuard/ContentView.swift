@@ -1541,24 +1541,31 @@ struct ContentView: View {
         probe(silent: true)
     }
 
+    private func applyNetworkPath(_ path: NWPath) {
+        let wifi = path.usesInterfaceType(.wifi)
+        // 全局 VPN（Clash / Stash / Shadowrocket 等 utun 隧道）在 NWPath 中表现为 .other。
+        // 只要存在物理 Wi-Fi 就把它的 BSD 接口索引传给 Rust 核心，通过 IP_BOUND_IF
+        // 绑定 socket 与直连 DNS，避免门户 302 被 VPN 劫持导致拿不到认证参数 queryString；
+        // 不影响其它 App 使用 VPN。vpn_bypass 仅在检测到 VPN 时置位用于日志提示。
+        let vpnActive = path.usesInterfaceType(.other)
+        let wifiIndex = path.availableInterfaces.first { $0.type == .wifi }?.index ?? 0
+        let bound = wifi && wifiIndex > 0 && path.status == .satisfied
+        let payload: [String: Any] = [
+            "wifi": wifi,
+            "ssid": "",
+            "vpn_bypass": bound && vpnActive,
+            "ifindex": bound ? UInt32(wifiIndex) : 0
+        ]
+        _ = Core.shared.call("set_network", payload)
+    }
+
     private func startNetworkMonitor() {
-        pathMonitor.pathUpdateHandler = { path in
-            let wifi = path.usesInterfaceType(.wifi)
-            // 全局 VPN（Clash / Stash / Shadowrocket 等 utun 隧道）在 NWPath 中表现为 .other。
-            // 只要存在物理 Wi-Fi 就把它的 BSD 接口索引传给 Rust 核心，通过 IP_BOUND_IF
-            // 绑定 socket 与直连 DNS，避免门户 302 被 VPN 劫持导致拿不到认证参数 queryString；
-            // 不影响其它 App 使用 VPN。vpn_bypass 仅在检测到 VPN 时置位用于日志提示。
-            let vpnActive = path.usesInterfaceType(.other)
-            let wifiIndex = path.availableInterfaces.first { $0.type == .wifi }?.index ?? 0
-            let bound = wifi && wifiIndex > 0 && path.status == .satisfied
-            let payload: [String: Any] = [
-                "wifi": wifi,
-                "ssid": "",
-                "vpn_bypass": bound && vpnActive,
-                "ifindex": bound ? UInt32(wifiIndex) : 0
-            ]
+        // 首帧同步上报当前路径：否则紧随其后的 probe 会早于异步回调，认证流量仍被 VPN 劫持
+        applyNetworkPath(pathMonitor.currentPath)
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            guard let self = self else { return }
             DispatchQueue.global(qos: .utility).async {
-                _ = Core.shared.call("set_network", payload)
+                self.applyNetworkPath(path)
             }
         }
         pathMonitor.start(queue: DispatchQueue(label: "com.campusguard.mobile.network"))
