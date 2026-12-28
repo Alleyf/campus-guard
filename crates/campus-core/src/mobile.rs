@@ -242,6 +242,11 @@ impl MobileCore {
             .uptime_sec
             .saturating_add(self.started_at.elapsed().as_secs());
         let auto_paused = self.cfg.enabled && self.state.failures >= self.cfg.max_failures;
+        let account_ref = self.state.account.as_ref();
+        let account_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
         json!({
             "status": status,
             "status_label": label,
@@ -267,6 +272,11 @@ impl MobileCore {
             },
             "schools": schools::load_all(),
             "cooldown_remaining_sec": selfservice::cooldown_remaining(),
+            "probe_interval_sec": 15,
+            "account_at_unix": account_unix,
+            "max_leaving_secs": account_ref.map(|a| a.max_leaving_secs).unwrap_or(0),
+            "portal_device_count": account_ref.map(|a| a.portal_devices.len()).unwrap_or(0),
+            "portal_devices": account_ref.map(|a| a.portal_devices.clone()).unwrap_or_default(),
         })
     }
 
@@ -568,8 +578,40 @@ impl MobileCore {
     }
 
     fn do_devices(&mut self) -> Result<Value, String> {
-        let list = selfservice::fetch_devices(&self.cfg)?;
-        Ok(json!({ "devices": list }))
+        // 门户 getOnlineUserInfo 会随着会话直接下发当前设备 + mabInfo 无感认证设备清单，
+        // 因此即使未登录自助服务也能立即展示真实设备，绝不伪造数据。
+        let portal = net::get_online_info_with_retry(&self.cfg, 2)
+            .map(|(_, acc)| acc.portal_devices)
+            .unwrap_or_default();
+        let norm = |s: &str| -> String {
+            s.chars().filter(|c| !matches!(c, ':' | '-')).collect::<String>().to_uppercase()
+        };
+        match selfservice::fetch_devices(&self.cfg) {
+            Ok(list) => {
+                let mut merged = list;
+                let existing: std::collections::HashSet<String> =
+                    merged.iter().map(|d| norm(&d.identifier)).collect();
+                for d in portal {
+                    if !existing.contains(&norm(&d.identifier)) {
+                        merged.push(d);
+                    }
+                }
+                Ok(json!({ "devices": merged, "source": "selfservice+portal", "hint": "" }))
+            }
+            Err(e) => {
+                if portal.is_empty() {
+                    return Err(format!(
+                        "{e}；门户也未返回已登录设备，请确认已连接校园网并完成认证"
+                    ));
+                }
+                let count = portal.len();
+                Ok(json!({
+                    "devices": portal,
+                    "source": "portal",
+                    "hint": format!("免登录读取门户已登记 {count} 台设备；改名、强制下线与关闭无感认证需自助服务会话（{e}）")
+                }))
+            }
+        }
     }
 
     fn do_device_action(&mut self, payload: &Value) -> Result<Value, String> {

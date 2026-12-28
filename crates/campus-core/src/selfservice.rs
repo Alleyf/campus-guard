@@ -165,6 +165,9 @@ fn clear_failure() {
     if let Ok(mut guard) = AUTO_PORTAL_FAIL_AT.lock() {
         *guard = None;
     }
+    if let Ok(mut guard) = SELF_URL_FAIL_AT.lock() {
+        *guard = None;
+    }
 }
 
 fn auto_portal_cooling() -> bool {
@@ -174,6 +177,36 @@ fn auto_portal_cooling() -> bool {
         .and_then(|g| *g)
         .map(|at| at.elapsed() < AUTO_FAIL_COOLDOWN)
         .unwrap_or(false)
+}
+
+/// 门户单点登录失败后的轻量节流，避免每次刷新设备都重复请求无效 selfUrl
+static SELF_URL_FAIL_AT: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn self_url_cooling() -> bool {
+    SELF_URL_FAIL_AT
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .map(|at| at.elapsed() < AUTO_FAIL_COOLDOWN)
+        .unwrap_or(false)
+}
+
+/// 使用门户 `getOnlineUserInfo` 下发的 selfUrl 免密换取自助服务会话
+fn login_portal_sso(cfg: &Config) -> Result<String, String> {
+    let (_, acc) = net::get_online_info_with_retry(cfg, 1)?;
+    if acc.self_url.is_empty() {
+        return Err("门户未下发自助服务单点登录地址".into());
+    }
+    let resp = req(&acc.self_url, "GET", &[], &[])?;
+    let body = decode_gbk(&resp.body);
+    if body.contains("login_self_hk.jsf") && body.contains("self.location") {
+        return Err("门户单点登录凭据已失效".into());
+    }
+    let ck = decode_cookie(&resp);
+    if ck.is_empty() {
+        return Err("门户单点登录未返回会话凭证".into());
+    }
+    Ok(ck)
 }
 
 fn decode_gbk(bytes: &[u8]) -> String {
@@ -1058,6 +1091,21 @@ fn ensure_session(cfg: &Config) -> Result<SamSession, String> {
             && !cfg.password.trim().is_empty()
             && !auto_portal_cooling()
         {
+            // 第一优先：门户 getOnlineUserInfo 下发的单点登录地址，完全无需额外凭据
+            if !self_url_cooling() {
+                if let Ok(ck) = login_portal_sso(cfg) {
+                    if let Ok(s) = make_session(cfg, ck, "门户单点登录") {
+                        clear_failure();
+                        if let Ok(mut g) = SESSION.lock() {
+                            *g = Some(s.clone());
+                        }
+                        return Ok(s);
+                    }
+                }
+                if let Ok(mut g) = SELF_URL_FAIL_AT.lock() {
+                    *g = Some(Instant::now());
+                }
+            }
             let base = self_base(cfg);
             let user = cfg.username.trim();
             let pwd = cfg.password.trim();

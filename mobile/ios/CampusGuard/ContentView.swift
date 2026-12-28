@@ -142,6 +142,7 @@ struct ContentView: View {
     // 核心数据
     @State private var snapshot: [String: Any] = [:]
     @State private var devices: [[String: Any]] = []
+    @State private var lastDevicesData: [String: Any] = [:]
 
     // 导航与列表
     @State private var selectedTab: AppTab = .overview
@@ -183,6 +184,14 @@ struct ContentView: View {
     @State private var pathMonitor = NWPathMonitor()
     private let autoProbeTimer = Timer.publish(every: 15, on: .main, in: .common).autoconnect()
 
+    // 总览页动态统计与倒计时动画
+    @State private var now = Date()
+    @State private var tickCount = 0
+    @State private var countdownBase = Date()
+    @State private var countdownTotal: TimeInterval = 0
+    @State private var overviewTickerStart = Date()
+    private let uiSecondTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
     var body: some View {
         ZStack(alignment: .bottom) {
             HIG.bg.ignoresSafeArea()
@@ -212,6 +221,7 @@ struct ContentView: View {
         }
         .preferredColorScheme(.light)
         .onAppear { bootstrap() }
+        .onReceive(uiSecondTimer) { now = $0 }
         .onReceive(autoProbeTimer) { _ in autoProbeTick() }
         .onChange(of: scenePhase) { phase in
             if phase == .active && didBootstrap {
@@ -304,6 +314,8 @@ struct ContentView: View {
 
             bannerCard
 
+            liveStatsCard
+
             sectionTitle("守护")
             guardianCard
             footNote("「自动探测」开启时，后台守护会按周期探测并自愈；关闭后仅手动探测。会话保活、链路重连与系统通知可独立开关。")
@@ -370,6 +382,149 @@ struct ContentView: View {
                 .foregroundColor(HIG.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: - 动态统计与倒计时动画
+
+    private var countdownLeft: TimeInterval {
+        guard countdownTotal > 0 else { return 0 }
+        return max(0, countdownTotal - max(0, now.timeIntervalSince(countdownBase)))
+    }
+
+    private var countdownProgress: Double {
+        guard countdownTotal > 0 else { return 0 }
+        return min(1, max(0, countdownLeft / countdownTotal))
+    }
+
+    private var probeIntervalSec: Int {
+        let v = intValue(snapshot["probe_interval_sec"])
+        return v > 0 ? v : 15
+    }
+
+    private var probeRemainSec: Int {
+        let interval = probeIntervalSec
+        let elapsed = Int(max(0, now.timeIntervalSince(overviewTickerStart)))
+        return interval - (elapsed % interval)
+    }
+
+    private var probeProgress: Double {
+        Double(probeIntervalSec - probeRemainSec) / Double(probeIntervalSec)
+    }
+
+    private func formatCountdown(_ sec: TimeInterval) -> String {
+        let total = Int(sec)
+        let d = total / 86400
+        let h = (total % 86400) / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        return d > 0
+            ? String(format: "%d天 %02d:%02d:%02d", d, h, m, s)
+            : String(format: "%02d:%02d:%02d", h, m, s)
+    }
+
+    private var liveStatsMeta: String {
+        let n = intValue(snapshot["portal_device_count"])
+        let prefix = n > 0 ? "门户直连 \(n) 台" : "统计已同步"
+        return lastDeviceSync.isEmpty ? prefix : "\(prefix) · \(lastDeviceSync)"
+    }
+
+    private var deviceHint: String {
+        str(lastDevicesData["hint"])
+    }
+
+    private var liveStatsCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("动态统计")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(HIG.label)
+                Spacer(minLength: 8)
+                Text("每 \(probeIntervalSec) 秒刷新")
+                    .font(.system(size: 12))
+                    .foregroundColor(HIG.secondary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("会话剩余倒计时")
+                        .font(.system(size: 12))
+                        .foregroundColor(HIG.secondary)
+                    Text(countdownTotal > 0
+                            ? (countdownLeft > 0 ? formatCountdown(countdownLeft) : "会话已到期")
+                            : "等待账号信息")
+                        .font(.system(size: 21, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundColor(HIG.blue)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .animation(.easeInOut(duration: 0.25), value: Int(countdownLeft))
+                }
+                Spacer(minLength: 8)
+                Text(liveStatsMeta)
+                    .font(.system(size: 12))
+                    .foregroundColor(HIG.secondary)
+                    .multilineTextAlignment(.trailing)
+                    .lineLimit(2)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(HIG.sep.opacity(0.5)).frame(height: 7)
+                    Capsule().fill(HIG.blue)
+                        .frame(width: max(0, geo.size.width * countdownProgress), height: 7)
+                        .animation(.easeInOut(duration: 0.9), value: countdownProgress)
+                }
+            }
+            .frame(height: 7)
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+
+            HStack(spacing: 6) {
+                Text("\(probeRemainSec) 秒后自动探测")
+                    .font(.system(size: 12.5))
+                    .foregroundColor(HIG.secondary)
+                    .monospacedDigit()
+                Text("·")
+                    .font(.system(size: 12.5))
+                    .foregroundColor(HIG.secondary)
+                Text("设备 \(devicesSynced ? devices.count : 0) 台")
+                    .font(.system(size: 12.5))
+                    .foregroundColor(HIG.secondary)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(HIG.sep.opacity(0.5)).frame(height: 4)
+                    Capsule().fill(HIG.green)
+                        .frame(width: max(0, geo.size.width * probeProgress), height: 4)
+                        .animation(.easeInOut(duration: 0.9), value: probeProgress)
+                }
+            }
+            .frame(height: 4)
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+
+            if !deviceHint.isEmpty {
+                Text(deviceHint)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(HIG.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .padding(.bottom, 12)
+            } else {
+                Spacer(minLength: 10)
+            }
+        }
+        .background(HIG.card)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private var guardianCard: some View {
@@ -1572,7 +1727,12 @@ struct ContentView: View {
 
     private func autoProbeTick() {
         guard scenePhase == .active, didBootstrap, !busy else { return }
+        tickCount += 1
         probe(silent: true)
+        refresh()
+        if tickCount % 2 == 0 {
+            loadDevices(announce: false)
+        }
     }
 
     private func clockText(_ date: Date) -> String {
@@ -1599,6 +1759,11 @@ struct ContentView: View {
 
     private func applySnapshot(_ data: [String: Any], fillForm: Bool) {
         snapshot = data
+        let total = TimeInterval(intValue(data["max_leaving_secs"]))
+        if total > 0 && (total != countdownTotal || countdownTotal <= 0) {
+            countdownTotal = total
+            countdownBase = Date()
+        }
         if fillForm {
             fillFormIfNeeded(from: data)
         }
@@ -1606,7 +1771,8 @@ struct ContentView: View {
 
     private func autoLoadDevicesIfNeeded() {
         guard !didAutoLoadDevices else { return }
-        guard isCookieImported(config) else { return }
+        // 门户 getOnlineUserInfo 直接下发已登记设备，无需导入自助服务 Cookie 即可展示
+        guard !str(config["username"]).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         didAutoLoadDevices = true
         loadDevices(announce: false)
     }
@@ -1713,6 +1879,7 @@ struct ContentView: View {
                    let data = resp["data"] as? [String: Any],
                    let list = data["devices"] as? [[String: Any]] {
                     devices = list
+                    lastDevicesData = data
                     devicesSynced = true
                     let valid = Set(list.map { str($0["identifier"]) })
                     selectedIds = selectedIds.intersection(valid)

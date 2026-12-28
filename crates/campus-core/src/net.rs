@@ -1,4 +1,5 @@
 use crate::config::Config;
+use crate::selfservice::{DeviceKind, OnlineDevice};
 use num_bigint::BigUint;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
@@ -879,10 +880,113 @@ pub struct AccountInfo {
     pub user_url: String,
     pub mab_allowed: String,
     pub mab_max_count: String,
+    /// 门户随会话直接下发的设备清单（当前在线会话 + mabInfo 无感认证设备），无需自助服务登录
+    pub portal_devices: Vec<OnlineDevice>,
+    /// 门户签发的自助服务单点登录地址（如有效可用于免密进入设备管理页）
+    pub self_url: String,
+    /// maxLeavingTime 解析出的剩余秒数，供移动端做倒计时动画
+    pub max_leaving_secs: u64,
     /// 门户下发的同账号/设备相关事件，例如"另一台同用户名设备被抢占下线"
     pub events: Vec<String>,
     /// 计费与到期信息是否已由 RADIUS 同步完成
     pub synced: bool,
+}
+
+/// 解析门户 `maxLeavingTime`，例如 "61 天 23 小时 17 分钟 53 秒"
+pub fn parse_max_leaving_secs(text: &str) -> u64 {
+    let mut total = 0u64;
+    let mut num = 0u64;
+    let mut has_num = false;
+    for ch in text.chars() {
+        if ch.is_ascii_digit() {
+            num = num.saturating_mul(10).saturating_add((ch as u8 - b'0') as u64);
+            has_num = true;
+        } else if has_num {
+            let mult = match ch {
+                '天' => 86_400,
+                '小' => 3_600,
+                '分' => 60,
+                '秒' => 1,
+                _ => 0,
+            };
+            if mult > 0 {
+                total = total.saturating_add(num.saturating_mul(mult));
+                num = 0;
+                has_num = false;
+            }
+        }
+    }
+    // "小时"/"分钟" 的第二字不携带数字，此处只按首个汉字单位结算
+    total
+}
+
+/// 解析门户 `getOnlineUserInfo` 直接下发的 mabInfo（已登记的无感认证设备）+ 当前会话
+pub fn parse_portal_devices(info: &serde_json::Value) -> Vec<OnlineDevice> {
+    let mut out = Vec::new();
+    let user_ip = json_str(info, "userIp");
+    let user_mac = json_str(info, "userMac");
+    let user_name = json_str(info, "userName");
+    if !user_ip.is_empty() || !user_mac.is_empty() {
+        out.push(OnlineDevice {
+            name: if user_name.is_empty() { "当前设备".into() } else { user_name },
+            identifier: if user_ip.is_empty() { user_mac.clone() } else { user_ip.clone() },
+            mac: user_mac.to_uppercase(),
+            time: "当前在线".into(),
+            category: "在线会话".into(),
+            kind: DeviceKind::Session,
+            uuid: String::new(),
+            kick_uuid: String::new(),
+            nosense_uuid: String::new(),
+            devicenameuuid: String::new(),
+            devicetype: String::new(),
+            systemtype: String::new(),
+            user_ip,
+            rename_mac: String::new(),
+        });
+    }
+    let raw = json_str(info, "mabInfo");
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return out;
+    };
+    let Some(list) = parsed.as_array() else {
+        return out;
+    };
+    for item in list {
+        let mac = json_str(item, "userMac").to_uppercase();
+        if mac.is_empty() {
+            continue;
+        }
+        let sys = json_str(item, "systemType");
+        let dtype = json_str(item, "deviceType");
+        let label = json_str(item, "deviceName");
+        let name = if !label.is_empty() {
+            label
+        } else if !sys.is_empty() && sys != "未知" {
+            format!("{sys} 设备")
+        } else if !dtype.is_empty() {
+            format!("{dtype} 设备")
+        } else {
+            format!("设备 {}", mac.chars().rev().take(4).collect::<String>())
+        };
+        let uuid = json_str(item, "userMabInfoUuid");
+        out.push(OnlineDevice {
+            name,
+            identifier: mac.clone(),
+            mac,
+            time: json_str(item, "createTime"),
+            category: if dtype.is_empty() { "无感认证".into() } else { dtype },
+            kind: DeviceKind::NoSense,
+            uuid: uuid.clone(),
+            kick_uuid: String::new(),
+            nosense_uuid: uuid,
+            devicenameuuid: String::new(),
+            devicetype: String::new(),
+            systemtype: sys,
+            user_ip: String::new(),
+            rename_mac: String::new(),
+        });
+    }
+    out
 }
 
 /// 解析门户 JSON 响应；失败时携带状态码、字节数与正文预览，便于在移动端日志定位
@@ -1139,6 +1243,9 @@ fn parse_account(info: &serde_json::Value) -> AccountInfo {
         user_url: json_str(&info, "userUrl"),
         mab_allowed: json_str(&info, "isAlowMab"),
         mab_max_count: json_str(&info, "mabInfoMaxCount"),
+        portal_devices: parse_portal_devices(&info),
+        self_url: json_str(&info, "selfUrl"),
+        max_leaving_secs: parse_max_leaving_secs(&json_str(&info, "maxLeavingTime")),
         synced: !json_str(&info, "accountFee").is_empty()
             || !json_str(&info, "maxLeavingTime").is_empty(),
         events: Vec::new(),
@@ -1350,5 +1457,30 @@ mod tests {
             query_from_body(&resp.body),
             "wlanuserip=10.1.1.1&nasip=172.18.18.61"
         );
+    }
+
+    #[test]
+    fn parse_max_leaving_secs_units() {
+        assert_eq!(parse_max_leaving_secs("61 天 23 小时 17 分钟 53 秒"), 61 * 86400 + 23 * 3600 + 17 * 60 + 53);
+        assert_eq!(parse_max_leaving_secs("2 小时 5 分钟"), 2 * 3600 + 5 * 60);
+        assert_eq!(parse_max_leaving_secs(""), 0);
+    }
+
+    #[test]
+    fn parse_portal_devices_from_info() {
+        let info = serde_json::json!({
+            "userIp": "10.17.120.37",
+            "userMac": "5847ca71bda9",
+            "userName": "测试",
+            "mabInfo": r#"[{"userMac":"FCA9F537534F","deviceName":"","deviceType":"无线移动终端","systemType":"Android","createTime":"2026-12-29","userMabInfoUuid":"uuid-1"}]"#
+        });
+        let devs = parse_portal_devices(&info);
+        assert_eq!(devs.len(), 2);
+        assert_eq!(devs[0].kind, DeviceKind::Session);
+        assert_eq!(devs[0].identifier, "10.17.120.37");
+        assert_eq!(devs[1].kind, DeviceKind::NoSense);
+        assert_eq!(devs[1].mac, "FCA9F537534F");
+        assert_eq!(devs[1].nosense_uuid, "uuid-1");
+        assert_eq!(devs[1].name, "Android 设备");
     }
 }

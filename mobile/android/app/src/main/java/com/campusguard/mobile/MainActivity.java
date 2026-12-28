@@ -1,6 +1,7 @@
 package com.campusguard.mobile;
 
 import android.Manifest;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
@@ -16,6 +17,9 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -30,6 +34,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -125,6 +130,23 @@ public class MainActivity extends Activity {
     private String lastDeviceSync = "";
     private boolean autoDeviceLoadTried = false;
 
+    // 总览页动态统计与倒计时
+    private static final int OVERVIEW_TICK_MS = 1000;
+    private static final int PROBE_INTERVAL_SEC = 15;
+    private final Handler overviewHandler = new Handler(Looper.getMainLooper());
+    private int overviewTickCount = 0;
+    private long overviewTickerStart = 0L;
+    private long countdownBaseMs = 0L;
+    private long countdownTotalSec = 0L;
+    private Runnable overviewTicker = null;
+    private TextView liveCountdownText = null;
+    private TextView liveProbeText = null;
+    private TextView liveStatsMeta = null;
+    private ProgressBar liveCountdownBar = null;
+    private ProgressBar liveProbeBar = null;
+    private ValueAnimator liveCountdownAnim = null;
+    private ValueAnimator liveProbeAnim = null;
+
     @FunctionalInterface
     private interface CoreCall {
         JSONObject apply(String payload) throws Exception;
@@ -151,6 +173,19 @@ public class MainActivity extends Activity {
         super.onResume();
         refresh();
         autoProbe();
+        startOverviewTicker();
+    }
+
+    @Override
+    protected void onPause() {
+        stopOverviewTicker();
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        stopOverviewTicker();
+        super.onDestroy();
     }
 
     private SharedPreferences prefs() {
@@ -690,6 +725,9 @@ public class MainActivity extends Activity {
         hero.addView(metrics, mlp);
         contentHost.addView(hero, new LinearLayout.LayoutParams(MATCH, WRAP));
 
+        // 动态统计 + 倒计时
+        contentHost.addView(buildLiveStatsCard(), new LinearLayout.LayoutParams(MATCH, WRAP));
+
         // 守护
         contentHost.addView(sectionTitle("守护", "后台守护进程"));
         LinearLayout guardList = new LinearLayout(this);
@@ -734,6 +772,187 @@ public class MainActivity extends Activity {
             }
             contentHost.addView(logCard, new LinearLayout.LayoutParams(MATCH, WRAP));
         }
+    }
+
+    // ---------- 总览页动态统计与倒计时 ----------
+
+    private LinearLayout buildLiveStatsCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(roundRect(C_SURFACE_LOW, 24, 0, 0));
+        card.setPadding(dp(6), dp(2), dp(6), dp(10));
+        card.addView(sectionTitle("动态统计", "每 " + PROBE_INTERVAL_SEC + " 秒刷新"));
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(dp(14), 0, dp(14), dp(2));
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        left.addView(tv("会话剩余倒计时", 12f, C_ON_SURFACE_VARIANT, false));
+        liveCountdownText = tv("--", 21f, C_PRIMARY, true);
+        liveCountdownText.setTypeface(Typeface.MONOSPACE);
+        left.addView(liveCountdownText);
+        head.addView(left, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        liveStatsMeta = tv("", 12f, C_ON_SURFACE_VARIANT, false);
+        liveStatsMeta.setGravity(Gravity.END);
+        head.addView(liveStatsMeta, new LinearLayout.LayoutParams(WRAP, WRAP));
+        card.addView(head, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        liveCountdownBar = liveProgress(dp(7), C_PRIMARY);
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(MATCH, dp(7));
+        bp.leftMargin = dp(14);
+        bp.rightMargin = dp(14);
+        bp.topMargin = dp(8);
+        card.addView(liveCountdownBar, bp);
+
+        liveProbeText = tv("下次探测 -- 秒", 12.5f, C_ON_SURFACE_VARIANT, false);
+        LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        pp.leftMargin = dp(14);
+        pp.rightMargin = dp(14);
+        pp.topMargin = dp(10);
+        card.addView(liveProbeText, pp);
+
+        liveProbeBar = liveProgress(dp(4), C_DOT_ONLINE);
+        LinearLayout.LayoutParams pb = new LinearLayout.LayoutParams(MATCH, dp(4));
+        pb.leftMargin = dp(14);
+        pb.rightMargin = dp(14);
+        pb.topMargin = dp(6);
+        card.addView(liveProbeBar, pb);
+
+        String hint = devices != null ? devices.optString("hint", "") : "";
+        if (!hint.isEmpty()) {
+            TextView ht = tv(hint, 11.5f, C_ON_SURFACE_VARIANT, false);
+            ht.setLineSpacing(dp(2), 1f);
+            LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(MATCH, WRAP);
+            hp.leftMargin = dp(14);
+            hp.rightMargin = dp(14);
+            hp.topMargin = dp(10);
+            card.addView(ht, hp);
+        }
+        updateLiveStats();
+        return card;
+    }
+
+    private ProgressBar liveProgress(int heightDp, int tint) {
+        ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setIndeterminate(false);
+        bar.setMax(1000);
+        bar.setProgress(0);
+        bar.setProgressTintList(ColorStateList.valueOf(tint));
+        bar.setProgressBackgroundTintList(ColorStateList.valueOf(C_SURFACE_CONTAINER));
+        return bar;
+    }
+
+    private ValueAnimator animateProgress(ProgressBar bar, ValueAnimator prev, int target) {
+        if (bar == null) return prev;
+        if (prev != null) prev.cancel();
+        ValueAnimator anim = ValueAnimator.ofInt(bar.getProgress(), Math.max(0, Math.min(1000, target)));
+        anim.setDuration(900);
+        anim.addUpdateListener(a -> bar.setProgress((Integer) a.getAnimatedValue()));
+        anim.start();
+        return anim;
+    }
+
+    private long parseLeavingSecs(String text) {
+        if (text == null || text.isEmpty()) return 0;
+        long total = 0;
+        long num = 0;
+        boolean hasNum = false;
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if (ch >= '0' && ch <= '9') {
+                num = num * 10 + (ch - '0');
+                hasNum = true;
+            } else if (hasNum) {
+                long mult = ch == '天' ? 86400L : ch == '小' ? 3600L : ch == '分' ? 60L : ch == '秒' ? 1L : 0L;
+                if (mult > 0) {
+                    total += num * mult;
+                    num = 0;
+                    hasNum = false;
+                }
+            }
+        }
+        return total;
+    }
+
+    private String formatCountdown(long sec) {
+        long d = sec / 86400;
+        long h = (sec % 86400) / 3600;
+        long m = (sec % 3600) / 60;
+        long s = sec % 60;
+        return d > 0
+                ? String.format(Locale.getDefault(), "%d天 %02d:%02d:%02d", d, h, m, s)
+                : String.format(Locale.getDefault(), "%02d:%02d:%02d", h, m, s);
+    }
+
+    private void syncCountdownBase(JSONObject data) {
+        long total = data != null ? data.optLong("max_leaving_secs", 0) : 0;
+        if (total <= 0) total = parseLeavingSecs(accountValue("max_leaving_time"));
+        if (total <= 0) return;
+        if (countdownTotalSec == total && countdownBaseMs > 0) return;
+        countdownTotalSec = total;
+        countdownBaseMs = SystemClock.elapsedRealtime();
+    }
+
+    private void updateLiveStats() {
+        if (liveCountdownText == null || liveProbeText == null) return;
+        JSONObject s = snapshot;
+        long total = countdownTotalSec > 0 ? countdownTotalSec
+                : (s != null ? s.optLong("max_leaving_secs", 0) : 0);
+        if (total <= 0) total = parseLeavingSecs(accountValue("max_leaving_time"));
+        long elapsed = countdownBaseMs > 0 ? (SystemClock.elapsedRealtime() - countdownBaseMs) / 1000 : 0;
+        long left = Math.max(0, total - Math.max(0, elapsed));
+        liveCountdownText.setText(total > 0
+                ? (left > 0 ? formatCountdown(left) : "会话已到期")
+                : "等待账号信息");
+        liveCountdownAnim = animateProgress(liveCountdownBar, liveCountdownAnim,
+                total > 0 ? (int) Math.round(left * 1000.0 / total) : 0);
+
+        long tickElapsed = overviewTickerStart > 0
+                ? (SystemClock.elapsedRealtime() - overviewTickerStart) / 1000 : 0;
+        int interval = s != null ? s.optInt("probe_interval_sec", PROBE_INTERVAL_SEC) : PROBE_INTERVAL_SEC;
+        if (interval <= 0) interval = PROBE_INTERVAL_SEC;
+        int remain = (int) (interval - (tickElapsed % interval));
+        liveProbeText.setText(remain + " 秒后自动探测 · 设备 " + deviceCount() + " 台");
+        liveProbeAnim = animateProgress(liveProbeBar, liveProbeAnim,
+                Math.round((interval - remain) * 1000f / interval));
+
+        int portalCount = s != null ? s.optInt("portal_device_count", 0) : 0;
+        liveStatsMeta.setText((portalCount > 0 ? "门户直连 " + portalCount + " 台" : "统计已同步")
+                + (lastDeviceSync.isEmpty() ? "" : " · " + lastDeviceSync));
+    }
+
+    private void startOverviewTicker() {
+        stopOverviewTicker();
+        overviewTickerStart = SystemClock.elapsedRealtime();
+        overviewTickCount = 0;
+        overviewTicker = new Runnable() {
+            @Override
+            public void run() {
+                if (tab == TAB_OVERVIEW) updateLiveStats();
+                overviewTickCount++;
+                if (overviewTickCount % PROBE_INTERVAL_SEC == 0) {
+                    autoProbe();
+                } else if (overviewTickCount % (PROBE_INTERVAL_SEC * 2) == 0) {
+                    loadDevices(true);
+                }
+                overviewHandler.postDelayed(this, OVERVIEW_TICK_MS);
+            }
+        };
+        overviewHandler.postDelayed(overviewTicker, OVERVIEW_TICK_MS);
+    }
+
+    private void stopOverviewTicker() {
+        if (overviewTicker != null) overviewHandler.removeCallbacks(overviewTicker);
+        overviewTicker = null;
+        if (liveCountdownAnim != null) { liveCountdownAnim.cancel(); liveCountdownAnim = null; }
+        if (liveProbeAnim != null) { liveProbeAnim.cancel(); liveProbeAnim = null; }
+        liveCountdownText = null;
+        liveProbeText = null;
+        liveStatsMeta = null;
+        liveCountdownBar = null;
+        liveProbeBar = null;
     }
 
     private void addMetric(LinearLayout parent, String value, String label, boolean divider) {
@@ -1442,6 +1661,8 @@ public class MainActivity extends Activity {
             fillDraftFromConfig(cfg);
             draftLoaded = true;
         }
+        syncCountdownBase(data);
+        updateLiveStats();
     }
 
     private void refresh() {
@@ -1467,7 +1688,8 @@ public class MainActivity extends Activity {
     private void autoLoadDevicesIfNeeded() {
         if (autoDeviceLoadTried) return;
         JSONObject cfg = config();
-        if (!isCookieImported(cfg)) return;
+        // 门户 getOnlineUserInfo 直接下发已登记设备，无需导入自助服务 Cookie 即可展示
+        if (cfg == null || cfg.optString("username", "").trim().isEmpty()) return;
         autoDeviceLoadTried = true;
         loadDevices(true);
     }
