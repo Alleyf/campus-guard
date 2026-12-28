@@ -63,13 +63,15 @@ pub fn http_req(
     max_body: usize,
 ) -> Result<HttpResp, String> {
     let (host, port, path) = parse_url(url)?;
-    let addrs: Vec<_> = (host.as_str(), port)
+    let mut addrs: Vec<_> = (host.as_str(), port)
         .to_socket_addrs()
         .map_err(|e| format!("DNS 失败: {e}"))?
         .collect();
     if addrs.is_empty() {
         return Err("无法解析地址".into());
     }
+    // 移动端解析结果常把 IPv6 排前；校园门户只拦截 IPv4，优先尝试 IPv4 避免等待/失败
+    addrs.sort_by_key(|a| if a.is_ipv4() { 0 } else { 1 });
     // 校园网 DNS 常同时返回 IPv6/IPv4，逐个尝试避免单个地址超时导致整次失败
     let mut connected = None;
     let mut last_err = String::new();
@@ -219,6 +221,33 @@ pub fn query_from_url(url: &str) -> String {
     }
 }
 
+/// 门户拦截页可能返回 200 HTML/JS 而非 302 Location；从正文中提取 queryString
+pub fn query_from_body(body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body);
+    for marker in ["wlanuserip=", "nasip="] {
+        if let Some(pos) = text.find(marker) {
+            let tail = &text[pos..];
+            let end = tail
+                .find(|c: char| {
+                    c == '"' || c == '\'' || c == '<' || c == '>' || c == '\\' || c.is_whitespace()
+                })
+                .unwrap_or(tail.len());
+            let mut q = tail[..end].replace("&amp;", "&");
+            while let Some(last) = q.chars().last() {
+                if matches!(last, ')' | ']' | '}' | ';' | ',' | '&') {
+                    q.pop();
+                } else {
+                    break;
+                }
+            }
+            if q.contains("wlanuserip=") || q.contains("nasip=") {
+                return q;
+            }
+        }
+    }
+    String::new()
+}
+
 pub fn param_from_query(query: &str, key: &str) -> String {
     for pair in query.split('&') {
         if let Some((k, v)) = pair.split_once('=') {
@@ -266,12 +295,38 @@ pub fn probe(cfg: &Config) -> (NetStatus, String, String) {
         if let Ok(resp) = http_req(target, "GET", &[], &[], timeout, 4096) {
             let body_lower = String::from_utf8_lossy(&resp.body).to_ascii_lowercase();
             let loc_lower = resp.location.to_ascii_lowercase();
-            let q = query_from_url(&resp.location);
+            let mut q = query_from_url(&resp.location);
+            if q.is_empty() {
+                q = query_from_body(&resp.body);
+            }
             let is_portal = !q.is_empty()
                 || loc_lower.contains("eportal")
                 || body_lower.contains("eportal")
                 || contains_bytes(&resp.body, "上网认证".as_bytes());
             if is_portal {
+                if q.is_empty() {
+                    // 拦截页可能未带参数；再向门户入口请求一次，拿重定向里的 queryString
+                    let portal_index =
+                        format!("{}/index.jsp", cfg.portal_base.trim_end_matches('/'));
+                    if let Ok(r2) = http_req(&portal_index, "GET", &[], &[], timeout, 4096) {
+                        let q2 = {
+                            let from_loc = query_from_url(&r2.location);
+                            if from_loc.is_empty() {
+                                query_from_body(&r2.body)
+                            } else {
+                                from_loc
+                            }
+                        };
+                        if !q2.is_empty() {
+                            return (NetStatus::Portal, q2, "被认证门户拦截".into());
+                        }
+                    }
+                    return (
+                        NetStatus::Portal,
+                        q,
+                        "被认证门户拦截（未从响应中取得认证参数）".into(),
+                    );
+                }
                 return (NetStatus::Portal, q, "被认证门户拦截".into());
             }
             if resp.status == 200 {
@@ -288,11 +343,15 @@ pub fn probe(cfg: &Config) -> (NetStatus, String, String) {
     let base = cfg.portal_base.trim_end_matches('/');
     let portal = format!("{base}/index.jsp");
     if let Ok(resp) = http_req(&portal, "GET", &[], &[], timeout, 4096) {
-        return (
-            NetStatus::Portal,
-            query_from_url(&resp.location),
-            "外网不通但门户可达".into(),
-        );
+        let q = {
+            let from_loc = query_from_url(&resp.location);
+            if from_loc.is_empty() {
+                query_from_body(&resp.body)
+            } else {
+                from_loc
+            }
+        };
+        return (NetStatus::Portal, q, "外网不通但门户可达".into());
     }
     (NetStatus::LinkDown, String::new(), "链路/DNS 暂不可达".into())
 }
@@ -733,6 +792,15 @@ mod tests {
         assert_eq!(dq("abc!~*'()"), "abc!~*'()");
         assert_eq!(dq("中文"), "%25E4%25B8%25AD%25E6%2596%2587");
         assert_eq!(dq("a&b=c"), "a%2526b%253Dc");
+    }
+
+    #[test]
+    fn query_from_body_extracts_portal_redirect() {
+        let html = br#"<script>top.location.href="http://172.18.18.61:8080/eportal/index.jsp?wlanuserip=abc&mac=123&amp;t=wireless-v2";</script>"#;
+        assert_eq!(
+            query_from_body(html),
+            "wlanuserip=abc&mac=123&t=wireless-v2"
+        );
     }
 
     #[test]

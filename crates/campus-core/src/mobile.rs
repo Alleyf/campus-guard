@@ -433,8 +433,8 @@ impl MobileCore {
         cfg.username = user.to_string();
         cfg.password = pwd.to_string();
         cfg.school_onboarded = true;
-        // 门户 queryString 与设备/会话绑定：清除旧样例，等本次探测获取最新参数
-        cfg.clear_portal_query();
+        // 保留同一门户下已学到的 queryString：本次探测若暂时拿不到参数，login 可回退使用
+        // （门户 base 变化或切换学校时已由 apply_portal_base/apply_school 清空）
         self.cfg = clamp(cfg);
         let _ = self.cfg.save();
         self.last_account = None;
