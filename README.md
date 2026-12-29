@@ -4,8 +4,6 @@
 
 <h1 align="center">CampusGuard</h1>
 
-<p align="center"><strong>让连接，安静地一直在。</strong></p>
-
 <p align="center">
   <img src="https://img.shields.io/badge/version-v1.3.25-0D7E74?style=flat-square" alt="version">
   <img src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20Android%20%C2%B7%20iOS-0A4E4B?style=flat-square" alt="platforms">
@@ -40,7 +38,7 @@
 | **本机优先** | 设备清单里标出「本机」，把属于你的那台设备放在最醒目的位置 |
 | **尽在掌握** | 在线会话与无感认证清晰区分，改名、下线、断开验证都经你确认 |
 
-三端共享同一套 Rust 核心：桌面端、Android、iOS 面对的是同一份门户协议、同一套防封策略、同一条设备链路。完整产品规格见 [docs/PRD.md](docs/PRD.md)。
+三端共享同一套 Rust 核心：桌面端、Android、iOS 面对的是同一份门户协议、同一套防封策略、同一条设备链路。
 
 ---
 
@@ -264,7 +262,7 @@ iOS 任务无需配置 Secrets，任一 macOS 构建池成功即可发布。
 |---|---|---|---|
 | v1.0 | 核心自愈 | Rust + CPUI 重写、后台守护、托盘、防封、断线归因 | 已交付 |
 | v1.1 | 产品化与品牌 | 首次登录门槛、校徽与每校进程图标、Toast、安装版/便携版、多学校 | 已交付 |
-| v1.2 | 全链路自愈 | Wi‑Fi 链路自动重连、品牌套件、安装器品牌视觉、PRD | 已交付 |
+| v1.2 | 全链路自愈 | Wi‑Fi 链路自动重连、品牌套件、安装器品牌视觉 | 已交付 |
 | v1.3.0 – v1.3.7 | 设备管理与移动端起步 | 自助服务设备清单与写操作、Cookie 与 4 帧验证码登录、跨平台移动端与门户参数兜底 | 已交付 |
 | v1.3.8 – v1.3.19 | 移动端认证攻坚 | VPN 网卡绑定、物理 Wi‑Fi IPv4、会话 Cookie 链、已在线场景兜底、隐私清理、日志诊断 | 已交付 |
 | v1.3.20 – v1.3.22 | 产品体验升级 | 门户/自助配置分离、双端界面美化、关于页与作者信息、守护线程修复、设备分类（本机 / 无感 / 临时） | 已交付 |
@@ -283,4 +281,4 @@ iOS 任务无需配置 Secrets，任一 macOS 构建池成功即可发布。
 
 ---
 
-<sub>[产品需求与验收规格](docs/PRD.md) · [Releases](../../releases) · [MIT License](LICENSE)</sub>
+<sub>[Releases](../../releases) · [MIT License](LICENSE)</sub>
