@@ -3,7 +3,7 @@ members = ["crates/campus-core", "crates/campus-mobile"]
 
 [package]
 name = "campus_guard"
-version = "1.3.21"
+version = "1.3.22"
 edition = "2021"
 
 [dependencies]

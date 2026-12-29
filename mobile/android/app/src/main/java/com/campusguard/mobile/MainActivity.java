@@ -122,7 +122,7 @@ public class MainActivity extends Activity {
     private String searchQuery = "";
     private String sortField = "time";
     private boolean sortAsc = true;
-    private int deviceFilter = 0; // 0 全部 · 1 本机 · 2 无感认证
+    private int deviceFilter = 0; // 0 全部 · 1 本机 · 2 无感认证 · 3 临时设备
     private int logFilter = 0;    // 0 全部 · 1 正常 · 2 提醒 · 3 异常
     private final Set<String> selectedIds = new HashSet<>();
     private boolean searchFocused = false;
@@ -1214,7 +1214,7 @@ public class MainActivity extends Activity {
     private void buildDevices() {
         contentHost.addView(pageHero(R.drawable.ic_devices, "DEVICE CENTER · 设备一览",
                 "在线与无感设备",
-                "轻点卡片选择批量操作，点右侧箭头管理单台设备；「本机」标记即当前正在使用的终端。"),
+                "「无感」为无感认证设备，「临时」为临时会话设备；轻点卡片批量选择，点右侧箭头管理单台设备。"),
                 new LinearLayout.LayoutParams(MATCH, WRAP));
 
         String localIp = devices != null ? devices.optString("local_ip", "") : "";
@@ -1226,6 +1226,11 @@ public class MainActivity extends Activity {
         addSummaryMetric(metrics, localIp.isEmpty() ? "未识别" : localIp, "本机 IP", true);
         addSummaryMetric(metrics, lastDeviceSync.isEmpty() ? "—" : lastDeviceSync, "上次同步", true);
         summary.addView(metrics, new LinearLayout.LayoutParams(MATCH, WRAP));
+        int[] kinds = deviceKindCounts();
+        TextView kindStat = hintText("无感认证 " + kinds[0] + " 台  ·  临时设备 " + kinds[1] + " 台");
+        kindStat.setGravity(Gravity.CENTER_HORIZONTAL);
+        kindStat.setPadding(dp(4), 0, dp(4), dp(12));
+        summary.addView(kindStat, new LinearLayout.LayoutParams(MATCH, WRAP));
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(MATCH, WRAP);
         slp.topMargin = dp(12);
         contentHost.addView(summary, slp);
@@ -1234,7 +1239,7 @@ public class MainActivity extends Activity {
         LinearLayout filters = new LinearLayout(this);
         filters.setOrientation(LinearLayout.HORIZONTAL);
         filters.setGravity(Gravity.CENTER_VERTICAL);
-        String[] fLabels = {"全部", "本机", "无感认证"};
+        String[] fLabels = {"全部", "本机", "无感认证", "临时设备"};
         for (int i = 0; i < fLabels.length; i++) {
             final int idx = i;
             TextView chip = filterChip(fLabels[i], deviceFilter == idx, () -> {
@@ -1245,9 +1250,12 @@ public class MainActivity extends Activity {
             if (i > 0) clp.leftMargin = dp(8);
             filters.addView(chip, clp);
         }
+        HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        chipScroll.addView(filters, new HorizontalScrollView.LayoutParams(WRAP, WRAP));
         LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(MATCH, WRAP);
         flp.bottomMargin = dp(10);
-        contentHost.addView(filters, flp);
+        contentHost.addView(chipScroll, flp);
 
         contentHost.addView(sortSeg());
 
@@ -1279,6 +1287,31 @@ public class MainActivity extends Activity {
 
     private String rowsCountLabel() {
         return sortedDevices().size() + " 台" + (selectedIds.isEmpty() ? "" : " · 已选 " + selectedIds.size());
+    }
+
+    /** 以核心下发的 kind 为准区分无感认证（NoSense）与临时在线会话（Session） */
+    private boolean isNoSense(JSONObject d) {
+        if (d == null) return false;
+        String kind = d.optString("kind", "").trim().toLowerCase(Locale.ROOT);
+        if ("nosense".equals(kind)) return true;
+        if ("session".equals(kind)) return false;
+        String cat = d.optString("category", "").toLowerCase(Locale.ROOT);
+        return cat.contains("无感") || cat.contains("mab");
+    }
+
+    private int[] deviceKindCounts() {
+        int nosense = 0;
+        int total = 0;
+        JSONArray list = devices != null ? devices.optJSONArray("devices") : null;
+        if (list != null) {
+            for (int i = 0; i < list.length(); i++) {
+                JSONObject d = list.optJSONObject(i);
+                if (d == null) continue;
+                total++;
+                if (isNoSense(d)) nosense++;
+            }
+        }
+        return new int[]{nosense, total - nosense};
     }
 
     private void addSummaryMetric(LinearLayout parent, String value, String label, boolean divider) {
@@ -1332,7 +1365,7 @@ public class MainActivity extends Activity {
         String time = d.optString("time", "");
         String mac = d.optString("mac", "");
         boolean picked = selectedIds.contains(id);
-        boolean mab = category.contains("无感");
+        boolean mab = isNoSense(d);
         boolean isCurrent = d.optBoolean("is_current", false);
 
         LinearLayout row = card(18, 0);
@@ -1347,7 +1380,7 @@ public class MainActivity extends Activity {
 
         // 圆形图标徽标
         FrameLayout avatar = new FrameLayout(this);
-        avatar.setBackground(circle(isCurrent ? C_PRIMARY : (mab ? C_ACCENT_SOFT : C_TINT_SOFT())));
+        avatar.setBackground(circle(isCurrent ? C_PRIMARY : (mab ? C_ACCENT_SOFT : C_PRIMARY_CONTAINER)));
         avatar.addView(icon(isCurrent ? R.drawable.ic_home : (mab ? R.drawable.ic_shield : R.drawable.ic_devices),
                 20, isCurrent ? C_ON_PRIMARY : (mab ? C_ACCENT : C_PRIMARY)),
                 new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
@@ -1362,6 +1395,11 @@ public class MainActivity extends Activity {
         n.setSingleLine(true);
         n.setEllipsize(TextUtils.TruncateAt.END);
         nameLine.addView(n, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        klp.leftMargin = dp(6);
+        nameLine.addView(statusPill(mab ? "无感" : "临时",
+                mab ? C_ACCENT_SOFT : C_PRIMARY_CONTAINER,
+                mab ? C_ACCENT : C_PRIMARY), klp);
         if (isCurrent) {
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(WRAP, WRAP);
             blp.leftMargin = dp(8);
@@ -1381,18 +1419,17 @@ public class MainActivity extends Activity {
         meta.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(MATCH, WRAP);
         mlp.topMargin = dp(8);
-        TextView chip = tv(category, 11f, mab ? C_ACCENT : C_PRIMARY, true);
-        chip.setBackground(roundRect(mab ? C_ACCENT_SOFT : C_TINT_SOFT(), 8, 0, 0));
+        TextView chip = tv(mab ? "无感认证" : "临时设备", 11f, mab ? C_ACCENT : C_PRIMARY, true);
+        chip.setBackground(roundRect(mab ? C_ACCENT_SOFT : C_PRIMARY_CONTAINER, 8, 0, 0));
         chip.setPadding(dp(8), dp(3), dp(8), dp(3));
         meta.addView(chip, new LinearLayout.LayoutParams(WRAP, WRAP));
-        if (!mac.isEmpty()) {
-            TextView ml = tv(mac, 11f, C_ON_SURFACE_VARIANT, false);
-            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, WRAP, 1f);
-            tlp.leftMargin = dp(8);
-            meta.addView(ml, tlp);
-        } else {
-            meta.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
-        }
+        String devMeta = mac.isEmpty() ? category : (category.isEmpty() ? mac : category + " · " + mac);
+        TextView ml = tv(devMeta, 11f, C_ON_SURFACE_VARIANT, false);
+        ml.setSingleLine(true);
+        ml.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(0, WRAP, 1f);
+        dlp.leftMargin = dp(8);
+        meta.addView(ml, dlp);
         TextView tm = tv(time.isEmpty() ? "—" : time, 11.5f, C_ON_SURFACE_VARIANT, false);
         tm.setSingleLine(true);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(WRAP, WRAP);
@@ -1441,7 +1478,8 @@ public class MainActivity extends Activity {
             JSONObject d = list.optJSONObject(i);
             if (d == null) continue;
             if (deviceFilter == 1 && !d.optBoolean("is_current", false)) continue;
-            if (deviceFilter == 2 && !d.optString("category", "").contains("无感")) continue;
+            if (deviceFilter == 2 && !isNoSense(d)) continue;
+            if (deviceFilter == 3 && isNoSense(d)) continue;
             if (!q.isEmpty()) {
                 String hay = (d.optString("name") + " " + d.optString("identifier") + " "
                         + d.optString("mac") + " " + d.optString("category") + " "
@@ -2259,12 +2297,17 @@ public class MainActivity extends Activity {
     private void showDeviceMenu(JSONObject d) {
         String id = d.optString("identifier", "");
         String name = d.optString("name", "");
-        String[] items = {"设备改名", "取消无感认证", "强制下线"};
+        List<String> actions = new ArrayList<>();
+        actions.add("设备改名");
+        if (isNoSense(d)) actions.add("取消无感认证");
+        actions.add("强制下线");
+        String[] items = actions.toArray(new String[0]);
         new AlertDialog.Builder(this, R.style.CampusDialog)
                 .setTitle(name.isEmpty() ? "设备操作" : name)
                 .setItems(items, (dialog, which) -> {
-                    if (which == 0) renameDevice(id, name);
-                    else if (which == 1) deviceAction("cancel_nosense", id, "");
+                    String picked = items[which];
+                    if ("设备改名".equals(picked)) renameDevice(id, name);
+                    else if ("取消无感认证".equals(picked)) deviceAction("cancel_nosense", id, "");
                     else deviceAction("kick", id, "");
                 })
                 .setNegativeButton("取消", null)

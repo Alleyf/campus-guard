@@ -162,6 +162,7 @@ struct ContentView: View {
     @State private var editing = false
     @State private var sortKey: DeviceSortKey = .time
     @State private var sortAscending = true
+    @State private var deviceFilter = 0 // 0 全部 · 1 本机 · 2 无感认证 · 3 临时设备
     @State private var selectedIds: Set<String> = []
     @State private var showDeviceMenu = false
     @State private var menuDevice: [String: Any]?
@@ -634,11 +635,15 @@ struct ContentView: View {
             .padding(.bottom, 10)
 
             sortBar
+            deviceFilterBar
 
             let localIp = str(lastDevicesData["local_ip"])
-            Text((searchText.isEmpty ? "在线与无感认证设备" : "搜索结果") + " · \(filteredDevices.count) 台"
+            let noSenseCount = devices.filter { isNoSenseDevice($0) }.count
+            let sessionCount = devices.count - noSenseCount
+            Text((searchText.isEmpty ? "在线与无感设备" : "搜索结果") + " · \(filteredDevices.count) 台"
+                 + " · 无感 \(noSenseCount) · 临时 \(sessionCount)"
                  + (localIp.isEmpty ? "" : " · 本机 \(localIp)"))
-                .font(.system(size: 13))
+                .font(.system(size: 12.5))
                 .foregroundColor(HIG.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 4)
@@ -690,6 +695,29 @@ struct ContentView: View {
         .padding(.bottom, 12)
     }
 
+    private var deviceFilterBar: some View {
+        let labels = ["全部", "本机", "无感认证", "临时设备"]
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(Array(labels.enumerated()), id: \.offset) { idx, label in
+                    Button(action: { withAnimation(.easeInOut(duration: 0.15)) { deviceFilter = idx } }) {
+                        Text(label)
+                            .font(.system(size: 12.5, weight: deviceFilter == idx ? .semibold : .medium))
+                            .foregroundColor(deviceFilter == idx ? .white : HIG.label)
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 7)
+                            .background(deviceFilter == idx ? HIG.brand : HIG.card)
+                            .clipShape(Capsule())
+                            .overlay(Capsule().stroke(deviceFilter == idx ? HIG.brand : HIG.sep, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.vertical, 1)
+        }
+        .padding(.bottom, 10)
+    }
+
     private var devicesCard: some View {
         VStack(spacing: 0) {
             ForEach(Array(filteredDevices.enumerated()), id: \.offset) { idx, d in
@@ -705,10 +733,10 @@ struct ContentView: View {
             Image(systemName: searchText.isEmpty ? "desktopcomputer" : "magnifyingglass")
                 .font(.system(size: 26, weight: .regular))
                 .foregroundColor(HIG.secondary)
-            Text(searchText.isEmpty ? "尚未同步在线设备" : "没有匹配的设备")
+            Text(searchText.isEmpty && deviceFilter == 0 ? "尚未同步在线设备" : "没有匹配的设备")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundColor(HIG.label)
-            Text(searchText.isEmpty ? "导入自助服务会话后同步，或下拉刷新" : "换个设备名、IP 或 MAC 试试")
+            Text(searchText.isEmpty && deviceFilter == 0 ? "导入自助服务会话后同步，或下拉刷新" : "试着切换筛选条件，或更换设备名、IP、MAC")
                 .font(.system(size: 15))
                 .foregroundColor(HIG.secondary)
                 .multilineTextAlignment(.center)
@@ -738,7 +766,7 @@ struct ContentView: View {
         let picked = selectedIds.contains(id)
         let name = deviceName(d)
         let category = deviceCategory(d)
-        let isMab = category == "无感认证"
+        let noSense = isNoSenseDevice(d)
         let isCurrent = d["is_current"] as? Bool == true
         return Button(action: {
             if editing {
@@ -768,11 +796,11 @@ struct ContentView: View {
                 }
                 ZStack {
                     Circle()
-                        .fill(HIG.avatarBg)
+                        .fill(noSense ? HIG.goldSoft : HIG.brandSoft)
                         .frame(width: 36, height: 36)
-                    Image(systemName: isMab ? "wifi" : "desktopcomputer")
+                    Image(systemName: noSense ? "wifi" : "clock")
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundColor(HIG.avatarFg)
+                        .foregroundColor(noSense ? HIG.gold : HIG.brand)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 5) {
@@ -780,6 +808,13 @@ struct ContentView: View {
                             .font(.system(size: 16, weight: .medium))
                             .foregroundColor(HIG.label)
                             .lineLimit(1)
+                        Text(noSense ? "无感" : "临时")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(noSense ? HIG.gold : HIG.brand)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(noSense ? HIG.goldSoft : HIG.brandSoft)
+                            .clipShape(Capsule())
                         if isCurrent {
                             Text("本机")
                                 .font(.system(size: 10, weight: .semibold))
@@ -797,9 +832,13 @@ struct ContentView: View {
                 }
                 Spacer(minLength: 4)
                 VStack(alignment: .trailing, spacing: 2) {
+                    Text(noSense ? "无感认证" : "临时设备")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundColor(noSense ? HIG.gold : HIG.brand)
+                        .lineLimit(1)
                     Text(category)
-                        .font(.system(size: 12.5, weight: isMab ? .medium : .regular))
-                        .foregroundColor(isMab ? HIG.orange : HIG.secondary)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(HIG.secondary)
                         .lineLimit(1)
                     Text(shortTime(str(d["time"])))
                         .font(.system(size: 12))
@@ -845,8 +884,10 @@ struct ContentView: View {
                 activeSheet = .rename
             }
         }
-        Button("取消无感认证") {
-            deviceAction("cancel_nosense", id, "")
+        if isNoSenseDevice(d) {
+            Button("取消无感认证") {
+                deviceAction("cancel_nosense", id, "")
+            }
         }
         Button("强制下线", role: .destructive) {
             deviceAction("kick", id, "")
@@ -2074,7 +2115,17 @@ struct ContentView: View {
     private func deviceCategory(_ d: [String: Any]) -> String {
         let category = str(d["category"]).trimmingCharacters(in: .whitespacesAndNewlines)
         if !category.isEmpty { return category }
-        return str(d["kind"]).lowercased() == "nosense" ? "无感认证" : "在线会话"
+        return isNoSenseDevice(d) ? "无感认证" : "临时设备"
+    }
+
+    /// 按核心下发的 kind 区分无感认证（NoSense）与临时在线会话（Session），
+    /// 仅在缺失 kind 时回退按类别文案判断，避免「个人电脑」等设备类型误导分类。
+    private func isNoSenseDevice(_ d: [String: Any]) -> Bool {
+        let kind = str(d["kind"]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if kind == "nosense" { return true }
+        if kind == "session" { return false }
+        let cat = str(d["category"]).lowercased()
+        return cat.contains("无感") || cat.contains("mab")
     }
 
     private func shortTime(_ raw: String) -> String {
@@ -2084,8 +2135,17 @@ struct ContentView: View {
 
     private var filteredDevices: [[String: Any]] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let list: [[String: Any]] = q.isEmpty ? devices : devices.filter { d in
-            let hay = [str(d["name"]), str(d["identifier"]), str(d["mac"]), str(d["category"]), str(d["time"])]
+        let scoped: [[String: Any]] = devices.filter { d in
+            switch deviceFilter {
+            case 1: return d["is_current"] as? Bool == true
+            case 2: return isNoSenseDevice(d)
+            case 3: return !isNoSenseDevice(d)
+            default: return true
+            }
+        }
+        let list: [[String: Any]] = q.isEmpty ? scoped : scoped.filter { d in
+            let hay = [str(d["name"]), str(d["identifier"]), str(d["mac"]), str(d["category"]),
+                       str(d["time"]), isNoSenseDevice(d) ? "无感认证" : "临时设备"]
                 .joined(separator: " ")
                 .lowercased()
             return hay.contains(q)
