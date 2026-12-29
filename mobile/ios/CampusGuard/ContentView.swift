@@ -44,7 +44,7 @@ private enum DeviceSortKey: String, CaseIterable {
 }
 
 private enum AppTab: Int, CaseIterable {
-    case overview, devices, config, logs
+    case overview, devices, config, logs, about
 
     var title: String {
         switch self {
@@ -52,6 +52,7 @@ private enum AppTab: Int, CaseIterable {
         case .devices: return "设备"
         case .config: return "配置"
         case .logs: return "日志"
+        case .about: return "关于"
         }
     }
 
@@ -61,6 +62,7 @@ private enum AppTab: Int, CaseIterable {
         case .devices: return "desktopcomputer"
         case .config: return "gearshape"
         case .logs: return "doc.text"
+        case .about: return "info.circle"
         }
     }
 
@@ -70,6 +72,7 @@ private enum AppTab: Int, CaseIterable {
         case .devices: return "desktopcomputer"
         case .config: return "gearshape.fill"
         case .logs: return "doc.text.fill"
+        case .about: return "info.circle.fill"
         }
     }
 }
@@ -156,6 +159,8 @@ struct ContentView: View {
     @State private var showDeviceMenu = false
     @State private var menuDevice: [String: Any]?
     @State private var lastDeviceSync = ""
+    @State private var updateInfo: [String: Any] = [:]
+    @State private var checkingUpdate = false
 
     // 配置表单
     @State private var portal = ""
@@ -262,6 +267,8 @@ struct ContentView: View {
             configPage
         case .logs:
             logsPage
+        case .about:
+            aboutPage
         }
     }
 
@@ -1455,6 +1462,214 @@ struct ContentView: View {
             primaryButton: .default(Text(item.confirmTitle)) { item.onConfirm() },
             secondaryButton: .cancel(Text("取消"))
         )
+    }
+
+    // MARK: - 关于页 / 检查更新
+
+    private static let repoURL = "https://github.com/Alleyf/campus-guard"
+    private static let releaseURL = "https://github.com/Alleyf/campus-guard/releases"
+    private static let latestAPI = "https://api.github.com/repos/Alleyf/campus-guard/releases/latest"
+
+    private var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.18"
+    }
+
+    private var appBuild: String {
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
+    }
+
+    private func openLink(_ link: String) {
+        guard !link.isEmpty, let url = URL(string: link) else { return }
+        UIApplication.shared.open(url, options: [:], completionHandler: nil)
+    }
+
+    private static func versionGreater(_ a: String, _ b: String) -> Bool {
+        let clean = { (s: String) -> [Int] in
+            s.filter { $0.isNumber || $0 == "." }
+                .split(separator: ".")
+                .map { Int($0) ?? 0 }
+        }
+        let x = clean(a)
+        let y = clean(b)
+        let n = max(x.count, y.count)
+        for i in 0..<n {
+            let va = i < x.count ? x[i] : 0
+            let vb = i < y.count ? y[i] : 0
+            if va != vb { return va > vb }
+        }
+        return false
+    }
+
+    private func checkUpdate() {
+        guard !checkingUpdate, let url = URL(string: Self.latestAPI) else { return }
+        checkingUpdate = true
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 8
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("CampusGuard-iOS", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: req) { data, response, error in
+            var info: [String: Any] = [:]
+            if let err = error {
+                info["error"] = err.localizedDescription
+            } else if let data = data,
+                      let http = response as? HTTPURLResponse, http.statusCode == 200,
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                let tag = str(json["tag_name"])
+                let latest = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+                info["latest"] = tag.isEmpty ? "未知" : tag
+                info["available"] = !latest.isEmpty && Self.versionGreater(latest, self.appVersion)
+                let urlStr = str(json["html_url"])
+                info["url"] = urlStr.isEmpty ? Self.releaseURL : urlStr
+                info["notes"] = str(json["body"])
+                if let assets = json["assets"] as? [[String: Any]] {
+                    for a in assets where str(a["name"]).lowercased().hasSuffix(".ipa") {
+                        info["asset_url"] = str(a["browser_download_url"])
+                        break
+                    }
+                }
+            } else {
+                info["error"] = "无法连接 GitHub Releases API"
+            }
+            DispatchQueue.main.async {
+                self.checkingUpdate = false
+                self.updateInfo = info
+                let err = str(info["error"])
+                if !err.isEmpty {
+                    self.showToast("检查更新失败：" + err)
+                } else if info["available"] as? Bool == true {
+                    self.showToast("发现新版本 " + str(info["latest"]))
+                } else {
+                    self.showToast("当前已是最新版本")
+                }
+            }
+        }.resume()
+    }
+
+    private var aboutPage: some View {
+        VStack(spacing: 0) {
+            largeTitle("关于")
+
+            VStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(HIG.blue.opacity(0.12))
+                        .frame(width: 58, height: 58)
+                    Image(systemName: "shield.fill")
+                        .font(.system(size: 28, weight: .semibold))
+                        .foregroundColor(HIG.blue)
+                }
+                Text("校园网自愈守护")
+                    .font(.system(size: 21, weight: .bold))
+                    .foregroundColor(HIG.label)
+                Text("Campus Guard · v\(appVersion) (\(appBuild))")
+                    .font(.system(size: 13))
+                    .foregroundColor(HIG.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 20)
+            .background(HIG.card)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            footNote("自动探测校园网在线状态，断线时按门户协议认证或重连 Wi‑Fi 完成自愈；支持自助服务在线设备管理、统一身份认证验证码辅助登录与多学校扩展。")
+
+            sectionTitle("项目信息")
+            VStack(spacing: 0) {
+                kvRow("当前版本", "v\(appVersion)", first: true, valueColor: HIG.label, mono: true)
+                kvRow("构建号", appBuild, first: false, mono: true)
+                kvRow("开源协议", "MIT License", first: false)
+                aboutLinkRow("项目仓库", "github.com/Alleyf/campus-guard", url: Self.repoURL)
+                aboutLinkRow("版本发布", "查看全部 Release", url: Self.releaseURL)
+            }
+            .background(HIG.card)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            sectionTitle("作者与致谢")
+            VStack(spacing: 0) {
+                kvRow("作者", "Alleyf / Campus Guard Contributors", first: true, valueColor: HIG.label)
+                kvRow("版权", "Copyright © 2026", first: false)
+                kvRow("技术栈", "Rust 共享核心 · SwiftUI", first: false)
+                kvRow("隐私", "账号与会话仅保存在本机", first: false, valueColor: HIG.green)
+            }
+            .background(HIG.card)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+            sectionTitle("检查更新")
+            primaryButton(checkingUpdate ? "正在检查…" : "检查更新") { checkUpdate() }
+
+            if !updateInfo.isEmpty {
+                let err = str(updateInfo["error"])
+                let available = updateInfo["available"] as? Bool == true
+                let latest = str(updateInfo["latest"])
+                let url = str(updateInfo["url"])
+                VStack(alignment: .leading, spacing: 8) {
+                    if !err.isEmpty {
+                        Text("检查失败：\(err)")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundColor(HIG.red)
+                        aboutResultLink("手动查看 GitHub Releases", url: Self.releaseURL)
+                    } else {
+                        Text(available ? "发现新版本 \(latest)" : "当前已是最新版本（\(latest)）")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(available ? HIG.orange : HIG.green)
+                        let notes = str(updateInfo["notes"])
+                        if !notes.isEmpty {
+                            Text(notes.count > 400 ? String(notes.prefix(400)) + "…" : notes)
+                                .font(.system(size: 12.5))
+                                .foregroundColor(HIG.secondary)
+                                .lineLimit(6)
+                        }
+                        aboutResultLink("打开 Release 页面", url: url.isEmpty ? Self.releaseURL : url)
+                        let asset = str(updateInfo["asset_url"])
+                        if available && !asset.isEmpty {
+                            aboutResultLink("下载最新 iOS IPA", url: asset)
+                        }
+                        footNote("iOS 需使用自己的 Apple ID 对 IPA 自签后安装。")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .background(HIG.card)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.top, 10)
+            }
+        }
+    }
+
+    private func aboutLinkRow(_ key: String, _ value: String, url: String) -> some View {
+        Button(action: { openLink(url) }) {
+            HStack(spacing: 12) {
+                Text(key)
+                    .font(.system(size: 17))
+                    .foregroundColor(HIG.label)
+                Spacer(minLength: 8)
+                Text(value)
+                    .font(.system(size: 14))
+                    .foregroundColor(HIG.blue)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(HIG.tertiary)
+            }
+            .padding(.horizontal, 16)
+            .frame(minHeight: 48)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .top) { rowDivider(inset: 16) }
+    }
+
+    private func aboutResultLink(_ title: String, url: String) -> some View {
+        Button(action: { openLink(url) }) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.up.right.square")
+                    .font(.system(size: 14))
+                Text(title)
+                    .font(.system(size: 14, weight: .medium))
+            }
+            .foregroundColor(HIG.blue)
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - 弹层：导入 Cookie / 设备改名

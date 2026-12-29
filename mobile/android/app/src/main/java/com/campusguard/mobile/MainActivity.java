@@ -6,7 +6,9 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -42,6 +44,12 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -61,6 +69,11 @@ public class MainActivity extends Activity {
     private static final int TAB_DEVICES = 1;
     private static final int TAB_SETTINGS = 2;
     private static final int TAB_LOGS = 3;
+    private static final int TAB_ABOUT = 4;
+
+    private static final String REPO_URL = "https://github.com/Alleyf/campus-guard";
+    private static final String RELEASE_URL = REPO_URL + "/releases";
+    private static final String LATEST_API = "https://api.github.com/repos/Alleyf/campus-guard/releases/latest";
 
     private static final String PREFS = "campusguard";
     private static final String KEY_LAST_DEVICE_SYNC = "campusguard.last_device_sync";
@@ -95,6 +108,8 @@ public class MainActivity extends Activity {
     private JSONObject devices = new JSONObject();
     private boolean devicesSynced = false;
     private boolean serviceRunning = false;
+    private JSONObject updateInfo = new JSONObject();
+    private boolean checkingUpdate = false;
 
     // 搜索、排序、选择
     private String searchQuery = "";
@@ -370,6 +385,7 @@ public class MainActivity extends Activity {
             case TAB_DEVICES: return "设备";
             case TAB_SETTINGS: return "配置";
             case TAB_LOGS: return "日志";
+            case TAB_ABOUT: return "关于";
             default: return "总览";
         }
     }
@@ -438,8 +454,8 @@ public class MainActivity extends Activity {
 
     private void renderNav() {
         navHost.removeAllViews();
-        int[] icons = {R.drawable.ic_home, R.drawable.ic_devices, R.drawable.ic_gear, R.drawable.ic_doc};
-        String[] labels = {"总览", "设备", "配置", "日志"};
+        int[] icons = {R.drawable.ic_home, R.drawable.ic_devices, R.drawable.ic_gear, R.drawable.ic_doc, R.drawable.ic_info};
+        String[] labels = {"总览", "设备", "配置", "日志", "关于"};
         for (int i = 0; i < labels.length; i++) {
             final int idx = i;
             boolean active = i == tab;
@@ -481,6 +497,7 @@ public class MainActivity extends Activity {
             case TAB_DEVICES: buildDevices(); break;
             case TAB_SETTINGS: buildConfig(); break;
             case TAB_LOGS: buildLogs(); break;
+            case TAB_ABOUT: buildAbout(); break;
             default: buildOverview(); break;
         }
         contentScroll.post(() -> contentScroll.scrollTo(0, keep));
@@ -2013,6 +2030,245 @@ public class MainActivity extends Activity {
             renderContentOnly();
             refresh();
         });
+    }
+
+    // ---------- 关于页 / 检查更新 ----------
+
+    private String appVersionName() {
+        try {
+            PackageInfo p = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return p.versionName == null ? "" : p.versionName;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private int appVersionCode() {
+        try {
+            PackageInfo p = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return p.versionCode;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private void openUrl(String url) {
+        if (url == null || url.trim().isEmpty()) return;
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception e) {
+            toast("无法打开浏览器，请手动访问：" + url);
+        }
+    }
+
+    private static int parseIntSafe(String s) {
+        try {
+            return Integer.parseInt(s);
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private static int compareVersion(String a, String b) {
+        String[] x = a.replaceAll("[^0-9.]", "").split("\\.");
+        String[] y = b.replaceAll("[^0-9.]", "").split("\\.");
+        int n = Math.max(x.length, y.length);
+        for (int i = 0; i < n; i++) {
+            int va = i < x.length && !x[i].isEmpty() ? parseIntSafe(x[i]) : 0;
+            int vb = i < y.length && !y[i].isEmpty() ? parseIntSafe(y[i]) : 0;
+            if (va != vb) return Integer.compare(va, vb);
+        }
+        return 0;
+    }
+
+    private void addLinkRow(LinearLayout card, String key, String value, Runnable onClick) {
+        if (card.getChildCount() > 0) {
+            View line = new View(this);
+            line.setBackgroundColor(C_OUTLINE_VARIANT);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, Math.max(1, dp(1)));
+            lp.leftMargin = dp(14);
+            lp.rightMargin = dp(14);
+            card.addView(line, lp);
+        }
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(14), dp(12), dp(14), dp(12));
+        row.setClickable(true);
+        row.setBackground(ripple(roundRect(Color.TRANSPARENT, 8, 0, 0), Color.argb(20, 0, 106, 106)));
+        TextView k = tv(key, 14.5f, C_ON_SURFACE_VARIANT, false);
+        row.addView(k, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        TextView v = tv(value, 14f, C_PRIMARY, true);
+        v.setGravity(Gravity.END);
+        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(0, WRAP, 2f);
+        vlp.gravity = Gravity.END;
+        row.addView(v, vlp);
+        row.setOnClickListener(v1 -> onClick.run());
+        card.addView(row);
+    }
+
+    private void buildAbout() {
+        String version = appVersionName();
+        String code = String.valueOf(appVersionCode());
+        TextView title = tv("关于", 28f, C_ON_SURFACE, true);
+        title.setPadding(dp(6), dp(6), dp(6), dp(12));
+        contentHost.addView(title, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        // 品牌头卡
+        LinearLayout hero = new LinearLayout(this);
+        hero.setOrientation(LinearLayout.HORIZONTAL);
+        hero.setGravity(Gravity.CENTER_VERTICAL);
+        hero.setPadding(dp(18), dp(18), dp(18), dp(18));
+        hero.setBackground(roundRect(C_PRIMARY_CONTAINER, 24, 0, 0));
+        hero.addView(icon(R.drawable.ic_launcher, 52, C_ON_PRIMARY_CONTAINER),
+                new LinearLayout.LayoutParams(dp(52), dp(52)));
+        LinearLayout heroText = new LinearLayout(this);
+        heroText.setOrientation(LinearLayout.VERTICAL);
+        TextView name = tv("校园网自愈守护", 19f, C_ON_PRIMARY_CONTAINER, true);
+        TextView en = tv("Campus Guard · v" + version + " (" + code + ")", 12.5f,
+                Color.argb(190, 0, 32, 32), false);
+        heroText.addView(name);
+        LinearLayout.LayoutParams enLp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        enLp.topMargin = dp(3);
+        heroText.addView(en, enLp);
+        LinearLayout.LayoutParams htlp = new LinearLayout.LayoutParams(0, WRAP, 1f);
+        htlp.leftMargin = dp(14);
+        hero.addView(heroText, htlp);
+        contentHost.addView(hero, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        TextView desc = tv("自动探测校园网在线状态，断线时按门户协议认证或重连 Wi‑Fi 完成自愈；"
+                + "支持自助服务在线设备管理、统一身份认证验证码辅助登录与多学校扩展。",
+                13.5f, C_ON_SURFACE_VARIANT, false);
+        desc.setLineSpacing(dp(3), 1f);
+        LinearLayout.LayoutParams descLp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        descLp.topMargin = dp(12);
+        descLp.leftMargin = dp(6);
+        descLp.rightMargin = dp(6);
+        contentHost.addView(desc, descLp);
+
+        contentHost.addView(sectionTitle("项目信息", "开源 · MIT"));
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+        info.setBackground(roundRect(C_SURFACE_LOW, 24, 0, 0));
+        info.setPadding(dp(2), dp(4), dp(2), dp(4));
+        addKv(info, "当前版本", "v" + version, C_ON_SURFACE, true);
+        addKv(info, "构建号", code, C_ON_SURFACE, false);
+        addKv(info, "开源协议", "MIT License", C_ON_SURFACE, false);
+        addLinkRow(info, "项目仓库", "github.com/Alleyf/campus-guard", () -> openUrl(REPO_URL));
+        addLinkRow(info, "版本发布", "查看全部 Release", () -> openUrl(RELEASE_URL));
+        contentHost.addView(info, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        contentHost.addView(sectionTitle("作者与致谢", "Made with Rust"));
+        LinearLayout author = new LinearLayout(this);
+        author.setOrientation(LinearLayout.VERTICAL);
+        author.setBackground(roundRect(C_SURFACE_LOW, 24, 0, 0));
+        author.setPadding(dp(2), dp(4), dp(2), dp(4));
+        addKv(author, "作者", "Alleyf / Campus Guard Contributors", C_ON_SURFACE, true);
+        addKv(author, "版权", "Copyright © 2026", C_ON_SURFACE_VARIANT, false);
+        addKv(author, "技术栈", "Rust 共享核心 · Material 3 · SwiftUI", C_ON_SURFACE_VARIANT, false);
+        addKv(author, "隐私", "账号与会话仅保存在本机", C_SUCCESS, false);
+        contentHost.addView(author, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        contentHost.addView(sectionTitle("检查更新", "GitHub Releases"));
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(MATCH, dp(52));
+        btnLp.leftMargin = dp(4);
+        btnLp.rightMargin = dp(4);
+        contentHost.addView(filledButton(checkingUpdate ? "正在检查…" : "检查更新",
+                R.drawable.ic_refresh, false, v -> checkUpdate()), btnLp);
+
+        if (updateInfo.length() > 0) {
+            LinearLayout result = new LinearLayout(this);
+            result.setOrientation(LinearLayout.VERTICAL);
+            result.setPadding(dp(10), dp(6), dp(10), dp(6));
+            result.setBackground(roundRect(C_SURFACE_LOW, 20, 0, 0));
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(MATCH, WRAP);
+            rlp.topMargin = dp(10);
+            String error = updateInfo.optString("error", "");
+            if (!error.isEmpty()) {
+                addKv(result, "检查结果", "检查失败：" + error, C_ERROR, true);
+                addLinkRow(result, "手动查看", "打开 GitHub Releases", () -> openUrl(RELEASE_URL));
+            } else {
+                boolean available = updateInfo.optBoolean("available", false);
+                String latest = updateInfo.optString("latest", "");
+                String url = updateInfo.optString("url", RELEASE_URL);
+                String apkUrl = updateInfo.optString("apk_url", "");
+                addKv(result, "检查结果",
+                        available ? "发现新版本 " + latest : "当前已是最新版本（" + latest + "）",
+                        available ? C_WARN : C_SUCCESS, true);
+                String notes = updateInfo.optString("notes", "").trim();
+                if (!notes.isEmpty()) {
+                    TextView nt = tv(notes.length() > 600 ? notes.substring(0, 600) + "…" : notes,
+                            12.5f, C_ON_SURFACE_VARIANT, false);
+                    nt.setPadding(dp(14), dp(6), dp(14), dp(8));
+                    result.addView(nt);
+                }
+                addLinkRow(result, "版本详情", "打开 Release 页面", () -> openUrl(url));
+                if (available && !apkUrl.isEmpty()) {
+                    addLinkRow(result, "下载安装包", "下载最新 Android APK", () -> openUrl(apkUrl));
+                }
+            }
+            contentHost.addView(result, rlp);
+        }
+    }
+
+    private void checkUpdate() {
+        if (checkingUpdate) return;
+        checkingUpdate = true;
+        renderContentOnly();
+        new Thread(() -> {
+            JSONObject result = new JSONObject();
+            try {
+                URL url = new URL(LATEST_API);
+                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(8000);
+                conn.setRequestMethod("GET");
+                conn.setRequestProperty("Accept", "application/vnd.github+json");
+                conn.setRequestProperty("User-Agent", "CampusGuard-Android");
+                int code = conn.getResponseCode();
+                if (code != 200) throw new IOException("HTTP " + code);
+                StringBuilder sb = new StringBuilder();
+                try (BufferedReader r = new BufferedReader(
+                        new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = r.readLine()) != null) sb.append(line).append('\n');
+                }
+                conn.disconnect();
+                JSONObject release = new JSONObject(sb.toString());
+                String tag = release.optString("tag_name", "");
+                String latest = tag.replaceFirst("^v", "");
+                result.put("latest", tag.isEmpty() ? "未知" : tag);
+                result.put("available", !latest.isEmpty() && compareVersion(latest, appVersionName()) > 0);
+                result.put("url", release.optString("html_url", RELEASE_URL));
+                result.put("notes", release.optString("body", ""));
+                JSONArray assets = release.optJSONArray("assets");
+                if (assets != null) {
+                    for (int i = 0; i < assets.length(); i++) {
+                        JSONObject a = assets.optJSONObject(i);
+                        if (a != null && a.optString("name", "").toLowerCase(Locale.ROOT).endsWith(".apk")) {
+                            result.put("apk_url", a.optString("browser_download_url", ""));
+                            break;
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                try {
+                    result.put("error", e.getMessage() == null ? e.toString() : e.getMessage());
+                } catch (Exception ignored) {
+                }
+            }
+            JSONObject finalResult = result;
+            runOnUiThread(() -> {
+                checkingUpdate = false;
+                updateInfo = finalResult;
+                renderContentOnly();
+                String err = finalResult.optString("error", "");
+                if (!err.isEmpty()) toast("检查更新失败：" + err);
+                else toast(finalResult.optBoolean("available")
+                        ? "发现新版本 " + finalResult.optString("latest")
+                        : "当前已是最新版本");
+            });
+        }).start();
     }
 
     // ---------- 更多菜单 / 分享 / 清空日志 ----------
