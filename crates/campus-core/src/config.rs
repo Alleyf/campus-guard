@@ -60,6 +60,21 @@ pub struct Config {
     pub log_limit: usize,
     pub appearance: u8,
     pub reduce_motion: bool,
+    /// 勿扰时段：暂停自动探测/自愈与通知，手动操作不受影响
+    #[serde(default)]
+    pub quiet_enabled: bool,
+    #[serde(default = "default_quiet_start")]
+    pub quiet_start_hour: u8,
+    #[serde(default = "default_quiet_end")]
+    pub quiet_end_hour: u8,
+}
+
+fn default_quiet_start() -> u8 {
+    23
+}
+
+fn default_quiet_end() -> u8 {
+    7
 }
 
 fn default_school_id() -> String {
@@ -125,7 +140,33 @@ impl Default for Config {
             log_limit: 400,
             appearance: 0,
             reduce_motion: true,
+            quiet_enabled: false,
+            quiet_start_hour: default_quiet_start(),
+            quiet_end_hour: default_quiet_end(),
         }
+    }
+}
+
+impl Config {
+    /// UTC+8 当前是否处于勿扰时段；起止相同视为全天勿扰
+    pub fn quiet_active(&self) -> bool {
+        if !self.quiet_enabled {
+            return false;
+        }
+        let (s, e) = (self.quiet_start_hour % 24, self.quiet_end_hour % 24);
+        if s == e {
+            return true;
+        }
+        let hour = ((crate::history::now_epoch() + 8 * 3600) / 3600 % 24) as u8;
+        if s < e {
+            hour >= s && hour < e
+        } else {
+            hour >= s || hour < e
+        }
+    }
+
+    pub fn quiet_label(&self) -> String {
+        format!("{:02}:00 – {:02}:00", self.quiet_start_hour, self.quiet_end_hour)
     }
 }
 
@@ -304,6 +345,8 @@ pub fn clamp(mut cfg: Config) -> Config {
     cfg.self_service_username = cfg.self_service_username.trim().to_string();
     cfg.self_service_password = cfg.self_service_password.trim().to_string();
     cfg.log_limit = cfg.log_limit.clamp(20, 1000);
+    cfg.quiet_start_hour %= 24;
+    cfg.quiet_end_hour %= 24;
     if !cfg.portal_base.ends_with('/') {
         cfg.portal_base.push('/');
     }

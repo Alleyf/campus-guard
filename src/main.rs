@@ -7,8 +7,15 @@ mod prompt;
 mod wifi;
 mod worker;
 
-use campus_core::{config, history, net, schools, selfservice, state};
-use cpui::{App, AppControl, Appearance, Bitmap, Color, IconName, Options, Theme, Tone, Ui, Window};
+use campus_core::{
+    config, diagnostics, history, net,
+    report::{self, Range},
+    schools, selfservice, state,
+};
+use cpui::{
+    App, AppControl, Appearance, Bitmap, ClipboardImage, Color, IconName, Options, Theme, Tone, Ui,
+    Window,
+};
 use cpui_desktop::{Acquired, SingleInstance, Tray, TrayEvent, TrayItem, TrayMenu};
 use std::collections::HashMap;
 #[cfg(windows)]
@@ -29,6 +36,7 @@ enum Tab {
     Overview,
     Account,
     Devices,
+    Reports,
     History,
     Settings,
     Logs,
@@ -136,6 +144,9 @@ struct GuardApp {
     ui_state: UiState,
     /// 开机自启状态缓存：避免在界面渲染帧里反复查询计划任务
     autostart: bool,
+    /// 报告页：0=日报 1=周报，与当日报告缓存
+    report_range: u8,
+    report_cache: Option<(u8, String, report::Report)>,
 }
 
 impl GuardApp {
@@ -210,6 +221,8 @@ impl GuardApp {
             captcha_login_rx: None,
             ui_state,
             autostart: autostart_enabled(),
+            report_range: 0,
+            report_cache: None,
         }
     }
 
@@ -278,6 +291,7 @@ impl GuardApp {
             Tab::Overview => "overview",
             Tab::Account => "account",
             Tab::Devices => "devices",
+            Tab::Reports => "reports",
             Tab::History => "history",
             Tab::Settings => "settings",
             Tab::Logs => "logs",
@@ -419,6 +433,7 @@ impl App for GuardApp {
             Tab::Overview => "overview",
             Tab::Account => "account",
             Tab::Devices => "devices",
+            Tab::Reports => "reports",
             Tab::History => "history",
             Tab::Settings => "settings",
             Tab::Logs => "logs",
@@ -634,6 +649,7 @@ impl App for GuardApp {
                 (Tab::Overview, "总览"),
                 (Tab::Account, "账号信息"),
                 (Tab::Devices, "设备管理"),
+                (Tab::Reports, "守护报告"),
                 (Tab::History, "断线记录"),
                 (Tab::Settings, "自愈配置"),
                 (Tab::Logs, "运行日志"),
@@ -644,6 +660,7 @@ impl App for GuardApp {
             Tab::Overview => self.overview(ui, &snap),
             Tab::Account => self.account(ui, &snap),
             Tab::Devices => self.devices(ui, &snap),
+            Tab::Reports => self.reports(ui, &snap),
             Tab::History => self.history(ui, &snap),
             Tab::Settings => self.settings(ui),
             Tab::Logs => self.logs(ui, &snap),
@@ -1888,6 +1905,20 @@ impl GuardApp {
                 });
                 ui.checkbox(&mut self.draft.reduce_motion, "关闭动效（进一步降低 CPU 消耗）");
                 ui.checkbox(&mut self.draft.notify, "断线与自愈成功时发送 Windows 系统通知");
+                ui.checkbox(
+                    &mut self.draft.quiet_enabled,
+                    "勿扰时段：暂停自动探测 / 自愈与系统通知（手动操作仍可用）",
+                );
+                if self.draft.quiet_enabled {
+                    let hours: Vec<(u8, String)> =
+                        (0..24u8).map(|h| (h, format!("{h:02}:00"))).collect();
+                    ui.row().w_fill().items_center().gap(8).mt(4).children(|ui| {
+                        ui.text("开始").text_sm().muted();
+                        ui.select(&mut self.draft.quiet_start_hour, &hours);
+                        ui.text("结束").text_sm().muted();
+                        ui.select(&mut self.draft.quiet_end_hour, &hours);
+                    });
+                }
                 let mut auto = self.autostart;
                 if ui.checkbox(&mut auto, "登录 Windows 时自动后台启动（安装版也可在开始菜单启停）").changed() {
                     match set_autostart(auto) {
@@ -2137,6 +2168,160 @@ impl GuardApp {
         });
     }
 
+    /// v1.4.0：健康度统计与日报 / 周报卡片，支持复制图片、分享文案与脱敏诊断包
+    fn reports(&mut self, ui: &mut Ui<'_>, _snap: &Snapshot) {
+        let today = state::today_key();
+        let range = if self.report_range == 1 { Range::Week } else { Range::Day };
+        let fresh = self
+            .report_cache
+            .as_ref()
+            .map(|(r, key, _)| *r == self.report_range && key == &today)
+            .unwrap_or(false);
+        if !fresh {
+            let rep = report::current_report(range, &self.cfg);
+            self.report_cache = Some((self.report_range, today, rep));
+        }
+        let rep = self
+            .report_cache
+            .as_ref()
+            .map(|(_, _, r)| r.clone())
+            .unwrap_or_else(|| report::current_report(range, &self.cfg));
+        let share = report::share_text(&rep);
+
+        ui.column().w_fill().h_fill().px(16).py(8).children(|ui| {
+            ui.row().w_fill().items_center().gap(8).mb(8).children(|ui| {
+                ui.text("守护报告").font_semibold();
+                ui.badge(&rep.label).primary();
+                ui.text(format_args!("{} · {}", rep.from, rep.to))
+                    .muted()
+                    .text_sm();
+                ui.spacer();
+                ui.select(&mut self.report_range, &[(0, "日报"), (1, "周报")]);
+            });
+
+            ui.row().w_fill().gap(8).mb(10).children(|ui| {
+                if ui.button("复制卡片图片").small().primary().clicked() {
+                    match report::render_card_png(&rep, None).and_then(ClipboardImage::from_png) {
+                        Some(img) => {
+                            ui.copy_image(img);
+                            self.toast = Some("日报 / 周报卡片图片已复制，可直接粘贴分享".into());
+                        }
+                        None => self.toast = Some("生成卡片图片失败".into()),
+                    }
+                }
+                if ui.button("复制分享文案").small().clicked() {
+                    ui.copy_text(&share);
+                    self.toast = Some("分享文案已复制到剪贴板".into());
+                }
+                if ui.button("保存卡片 PNG").small().clicked() {
+                    let dir = config::data_dir().join("cards");
+                    let _ = std::fs::create_dir_all(&dir);
+                    let path = dir.join(format!(
+                        "CampusGuard-{}-{}.png",
+                        rep.label,
+                        rep.from.replace('-', "")
+                    ));
+                    match report::render_card_png(&rep, None)
+                        .map(|png| std::fs::write(&path, png))
+                    {
+                        Some(Ok(())) => {
+                            self.toast = Some(format!("卡片已保存：{}", path.display()));
+                        }
+                        _ => self.toast = Some("保存卡片失败".into()),
+                    }
+                }
+                if ui.button("导出脱敏诊断包").small().ghost().clicked() {
+                    let st = state::PersistedState::load();
+                    let events = history::History::load().events;
+                    let text = diagnostics::build_bundle(
+                        &self.cfg,
+                        &st,
+                        &events,
+                        env!("CARGO_PKG_VERSION"),
+                        60,
+                    );
+                    let path = config::data_dir()
+                        .join(diagnostics::bundle_filename(history::now_epoch()));
+                    if std::fs::write(&path, &text).is_ok() {
+                        ui.copy_text(&text);
+                        self.toast = Some(format!("诊断包已保存并复制：{}", path.display()));
+                    } else {
+                        self.toast = Some("诊断包写入失败".into());
+                    }
+                }
+            });
+
+            ui.card().w_fill().p(16).children(|ui| {
+                ui.row().w_fill().items_center().gap(12).children(|ui| {
+                    ui.text(format_args!("{}", rep.score)).font_semibold();
+                    ui.text("/ 100").muted().text_sm();
+                    ui.badge(&rep.grade).primary();
+                    ui.spacer();
+                    ui.text(format_args!("在线率 {}%", rep.online_rate))
+                        .text_sm()
+                        .muted();
+                });
+                ui.progress(Some(rep.score as f64 / 100.0));
+                ui.text(&rep.verdict).mt(8).text_sm();
+                if self.cfg.quiet_enabled {
+                    ui.text(format_args!("勿扰时段：{}", self.cfg.quiet_label()))
+                        .mt(6)
+                        .text_sm()
+                        .muted();
+                }
+            });
+
+            ui.row().w_fill().gap(12).mt(12).children(|ui| {
+                ui.column().w_fill().children(|ui| {
+                    ui.card().w_fill().p(12).children(|ui| {
+                        ui.text("自动自愈").text_sm().muted();
+                        ui.text(format_args!("{} 次", rep.heals)).font_semibold();
+                        ui.text(format_args!("探测 {} 次", rep.checks)).text_sm().muted();
+                    });
+                });
+                ui.column().w_fill().children(|ui| {
+                    ui.card().w_fill().p(12).children(|ui| {
+                        ui.text("断线次数").text_sm().muted();
+                        ui.text(format_args!("{} 次", rep.disconnects)).font_semibold();
+                        ui.text(format_args!(
+                            "平均恢复 {}",
+                            if rep.disconnects > 0 {
+                                fmt_duration(rep.avg_recover_sec)
+                            } else {
+                                "--".into()
+                            }
+                        ))
+                        .text_sm()
+                        .muted();
+                    });
+                });
+                ui.column().w_fill().children(|ui| {
+                    ui.card().w_fill().p(12).children(|ui| {
+                        ui.text("累计守护").text_sm().muted();
+                        ui.text(fmt_duration(rep.uptime_sec)).font_semibold();
+                        ui.text(format_args!("学校 {}", rep.school_name))
+                            .text_sm()
+                            .muted();
+                    });
+                });
+            });
+
+            ui.card().w_fill().mt(12).p(14).children(|ui| {
+                ui.text("断线原因分布").font_semibold();
+                let total = rep.causes.iter().map(|(_, n)| *n).sum::<u64>().max(1);
+                for (name, count) in &rep.causes {
+                    ui.text(format_args!("{name} · {count} 次")).text_sm().mt(6);
+                    ui.progress(Some(*count as f64 / total as f64));
+                }
+            });
+
+            ui.card().w_fill().mt(12).p(14).children(|ui| {
+                ui.text("分享文案预览").font_semibold();
+                ui.text(&share).text_sm().mt(6);
+            });
+        });
+    }
+
     fn logs(&mut self, ui: &mut Ui<'_>, snap: &Snapshot) {
         ui.column().w_fill().h_fill().px(16).py(8).children(|ui| {
             ui.row().w_fill().gap(8).mb(8).children(|ui| {
@@ -2211,6 +2396,7 @@ fn tab_from_arg(args: &[String], fallback: Tab) -> Tab {
         Some("overview") => Tab::Overview,
         Some("account") => Tab::Account,
         Some("devices") => Tab::Devices,
+        Some("reports") => Tab::Reports,
         Some("history") => Tab::History,
         Some("settings") => Tab::Settings,
         Some("logs") => Tab::Logs,
@@ -2222,6 +2408,7 @@ fn default_tab(ui: &UiState) -> Tab {
     match ui.tab.as_str() {
         "account" => Tab::Account,
         "devices" => Tab::Devices,
+        "reports" => Tab::Reports,
         "history" => Tab::History,
         "settings" => Tab::Settings,
         "logs" => Tab::Logs,
@@ -2301,6 +2488,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             || a.starts_with("--device-kick=") || a.starts_with("--device-nosense=")
             || a.starts_with("--device-rename=") || a.starts_with("--import-cookie=")
             || a == "--captcha-check" || a == "--autostart=status"
+            || a == "--diagnostics" || a.starts_with("--report=")
             || a.starts_with("--select-school=")
     }) {
         attach_console_for_cli();
@@ -2322,6 +2510,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         c.save()?;
         println!("已选择学校：{}", schools::find(&all_schools, &id).unwrap().name);
+        return Ok(());
+    }
+    // v1.4.0：命令行生成日报 / 周报卡片与分享文案（同时输出 PNG 文件）
+    if let Some(raw) = arg_value(&args, "--report=") {
+        let rep = report::current_report(Range::parse(&raw), &cfg);
+        println!("{}", report::share_text(&rep));
+        let dir = config::data_dir().join("cards");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(format!(
+            "CampusGuard-{}-{}.png",
+            rep.label,
+            rep.from.replace('-', "")
+        ));
+        if let Some(png) = report::render_card_png(&rep, None) {
+            if std::fs::write(&path, png).is_ok() {
+                println!("卡片图片：{}", path.display());
+            }
+        }
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--diagnostics") {
+        let st = state::PersistedState::load();
+        let events = history::History::load().events;
+        let text =
+            diagnostics::build_bundle(&cfg, &st, &events, env!("CARGO_PKG_VERSION"), 60);
+        let path = config::data_dir().join(diagnostics::bundle_filename(history::now_epoch()));
+        let _ = std::fs::write(&path, &text);
+        println!("{text}");
+        println!("已保存：{}", path.display());
         return Ok(());
     }
     // 命令行工具需在单实例互斥之前处理，否则守护进程运行时 --check/--reconnect 会被静默转发

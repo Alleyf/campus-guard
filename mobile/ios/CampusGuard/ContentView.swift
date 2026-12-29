@@ -49,7 +49,7 @@ private enum DeviceSortKey: String, CaseIterable {
 }
 
 private enum AppTab: Int, CaseIterable {
-    case overview, devices, config, service, logs, about
+    case overview, devices, config, service, logs, about, reports
 
     var title: String {
         switch self {
@@ -59,6 +59,7 @@ private enum AppTab: Int, CaseIterable {
         case .service: return "自助"
         case .logs: return "日志"
         case .about: return "关于"
+        case .reports: return "报告"
         }
     }
 
@@ -70,6 +71,7 @@ private enum AppTab: Int, CaseIterable {
         case .service: return "shield"
         case .logs: return "doc.text"
         case .about: return "info.circle"
+        case .reports: return "square.and.arrow.up"
         }
     }
 
@@ -81,6 +83,7 @@ private enum AppTab: Int, CaseIterable {
         case .service: return "shield.fill"
         case .logs: return "doc.text.fill"
         case .about: return "info.circle.fill"
+        case .reports: return "square.and.arrow.up.fill"
         }
     }
 }
@@ -88,6 +91,7 @@ private enum AppTab: Int, CaseIterable {
 private enum ActiveSheet: String, Identifiable {
     case importCookie
     case share
+    case reportShare
     case rename
 
     var id: String { rawValue }
@@ -209,6 +213,11 @@ struct ContentView: View {
     @State private var schoolLogo: UIImage?
     @State private var schoolLogoId = ""
     @State private var lastNotifiedHeals = -1
+    @State private var lastActiveProbe = Date.distantPast
+    @State private var reportRange = 0 // 0=日报 1=周报
+    @State private var reportData: [String: Any] = [:]
+    @State private var reportLoading = false
+    @State private var shareItems: [Any] = []
     private let uiSecondTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -245,7 +254,11 @@ struct ContentView: View {
         .onChange(of: scenePhase) { phase in
             if phase == .active && didBootstrap {
                 refresh()
-                if guardEnabled { probe(silent: true) }
+                // 休眠 / 后台超过 2 分钟回到前台时即时补探，无需等待下一轮定时器
+                if guardEnabled && Date().timeIntervalSince(lastActiveProbe) > 120 {
+                    probe(silent: true, afterWake: true)
+                }
+                lastActiveProbe = Date()
             }
         }
         .sheet(item: $activeSheet) { sheet in
@@ -254,6 +267,8 @@ struct ContentView: View {
                 importCookieSheet
             case .share:
                 ActivityView(items: [shareText])
+            case .reportShare:
+                ActivityView(items: shareItems)
             case .rename:
                 renameSheet
             }
@@ -283,6 +298,8 @@ struct ContentView: View {
             logsPage
         case .about:
             aboutPage
+        case .reports:
+            reportsPage
         }
     }
 
@@ -295,6 +312,9 @@ struct ContentView: View {
         selectedIds.removeAll()
         if tab == .devices && devices.isEmpty {
             loadDevices(announce: true)
+        }
+        if tab == .reports {
+            loadReport()
         }
     }
 
@@ -656,6 +676,7 @@ struct ContentView: View {
         case "keepalive": return on ? "定期刷新在线会话与账号信息" : "不再定期保活与刷新账号"
         case "wifi_reconnect": return on ? "链路断开时提示并引导重连校园 Wi‑Fi" : "链路断开不主动重连"
         case "notify": return on ? "自愈结果与异常会发送系统通知" : "不发送系统通知"
+        case "quiet_enabled": return on ? "夜间暂停自动探测与通知（手动不受影响）" : "全天保持守护与通知"
         default: return ""
         }
     }
@@ -1513,10 +1534,10 @@ struct ContentView: View {
                 Button(action: { selectTab(tab) }) {
                     VStack(spacing: 3) {
                         Image(systemName: selectedTab == tab ? tab.activeIcon : tab.icon)
-                            .font(.system(size: 20, weight: selectedTab == tab ? .semibold : .regular))
+                            .font(.system(size: 18, weight: selectedTab == tab ? .semibold : .regular))
                             .frame(height: 24)
                         Text(tab.title)
-                            .font(.system(size: 10, weight: .medium))
+                            .font(.system(size: 9.5, weight: .medium))
                     }
                     .foregroundColor(selectedTab == tab ? HIG.blue : HIG.gray)
                     .frame(maxWidth: .infinity)
@@ -1711,6 +1732,265 @@ struct ContentView: View {
                 }
             }
         }.resume()
+    }
+
+    // MARK: - v1.4.0 守护报告（日报 / 周报卡片与分享）
+
+    private func fmtSecs(_ secs: Int) -> String {
+        if secs <= 0 { return "0 分钟" }
+        let h = secs / 3600
+        let m = (secs % 3600) / 60
+        let s = secs % 60
+        if h > 0 { return "\(h) 小时 \(m) 分" }
+        if m > 0 { return "\(m) 分 \(s) 秒" }
+        return "\(s) 秒"
+    }
+
+    private func loadReport() {
+        reportLoading = true
+        let range = reportRange == 1 ? "week" : "day"
+        runInBackground {
+            let resp = Core.shared.call("report_card", ["range": range])
+            DispatchQueue.main.async {
+                reportLoading = false
+                if resp["ok"] as? Bool == true, let data = resp["data"] as? [String: Any] {
+                    reportData = data
+                }
+            }
+        }
+    }
+
+    private func shareReportCard(includeImage: Bool) {
+        var items: [Any] = []
+        if includeImage,
+           let uri = reportData["card"] as? String,
+           uri.hasPrefix("data:image/png;base64,"),
+           let png = Data(base64Encoded: String(uri.dropFirst("data:image/png;base64,".count))),
+           let image = UIImage(data: png) {
+            items.append(image)
+        }
+        if let text = reportData["text"] as? String, !text.isEmpty {
+            items.append(text)
+        }
+        guard !items.isEmpty else {
+            showToast("报告尚未加载完成")
+            return
+        }
+        shareItems = items
+        activeSheet = .reportShare
+    }
+
+    private func exportDiagnostics() {
+        runInBackground {
+            let resp = Core.shared.call("diagnostics")
+            DispatchQueue.main.async {
+                guard resp["ok"] as? Bool == true,
+                      let data = resp["data"] as? [String: Any],
+                      let text = data["text"] as? String else {
+                    showToast("脱敏诊断包生成失败")
+                    return
+                }
+                let name = data["filename"] as? String ?? "CampusGuard-diagnostics.txt"
+                if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+                    try? text.write(to: docs.appendingPathComponent(name), atomically: true, encoding: .utf8)
+                }
+                shareItems = [text]
+                activeSheet = .reportShare
+            }
+        }
+    }
+
+    private func reportButton(_ title: String, primary: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(primary ? .white : HIG.brand)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 11)
+                .background(primary ? HIG.brand : HIG.brandSoft)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func reportMetric(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(.system(size: 11.5))
+                .foregroundColor(HIG.secondary)
+            Text(value)
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundColor(HIG.label)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func hourButton(_ prefix: String, key: String, fallback: Int) -> some View {
+        let hour = (config[key] as? Int) ?? fallback
+        return Button(action: {
+            saveConfig(key, (hour + 23) % 24, toast: "勿扰时段已更新")
+        }) {
+            Text(String(format: "%@ %02d:00", prefix, hour))
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundColor(HIG.brand)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(HIG.brandSoft)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var reportHeroCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("\(intValue(reportData["score"]))")
+                    .font(.system(size: 44, weight: .bold))
+                    .foregroundColor(.white)
+                Text("/ 100")
+                    .font(.system(size: 14))
+                    .foregroundColor(HIG.brandSoft)
+                Spacer()
+                Text(str(reportData["grade"]).isEmpty ? "—" : str(reportData["grade"]))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(HIG.brand)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(HIG.brandSoft)
+                    .clipShape(Capsule())
+            }
+            Text(str(reportData["verdict"]))
+                .font(.system(size: 13))
+                .foregroundColor(.white.opacity(0.92))
+            HStack {
+                Text(str(reportData["school_name"]))
+                Spacer()
+                Text("\(str(reportData["from"])) — \(str(reportData["to"]))")
+            }
+            .font(.system(size: 11.5))
+            .foregroundColor(HIG.brandSoft)
+            if reportLoading {
+                ProgressView().tint(.white)
+            }
+        }
+        .padding(20)
+        .background(HIG.brand)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .padding(.horizontal, 12)
+    }
+
+    private var reportMetricsCard: some View {
+        let recover = intValue(reportData["disconnects"]) > 0
+            ? fmtSecs(intValue(reportData["avg_recover_sec"])) : "--"
+        let cells: [(String, String)] = [
+            ("在线率", "\(intValue(reportData["online_rate"]))%"),
+            ("自动自愈", "\(intValue(reportData["heals"])) 次"),
+            ("断线次数", "\(intValue(reportData["disconnects"])) 次"),
+            ("平均恢复", recover),
+            ("探测次数", "\(intValue(reportData["checks"])) 次"),
+            ("累计守护", fmtSecs(intValue(reportData["uptime_sec"])))
+        ]
+        return VStack(spacing: 12) {
+            ForEach(0..<3, id: \.self) { row in
+                HStack(spacing: 8) {
+                    reportMetric(cells[row * 2].0, cells[row * 2].1)
+                    reportMetric(cells[row * 2 + 1].0, cells[row * 2 + 1].1)
+                }
+            }
+        }
+        .padding(14)
+        .background(HIG.card)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, 12)
+    }
+
+    private var reportCausesCard: some View {
+        let causes = reportData["causes"] as? [[Any]] ?? []
+        return VStack(spacing: 8) {
+            if causes.isEmpty {
+                Text("暂无断线原因分布")
+                    .font(.system(size: 13))
+                    .foregroundColor(HIG.secondary)
+            } else {
+                ForEach(Array(causes.enumerated()), id: \.offset) { _, pair in
+                    HStack {
+                        Text(pair.count > 0 ? String(describing: pair[0]) : "—")
+                            .font(.system(size: 13))
+                            .foregroundColor(HIG.secondary)
+                        Spacer()
+                        Text("\(pair.count > 1 ? String(describing: pair[1]) : "0") 次")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundColor(HIG.label)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(HIG.card)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, 12)
+    }
+
+    private var reportsPage: some View {
+        VStack(spacing: 0) {
+            largeTitle("守护报告")
+            Picker("", selection: $reportRange) {
+                Text("日报").tag(0)
+                Text("周报").tag(1)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 12)
+            .onChange(of: reportRange) { _ in loadReport() }
+
+            reportHeroCard
+            sectionTitle("守护指标", top: 12)
+            reportMetricsCard
+            sectionTitle("断线原因分布", top: 12)
+            reportCausesCard
+            sectionTitle("分享与诊断", top: 12)
+            VStack(spacing: 10) {
+                HStack(spacing: 10) {
+                    reportButton("分享卡片图片", primary: true) { shareReportCard(includeImage: true) }
+                    reportButton("分享文案", primary: false) { shareReportCard(includeImage: false) }
+                }
+                reportButton("导出脱敏诊断包", primary: false) { exportDiagnostics() }
+            }
+            .padding(.horizontal, 12)
+
+            if let text = reportData["text"] as? String, !text.isEmpty {
+                sectionTitle("分享文案预览", top: 14)
+                Text(text)
+                    .font(.system(size: 12.5))
+                    .foregroundColor(HIG.secondary)
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+            }
+
+            sectionTitle("勿扰时段", top: 16)
+            VStack(spacing: 0) {
+                toggleRow(icon: "moon.stars", color: .indigo, title: "夜间静默",
+                          key: "quiet_enabled", first: true)
+                Divider().padding(.leading, 54)
+                HStack {
+                    Text("时段")
+                        .font(.system(size: 14))
+                        .foregroundColor(HIG.label)
+                    Spacer()
+                    hourButton("开始", key: "quiet_start_hour", fallback: 23)
+                    hourButton("结束", key: "quiet_end_hour", fallback: 7)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+            }
+            .background(HIG.card)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(.horizontal, 12)
+            footNote("点击时段按钮每次递增 1 小时；起止相同表示全天勿扰。勿扰期间暂停自动探测、自愈与通知，手动操作不受影响。")
+        }
+        .onAppear { if reportData.isEmpty { loadReport() } }
     }
 
     private var aboutPage: some View {
@@ -2418,6 +2698,7 @@ struct ContentView: View {
     }
 
     private func postGuardNotification(title: String, body: String) {
+        if boolValue(snapshot["quiet_active"]) { return }
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { settings in
             guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return }
@@ -2519,16 +2800,18 @@ struct ContentView: View {
         }
     }
 
-    private func probe(silent: Bool = false) {
+    private func probe(silent: Bool = false, afterWake: Bool = false) {
         if !silent { showToast("正在探测网络…") }
         runInBackground {
-            let resp = Core.shared.call(silent ? "auto_probe" : "probe")
+            let payload: [String: Any] = afterWake ? ["after_wake": true] : [:]
+            let resp = Core.shared.call(silent ? "auto_probe" : "probe", payload)
             DispatchQueue.main.async {
                 if resp["ok"] as? Bool == true, let data = resp["data"] as? [String: Any] {
                     applySnapshot(data, fillForm: snapshot.isEmpty)
                     let action = str(data["action"])
                     let heals = intValue((data["state"] as? [String: Any])?["heals"])
-                    let notifyOn = boolValue((data["config"] as? [String: Any])?["notify"])
+                    let quiet = boolValue(data["quiet_active"])
+                    let notifyOn = boolValue((data["config"] as? [String: Any])?["notify"]) && !quiet
                     if silent && notifyOn && lastNotifiedHeals >= 0 && heals > lastNotifiedHeals {
                         postGuardNotification(
                             title: "CampusGuard · 自愈完成",

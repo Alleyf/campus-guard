@@ -29,12 +29,15 @@ public class GuardService extends Service {
     private static final int NOTIFY_ID = 1001;
     private static final int RESULT_NOTIFY_ID = 1002;
     private static final long TICK_INTERVAL_MS = 15_000L;
+    public static final String ACTION_WAKE = "com.campusguard.mobile.WAKE_PROBE";
+    private static long lastWakeProbeMs = 0L;
 
     private HandlerThread workerThread;
     private Handler worker;
     private final Handler main = new Handler(Looper.getMainLooper());
     private volatile boolean stopped = false;
     private boolean initialized = false;
+    private volatile boolean pendingWake = false;
     private long lastHeals = -1L;
     private String lastStatus = "";
     private Runnable tick;
@@ -60,6 +63,24 @@ public class GuardService extends Service {
             ctx.stopService(new Intent(ctx, GuardService.class));
         } catch (Exception e) {
             Log.w(TAG, "stop service failed", e);
+        }
+    }
+
+    /** 休眠唤醒即时补探：30 秒内去重，探测在独立线程执行 */
+    public static void wakeProbe(Context ctx) {
+        long now = System.currentTimeMillis();
+        if (now - lastWakeProbeMs < 30_000L) return;
+        lastWakeProbeMs = now;
+        try {
+            Intent i = new Intent(ctx, GuardService.class);
+            i.setAction(ACTION_WAKE);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ctx.startForegroundService(i);
+            } else {
+                ctx.startService(i);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "wake probe start failed", e);
         }
     }
 
@@ -91,7 +112,8 @@ public class GuardService extends Service {
                     JSONObject cfg = data != null ? data.optJSONObject("config") : null;
                     JSONObject st = data != null ? data.optJSONObject("state") : null;
                     boolean guardOn = cfg == null || cfg.optBoolean("enabled", true);
-                    boolean notifyOn = cfg == null || cfg.optBoolean("notify", true);
+                    boolean quiet = data != null && data.optBoolean("quiet_active", false);
+                    boolean notifyOn = (cfg == null || cfg.optBoolean("notify", true)) && !quiet;
                     boolean wifiReconnect = cfg == null || cfg.optBoolean("wifi_reconnect", true);
                     String wifiSsid = cfg != null ? cfg.optString("wifi_ssid", "") : "";
                     int wifiCooldown = cfg != null ? cfg.optInt("wifi_reconnect_cooldown_sec", 60) : 60;
@@ -110,7 +132,8 @@ public class GuardService extends Service {
                         if (data != null) {
                             cfg = data.optJSONObject("config");
                             st = data.optJSONObject("state");
-                            notifyOn = cfg == null || cfg.optBoolean("notify", true);
+                            quiet = data.optBoolean("quiet_active", false);
+                            notifyOn = (cfg == null || cfg.optBoolean("notify", true)) && !quiet;
                         }
                     }
 
@@ -120,16 +143,21 @@ public class GuardService extends Service {
                     long checks = st != null ? st.optLong("checks") : 0;
                     long heals = st != null ? st.optLong("heals") : 0;
 
-                    final String title = guardOn
-                            ? ("CampusGuard · " + label)
-                            : "CampusGuard · 守护已暂停";
-                    final String text = !guardOn
-                            ? "自动探测与自愈已关闭，可在总览页重新开启"
-                            : (notifyOn
-                                ? String.format("探测 %d 次 · 自愈 %d 次%s%s", checks, heals,
-                                    action.isEmpty() ? "" : " · " + action,
-                                    wifiNote.isEmpty() ? "" : " · " + wifiNote)
-                                : "系统通知已关闭，后台探测仍在运行");
+                    final String title = !guardOn
+                            ? "CampusGuard · 守护已暂停"
+                            : (quiet ? "CampusGuard · 勿扰时段" : ("CampusGuard · " + label));
+                    final String text;
+                    if (!guardOn) {
+                        text = "自动探测与自愈已关闭，可在总览页重新开启";
+                    } else if (quiet) {
+                        text = "勿扰时段暂停自动探测与通知，手动操作不受影响";
+                    } else if (notifyOn) {
+                        text = String.format("探测 %d 次 · 自愈 %d 次%s%s", checks, heals,
+                                action.isEmpty() ? "" : " · " + action,
+                                wifiNote.isEmpty() ? "" : " · " + wifiNote);
+                    } else {
+                        text = "系统通知已关闭，后台探测仍在运行";
+                    }
                     final boolean resultNotify = notifyOn;
                     final boolean healed = notifyOn && lastHeals >= 0 && heals > lastHeals;
                     final boolean linkLost = notifyOn && "linkdown".equals(status)
@@ -161,7 +189,24 @@ public class GuardService extends Service {
                 if (!stopped) worker.postDelayed(this, TICK_INTERVAL_MS);
             }
         };
+        worker.post(this::postWakeProbe);
         worker.postDelayed(tick, 1_000L);
+    }
+
+    private void postWakeProbe() {
+        if (!pendingWake || worker == null) return;
+        pendingWake = false;
+        worker.post(() -> {
+            try {
+                if (!initialized) {
+                    Core.init(GuardService.this);
+                    initialized = true;
+                }
+                Core.call("auto_probe", "{\"after_wake\":true}");
+            } catch (Throwable t) {
+                Log.w(TAG, "wake probe failed", t);
+            }
+        });
     }
 
     private void createChannels() {
@@ -198,6 +243,10 @@ public class GuardService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_WAKE.equals(intent.getAction())) {
+            pendingWake = true;
+            postWakeProbe();
+        }
         return START_STICKY;
     }
 

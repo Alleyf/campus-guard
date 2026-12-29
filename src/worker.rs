@@ -3,10 +3,10 @@ use crate::history::{now_epoch, Cause, DisconnectEvent, History};
 use crate::net::{self, AccountInfo, EvictionSignal, NetStatus};
 use crate::notify;
 use crate::selfservice;
-use crate::state::{now_hms, PersistedState};
+use crate::state::{self, now_hms, DailyMetric, PersistedState};
 use crate::wifi;
 use cpui::Waker;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, RwLock};
@@ -189,6 +189,8 @@ impl Worker {
             manual_heal: false,
             wifi_reconnect_at: None,
             last_device_refresh: None,
+            daily: st.daily,
+            last_probe_epoch: st.saved_epoch,
         };
         std::thread::Builder::new()
             .name("campus-guard".into())
@@ -251,6 +253,16 @@ struct Guard {
     manual_heal: bool,
     wifi_reconnect_at: Option<Instant>,
     last_device_refresh: Option<Instant>,
+    /// 近 90 天采样（桌面端日报 / 周报数据源）
+    daily: BTreeMap<String, DailyMetric>,
+    /// 上次探测的 UTC 秒，用于休眠唤醒即时补探
+    last_probe_epoch: u64,
+}
+
+impl Guard {
+    fn today(&mut self) -> &mut DailyMetric {
+        self.daily.entry(state::today_key()).or_default()
+    }
 }
 
 impl Guard {
@@ -308,6 +320,17 @@ impl Guard {
             uptime_sec: s.uptime_sec.saturating_add(s.started_at.elapsed().as_secs()),
             last_status: s.status.key().into(),
             last_detail: s.detail.clone(),
+            daily: {
+                let mut daily = self.daily.clone();
+                while daily.len() > 90 {
+                    if let Some(oldest) = daily.keys().next().cloned() {
+                        daily.remove(&oldest);
+                    } else {
+                        break;
+                    }
+                }
+                daily
+            },
         };
         st.save();
     }
@@ -449,6 +472,7 @@ impl Guard {
                     .close(id, heal)
                     .map(|ev| (ev.cause.label(), ev.offline_sec.unwrap_or(0)));
                 if let Some((label, dur)) = recovered {
+                    self.today().record_disconnect(dur);
                     let offline = crate::fmt_duration(dur);
                     self.log(format!(
                         "断线记录 #{} 已恢复 · {} · 离线 {} · {}",
@@ -457,7 +481,7 @@ impl Guard {
                         offline,
                         heal
                     ));
-                    if self.cfg.notify {
+                    if self.cfg.notify && !self.cfg.quiet_active() {
                         notify::notify_recovered(heal, &offline);
                     }
                 }
@@ -506,7 +530,7 @@ impl Guard {
                 format!(" · 门户证据：{evidence}")
             }
         ));
-        if self.cfg.notify {
+        if self.cfg.notify && !self.cfg.quiet_active() {
             notify::notify_disconnect(cause.label(), &desc);
         }
         self.sync_history();
@@ -618,6 +642,9 @@ impl Guard {
         if !self.cfg.enabled {
             return (Duration::from_secs(60), ProbeMode::Disabled);
         }
+        if self.cfg.quiet_active() {
+            return (Duration::from_secs(60), ProbeMode::Paused);
+        }
         if s.paused {
             return (Duration::from_secs(60), ProbeMode::Paused);
         }
@@ -692,6 +719,7 @@ impl Guard {
                     s.next_keepalive_at = self.keepalive_deadline();
                     s.keepalive_total_sec = self.cfg.keepalive_interval_sec;
                 }
+                self.today().record_keepalive();
                 self.log(format!("会话保活完成 · {msg}"));
                 self.wake();
             }
@@ -762,7 +790,7 @@ impl Guard {
                     s.wifi_connected_ssid = Some(ssid.clone());
                     s.wifi_last_action = format!("{msg} · {}", now_hms());
                 }
-                if self.cfg.notify {
+                if self.cfg.notify && !self.cfg.quiet_active() {
                     notify::notify_wifi("Wi-Fi 已重连", &msg);
                 }
                 self.wake();
@@ -791,6 +819,16 @@ impl Guard {
             }
             return;
         }
+        if !manual && self.cfg.quiet_active() {
+            if let Ok(mut s) = self.snap.write() {
+                if s.label != "勿扰时段" {
+                    s.label = "勿扰时段".into();
+                    s.paused = true;
+                    self.wake();
+                }
+            }
+            return;
+        }
         if !manual {
             self.manual_heal = false;
         }
@@ -798,6 +836,8 @@ impl Guard {
         self.refresh_wifi_status();
         let t0 = Instant::now();
         let (status, qs, detail) = net::probe(&self.cfg);
+        self.last_probe_epoch = now_epoch();
+        self.today().record_check(status == NetStatus::Online);
         let probe_ms = t0.elapsed().as_millis().min(99999) as u64;
         let prev = self
             .snap
@@ -893,6 +933,7 @@ impl Guard {
                                 };
                                 s.detail = format!("自愈成功 · {d2}");
                             }
+                            self.today().record_heal();
                             self.log(format!("自动重连成功：{msg}"));
                             self.track_disconnect(&s2, "", &d2, &prev.0);
                             self.last_keepalive = None;
@@ -911,6 +952,7 @@ impl Guard {
                                     s.label = "已暂停重试".into();
                                 }
                             }
+                            self.today().record_failure();
                             self.log(format!("{text}（第 {failures} 次）"));
                         }
                     }
@@ -985,6 +1027,7 @@ impl Guard {
                                             s.failures = 0;
                                             s.paused = false;
                                         }
+                                        self.today().record_heal();
                                         self.log(format!("手动重连成功：{msg}"));
                                         self.track_disconnect(
                                             &NetStatus::Online,
@@ -996,6 +1039,7 @@ impl Guard {
                                         self.do_keepalive();
                                     }
                                     Err(err) => {
+                                        self.today().record_failure();
                                         self.log(format!("手动重连失败：{err}"));
                                     }
                                 }
@@ -1116,6 +1160,13 @@ impl Guard {
                     continue;
                 }
                 Err(RecvTimeoutError::Timeout) => {
+                    // 休眠唤醒后系统时钟跳变，立即补探一次而不等下一轮节拍
+                    if now_epoch().saturating_sub(self.last_probe_epoch) >= 120
+                        && self.cfg.enabled
+                        && !self.cfg.quiet_active()
+                    {
+                        self.log("休眠唤醒即时补探".into());
+                    }
                     self.cycle(false);
                     self.maybe_refresh_devices(false);
                     next_delay = self.schedule_next(None);

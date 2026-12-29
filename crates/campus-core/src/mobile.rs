@@ -2,8 +2,10 @@
 //! 所有门户探测、认证、保活、自助服务与状态持久化逻辑复用桌面端核心，不重复实现。
 
 use crate::config::{self, clamp, Config};
-use crate::history::now_epoch;
+use crate::diagnostics;
+use crate::history::{now_epoch, History};
 use crate::net::{self, NetStatus};
+use crate::report::{self, Range};
 use crate::schools;
 use crate::selfservice::{self, DeviceAction, OnlineDevice};
 use crate::state::{now_hms, PersistedState};
@@ -12,7 +14,7 @@ use std::time::{Duration, Instant};
 
 const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-fn base64_encode(data: &[u8]) -> String {
+pub(crate) fn base64_encode(data: &[u8]) -> String {
     let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
     for chunk in data.chunks(3) {
         let b0 = chunk[0] as u32;
@@ -76,7 +78,7 @@ pub struct MobileCore {
 }
 
 /// 日志脱敏：避免把个人门户参数、RSA 密文与会话 Cookie 原文写入可导出的历史记录
-fn redact_log(text: &str) -> String {
+pub(crate) fn redact_log(text: &str) -> String {
     const KEYS: &[&str] = &[
         "wlanuserip=",
         "wlanacip=",
@@ -164,6 +166,7 @@ impl MobileCore {
         self.state.last_detail = self.last_net.1.clone();
         let mut st = self.state.clone();
         st.uptime_sec = self.state.uptime_sec.saturating_add(self.started_at.elapsed().as_secs());
+        st.trim_daily();
         st.save();
     }
 
@@ -257,6 +260,7 @@ impl MobileCore {
 
     fn refresh_after_login(&mut self, msg: &str) -> String {
         self.state.heals += 1;
+        self.state.record_heal();
         self.state.last_auth = now_hms();
         self.state.failures = 0;
         self.last_gate_reason.clear();
@@ -266,6 +270,7 @@ impl MobileCore {
         self.log(format!("认证成功：{msg}"));
         let (s2, qs2, d2) = net::probe(&self.cfg);
         self.state.checks += 1;
+        self.state.record_check(s2 == NetStatus::Online);
         self.remember_qs(&qs2);
         self.set_net(&s2, &d2);
         if s2 != NetStatus::Online {
@@ -323,6 +328,8 @@ impl MobileCore {
             "session_status": session_status,
             "session_label": session_label,
             "paused": auto_paused,
+            "quiet_active": self.cfg.quiet_active(),
+            "quiet_label": self.cfg.quiet_label(),
             "wifi_connected": self.network_wifi,
             "wifi_ssid": self.network_ssid,
             "local_ip": self.local_ip,
@@ -350,7 +357,7 @@ impl MobileCore {
         })
     }
 
-    fn do_probe(&mut self, manual: bool) -> Value {
+    fn do_probe(&mut self, manual: bool, after_wake: bool) -> Value {
         // 自动探测与自愈开关关闭时，周期任务不再发起任何网络探测，
         // 统计数字与进度条保持静止；手动「立即探测」仍可查看当前状态，但不会自动登录。
         if !manual && !self.cfg.enabled {
@@ -359,8 +366,18 @@ impl MobileCore {
             out["guard_paused"] = Value::Bool(true);
             return out;
         }
+        if !manual && self.cfg.quiet_active() {
+            let mut out = self.snapshot_json();
+            out["action"] = Value::String("勿扰时段已暂停自动探测".into());
+            out["guard_paused"] = Value::Bool(true);
+            return out;
+        }
+        if after_wake {
+            self.log("休眠唤醒即时补探");
+        }
         let (net_status, qs, detail) = net::probe(&self.cfg);
         self.state.checks += 1;
+        self.state.record_check(net_status == NetStatus::Online);
         self.state.last_check = now_hms();
         self.remember_qs(&qs);
         let mut action = "无变化".to_string();
@@ -406,6 +423,7 @@ impl MobileCore {
                                 Err(e) => {
                                     self.state.failures =
                                         self.state.failures.saturating_add(1);
+                                    self.state.record_failure();
                                     let text = net::auth_failure_text(&e);
                                     action = text.clone();
                                     self.log(format!("{text}"));
@@ -438,6 +456,7 @@ impl MobileCore {
                     match net::keepalive(&self.cfg) {
                         Ok((msg, account)) => {
                             self.state.keepalives += 1;
+                            self.state.record_keepalive();
                             self.state.account = Some(account);
                             self.state.account_at = now_hms();
                             self.state.last_keepalive_epoch = Some(now_epoch());
@@ -577,6 +596,7 @@ impl MobileCore {
 
         let (net_status, qs, detail) = net::probe(&self.cfg);
         self.state.checks += 1;
+        self.state.record_check(net_status == NetStatus::Online);
         self.state.last_check = now_hms();
         self.remember_qs(&qs);
         self.set_net(&net_status, &detail);
@@ -884,11 +904,45 @@ impl MobileCore {
                     "logo": logo,
                 }))
             }
+            "report" | "report_card" => {
+                let range = Range::parse(
+                    value.get("range").and_then(|v| v.as_str()).unwrap_or("day"),
+                );
+                let with_card = method == "report_card";
+                let rep = report::current_report(range, &self.cfg);
+                let logo = if with_card {
+                    let all = schools::load_all();
+                    schools::find(&all, &self.cfg.school_id)
+                        .and_then(|s| s.logo_png_bytes())
+                        .map(|bytes| format!("data:image/png;base64,{}", base64_encode(&bytes)))
+                } else {
+                    None
+                };
+                Ok(report::report_json(&rep, with_card, logo.as_deref()))
+            }
             "probe" => {
                 let manual = value.get("manual").and_then(|v| v.as_bool()).unwrap_or(true);
-                Ok(self.do_probe(manual))
+                let after_wake = value.get("after_wake").and_then(|v| v.as_bool()).unwrap_or(false);
+                Ok(self.do_probe(manual, after_wake))
             }
-            "auto_probe" => Ok(self.do_probe(false)),
+            "auto_probe" => {
+                let after_wake = value.get("after_wake").and_then(|v| v.as_bool()).unwrap_or(false);
+                Ok(self.do_probe(false, after_wake))
+            }
+            "diagnostics" => {
+                let events = History::load().events;
+                let text = diagnostics::build_bundle(
+                    &self.cfg,
+                    &self.state,
+                    &events,
+                    env!("CARGO_PKG_VERSION"),
+                    60,
+                );
+                Ok(json!({
+                    "text": text,
+                    "filename": diagnostics::bundle_filename(now_epoch()),
+                }))
+            }
             "set_network" => self.do_set_network(&value),
             "login" => self.do_login(&value),
             "save_config" => self.do_save_config(&value),

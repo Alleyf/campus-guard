@@ -48,6 +48,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
@@ -74,6 +76,7 @@ public class MainActivity extends Activity {
     private static final int TAB_SERVICE = 3;
     private static final int TAB_LOGS = 4;
     private static final int TAB_ABOUT = 5;
+    private static final int TAB_REPORTS = 6;
 
     private static final String RELEASE_URL = "https://github.com/Alleyf/campus-guard/releases";
     private static final String LATEST_API = "https://api.github.com/repos/Alleyf/campus-guard/releases/latest";
@@ -111,6 +114,8 @@ public class MainActivity extends Activity {
     private static final int C_DOT_ONLINE = Color.parseColor("#007A5E");
 
     private int tab = TAB_OVERVIEW;
+    private int reportRange = 0; // 0=日报 1=周报
+    private JSONObject reportData = null;
     private JSONObject snapshot = new JSONObject();
     private JSONObject devices = new JSONObject();
     private boolean devicesSynced = false;
@@ -402,6 +407,7 @@ public class MainActivity extends Activity {
             case TAB_SERVICE: return "自助服务";
             case TAB_LOGS: return "运行日志";
             case TAB_ABOUT: return "关于";
+            case TAB_REPORTS: return "守护报告";
             default: return "总览";
         }
     }
@@ -469,8 +475,8 @@ public class MainActivity extends Activity {
     private void renderNav() {
         navHost.removeAllViews();
         int[] icons = {R.drawable.ic_home, R.drawable.ic_devices, R.drawable.ic_lock,
-                R.drawable.ic_shield, R.drawable.ic_doc, R.drawable.ic_info};
-        String[] labels = {"总览", "设备", "门户", "自助", "日志", "关于"};
+                R.drawable.ic_shield, R.drawable.ic_doc, R.drawable.ic_info, R.drawable.ic_share};
+        String[] labels = {"总览", "设备", "门户", "自助", "日志", "关于", "报告"};
         for (int i = 0; i < labels.length; i++) {
             final int idx = i;
             boolean active = i == tab;
@@ -483,9 +489,9 @@ public class MainActivity extends Activity {
 
             FrameLayout pill = new FrameLayout(this);
             pill.setBackground(roundRect(active ? C_SECONDARY_CONTAINER : Color.TRANSPARENT, 16, 0, 0));
-            ImageView iv = icon(icons[i], 20, active ? C_ON_SECONDARY_CONTAINER : C_ON_SURFACE_VARIANT);
-            pill.addView(iv, new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
-            item.addView(pill, new LinearLayout.LayoutParams(dp(52), dp(30)));
+            ImageView iv = icon(icons[i], 18, active ? C_ON_SECONDARY_CONTAINER : C_ON_SURFACE_VARIANT);
+            pill.addView(iv, new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
+            item.addView(pill, new LinearLayout.LayoutParams(dp(46), dp(28)));
 
             TextView label = tv(labels[i], 11f, active ? C_PRIMARY : C_ON_SURFACE_VARIANT, active);
             LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(WRAP, WRAP);
@@ -514,6 +520,7 @@ public class MainActivity extends Activity {
             case TAB_SERVICE: buildService(); break;
             case TAB_LOGS: buildLogs(); break;
             case TAB_ABOUT: buildAbout(); break;
+            case TAB_REPORTS: buildReports(); break;
             default: buildOverview(); break;
         }
         contentScroll.post(() -> contentScroll.scrollTo(0, keep));
@@ -2687,6 +2694,266 @@ public class MainActivity extends Activity {
             if (va != vb) return Integer.compare(va, vb);
         }
         return 0;
+    }
+
+    // ---------- v1.4.0：守护报告（日报 / 周报卡片与分享） ----------
+
+    private String fmtSeconds(long secs) {
+        if (secs <= 0) return "0 分钟";
+        long h = secs / 3600;
+        long m = (secs % 3600) / 60;
+        long s = secs % 60;
+        if (h > 0) return h + " 小时 " + m + " 分";
+        if (m > 0) return m + " 分 " + s + " 秒";
+        return s + " 秒";
+    }
+
+    private TextView pillButton(String label, boolean primary, Runnable onClick) {
+        TextView b = tv(label, 13f, primary ? C_ON_PRIMARY : C_PRIMARY, true);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(14), dp(9), dp(14), dp(9));
+        b.setBackground(ripple(roundRect(primary ? C_PRIMARY : C_PRIMARY_CONTAINER, 12,
+                primary ? 0 : C_BORDER, primary ? 0f : 1f), Color.argb(24, 0, 106, 106)));
+        b.setOnClickListener(v -> onClick.run());
+        return b;
+    }
+
+    private void shareText(String text, String chooserTitle) {
+        Intent share = new Intent(Intent.ACTION_SEND);
+        share.setType("text/plain");
+        share.putExtra(Intent.EXTRA_TEXT, text);
+        startActivity(Intent.createChooser(share, chooserTitle));
+    }
+
+    private void shareCardImage() {
+        if (reportData == null) {
+            toast("报告尚未加载完成");
+            return;
+        }
+        String uri = reportData.optString("card", "");
+        String prefix = "data:image/png;base64,";
+        if (!uri.startsWith(prefix)) {
+            toast("卡片图片暂不可用");
+            return;
+        }
+        try {
+            byte[] png = Base64.decode(uri.substring(prefix.length()), Base64.DEFAULT);
+            File dir = new File(getFilesDir(), "cards");
+            if (!dir.exists()) dir.mkdirs();
+            String name = "CampusGuard-" + (reportRange == 1 ? "week" : "day") + "-"
+                    + reportData.optString("from", "today").replace("-", "") + ".png";
+            try (FileOutputStream out = new FileOutputStream(new File(dir, name))) {
+                out.write(png);
+            }
+            Intent share = new Intent(Intent.ACTION_SEND);
+            share.setType("image/png");
+            share.putExtra(Intent.EXTRA_STREAM,
+                    Uri.parse("content://com.campusguard.mobile.cardprovider/" + name));
+            share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(share, "分享守护卡片"));
+        } catch (Exception e) {
+            toast("分享卡片失败：" + e.getMessage());
+        }
+    }
+
+    private void exportDiagnostics() {
+        runAsync(p -> Core.call("diagnostics"), "{}", resp -> {
+            JSONObject d = resp.optJSONObject("data");
+            if (d == null) {
+                toastError(resp);
+                return;
+            }
+            String text = d.optString("text");
+            String name = d.optString("filename", "CampusGuard-diagnostics.txt");
+            try (FileOutputStream out = new FileOutputStream(new File(getFilesDir(), name))) {
+                out.write(text.getBytes(StandardCharsets.UTF_8));
+                toast("脱敏诊断包已保存：" + name);
+                shareText(text, "分享脱敏诊断包");
+            } catch (Exception e) {
+                toast("保存诊断包失败：" + e.getMessage());
+            }
+        });
+    }
+
+    private void saveConfigInt(String key, int value) {
+        JSONObject cfg = config();
+        if (cfg.length() == 0) {
+            toast("尚未加载配置，请稍后重试");
+            return;
+        }
+        try {
+            JSONObject next = new JSONObject(cfg.toString());
+            next.put(key, value);
+            JSONObject s = snapshot != null ? snapshot.optJSONObject("config") : null;
+            if (s != null) s.put(key, value);
+            runAsync(p -> Core.call("save_config", p), next.toString(), resp -> {
+                if (resp.optBoolean("ok")) applySnapshot(resp.optJSONObject("data"));
+                else toastError(resp);
+            });
+        } catch (Exception e) {
+            toast("保存配置失败：" + e.getMessage());
+        }
+    }
+
+    private LinearLayout metricCell(String label, String value) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.addView(tv(label, 11.5f, C_ON_SURFACE_VARIANT, false));
+        TextView v = tv(value, 20f, C_ON_SURFACE, true);
+        LinearLayout.LayoutParams vp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        vp.topMargin = dp(4);
+        c.addView(v, vp);
+        return c;
+    }
+
+    private void renderReportStats(LinearLayout box, JSONObject d) {
+        box.removeAllViews();
+        LinearLayout hero = new LinearLayout(this);
+        hero.setOrientation(LinearLayout.HORIZONTAL);
+        hero.setGravity(Gravity.CENTER_VERTICAL);
+        TextView score = tv(String.valueOf(d.optInt("score")), 40f, C_PRIMARY, true);
+        hero.addView(score);
+        TextView total = tv(" / 100", 14f, C_ON_SURFACE_VARIANT, false);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        tlp.leftMargin = dp(4);
+        hero.addView(total, tlp);
+        TextView grade = statusPill(d.optString("grade", "—"), C_PRIMARY_CONTAINER, C_ON_PRIMARY_CONTAINER);
+        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        glp.leftMargin = dp(14);
+        hero.addView(grade, glp);
+        box.addView(hero);
+
+        TextView verdict = tv(d.optString("verdict", ""), 13f, C_ON_SURFACE_VARIANT, false);
+        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        vlp.topMargin = dp(8);
+        box.addView(verdict, vlp);
+
+        String recover = d.optLong("disconnects", 0) > 0
+                ? fmtSeconds(d.optLong("avg_recover_sec", 0)) : "--";
+        String[][] cells = {
+                {"在线率", d.optInt("online_rate", 0) + "%", "自动自愈", d.optLong("heals", 0) + " 次"},
+                {"断线次数", d.optLong("disconnects", 0) + " 次", "平均恢复", recover},
+                {"探测次数", d.optLong("checks", 0) + " 次", "累计守护", fmtSeconds(d.optLong("uptime_sec", 0))},
+        };
+        for (String[] row : cells) {
+            LinearLayout line = new LinearLayout(this);
+            line.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, WRAP);
+            lp.topMargin = dp(14);
+            line.addView(metricCell(row[0], row[1]), new LinearLayout.LayoutParams(0, WRAP, 1f));
+            line.addView(metricCell(row[2], row[3]), new LinearLayout.LayoutParams(0, WRAP, 1f));
+            box.addView(line, lp);
+        }
+
+        TextView causeTitle = tv("断线原因分布", 14f, C_ON_SURFACE, true);
+        LinearLayout.LayoutParams ctp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        ctp.topMargin = dp(16);
+        box.addView(causeTitle, ctp);
+        JSONArray causes = d.optJSONArray("causes");
+        if (causes != null) {
+            for (int i = 0; i < causes.length(); i++) {
+                JSONArray pair = causes.optJSONArray(i);
+                if (pair == null) continue;
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(MATCH, WRAP);
+                rlp.topMargin = dp(6);
+                row.addView(tv(pair.optString(0), 12.5f, C_ON_SURFACE_VARIANT, false),
+                        new LinearLayout.LayoutParams(0, WRAP, 1f));
+                row.addView(tv(pair.optLong(1) + " 次", 12.5f, C_ON_SURFACE, true));
+                box.addView(row, rlp);
+            }
+        }
+
+        TextView preview = tv(d.optString("text", ""), 12f, C_ON_SURFACE_VARIANT, false);
+        preview.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        plp.topMargin = dp(14);
+        box.addView(preview, plp);
+    }
+
+    private LinearLayout buildQuietCard() {
+        LinearLayout c = card(20, 0);
+        JSONObject cfg = config();
+        c.addView(sectionTitle("勿扰时段", cfg.optBoolean("quiet_enabled") ? "已开启" : "未开启"));
+        c.addView(switchRow(cfg, "quiet_enabled", R.drawable.ic_bell,
+                "夜间静默", "暂停自动探测 / 自愈与系统通知，手动操作仍可用"));
+        LinearLayout hours = new LinearLayout(this);
+        hours.setOrientation(LinearLayout.HORIZONTAL);
+        hours.setGravity(Gravity.CENTER_VERTICAL);
+        hours.setPadding(dp(16), dp(4), dp(16), dp(14));
+        hours.addView(tv("时段", 14f, C_ON_SURFACE, true));
+        TextView spacer = new TextView(this);
+        hours.addView(spacer, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        int start = cfg.optInt("quiet_start_hour", 23);
+        int end = cfg.optInt("quiet_end_hour", 7);
+        TextView startBtn = pillButton(String.format(Locale.CHINA, "开始 %02d:00", start), false,
+                () -> saveConfigInt("quiet_start_hour", (config().optInt("quiet_start_hour", 23) + 23) % 24));
+        hours.addView(startBtn);
+        TextView endBtn = pillButton(String.format(Locale.CHINA, "结束 %02d:00", end), false,
+                () -> saveConfigInt("quiet_end_hour", (config().optInt("quiet_end_hour", 7) + 23) % 24));
+        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        elp.leftMargin = dp(8);
+        hours.addView(endBtn, elp);
+        c.addView(hours);
+        c.addView(hintText("点击时段按钮每次递增 1 小时；起止相同表示全天勿扰。"));
+        return c;
+    }
+
+    private void buildReports() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(8), dp(16), dp(28));
+        root.addView(pageHero(R.drawable.ic_doc, "V1.4 · OBSERVABILITY", "守护报告",
+                "把每一次安静的守护，凝成可分享的日报与周报卡片"));
+
+        LinearLayout seg = segmented(new String[]{"日报", "周报"}, reportRange, idx -> {
+            reportRange = idx;
+            reportData = null;
+            buildReports();
+        });
+        LinearLayout.LayoutParams segLp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        segLp.topMargin = dp(14);
+        root.addView(seg, segLp);
+
+        LinearLayout stats = card(20, 18);
+        stats.addView(hintText("正在生成守护报告…"));
+        root.addView(stats, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        HorizontalScrollView actionsScroll = new HorizontalScrollView(this);
+        actionsScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        actions.addView(pillButton("分享卡片图片", true, this::shareCardImage));
+        LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(WRAP, WRAP);
+        ap.leftMargin = dp(8);
+        actions.addView(pillButton("分享文案", false, () -> {
+            if (reportData == null) toast("报告尚未加载完成");
+            else shareText(reportData.optString("text", ""), "分享守护摘要");
+        }), ap);
+        actions.addView(pillButton("脱敏诊断包", false, this::exportDiagnostics), ap);
+        actions.setPadding(0, dp(12), 0, dp(4));
+        actionsScroll.addView(actions);
+        root.addView(actionsScroll, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        LinearLayout.LayoutParams qp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        qp.topMargin = dp(10);
+        root.addView(buildQuietCard(), qp);
+        contentHost.addView(root);
+
+        String range = reportRange == 1 ? "week" : "day";
+        runAsync(p -> Core.call("report_card", p), "{\"range\":\"" + range + "\"}", resp -> {
+            JSONObject data = resp.optJSONObject("data");
+            if (data != null) {
+                reportData = data;
+                renderReportStats(stats, data);
+            } else {
+                stats.removeAllViews();
+                stats.addView(hintText("报告生成失败：" + resp.optString("error", "未知错误")));
+            }
+        });
     }
 
     private void buildAbout() {

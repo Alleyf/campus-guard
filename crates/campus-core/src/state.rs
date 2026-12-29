@@ -1,9 +1,56 @@
-use crate::history::{now_epoch, Cause};
+use crate::history::{fmt_epoch, now_epoch, Cause};
 use crate::net::AccountInfo;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 const STATE_VERSION: u32 = 1;
+const MAX_DAILY_DAYS: usize = 90;
+
+/// 按 UTC+8 自然日聚合的可观测性采样，用于生成日报 / 周报卡片
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct DailyMetric {
+    #[serde(default)]
+    pub checks: u64,
+    #[serde(default)]
+    pub online_checks: u64,
+    #[serde(default)]
+    pub heals: u64,
+    #[serde(default)]
+    pub failures: u64,
+    #[serde(default)]
+    pub keepalives: u64,
+    #[serde(default)]
+    pub disconnects: u64,
+    #[serde(default)]
+    pub offline_sec: u64,
+}
+
+impl DailyMetric {
+    pub fn record_check(&mut self, online: bool) {
+        self.checks = self.checks.saturating_add(1);
+        if online {
+            self.online_checks = self.online_checks.saturating_add(1);
+        }
+    }
+
+    pub fn record_heal(&mut self) {
+        self.heals = self.heals.saturating_add(1);
+    }
+
+    pub fn record_failure(&mut self) {
+        self.failures = self.failures.saturating_add(1);
+    }
+
+    pub fn record_keepalive(&mut self) {
+        self.keepalives = self.keepalives.saturating_add(1);
+    }
+
+    pub fn record_disconnect(&mut self, offline_sec: u64) {
+        self.disconnects = self.disconnects.saturating_add(1);
+        self.offline_sec = self.offline_sec.saturating_add(offline_sec);
+    }
+}
 
 /// worker 运行态快照：重启后恢复计数、日志、账号信息、防封冷却与保活节拍
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -31,6 +78,9 @@ pub struct PersistedState {
     pub last_status: String,
     #[serde(default)]
     pub last_detail: String,
+    /// 最近 90 个自然日的守护采样（日报 / 周报数据源）
+    #[serde(default)]
+    pub daily: BTreeMap<String, DailyMetric>,
 }
 
 impl Default for PersistedState {
@@ -54,8 +104,19 @@ impl Default for PersistedState {
             uptime_sec: 0,
             last_status: String::new(),
             last_detail: String::new(),
+            daily: BTreeMap::new(),
         }
     }
+}
+
+/// UTC+8 自然日键 YYYY-MM-DD
+pub fn day_key(epoch: u64) -> String {
+    let text = fmt_epoch(epoch);
+    text[..10].to_string()
+}
+
+pub fn today_key() -> String {
+    day_key(now_epoch())
 }
 
 /// UI 偏好单独存盘，避免与 worker 状态并发写冲突
@@ -101,6 +162,40 @@ impl PersistedState {
 
     pub fn save(&self) {
         write_json(&state_path(), self);
+    }
+
+    pub fn today_mut(&mut self) -> &mut DailyMetric {
+        self.daily.entry(today_key()).or_default()
+    }
+
+    pub fn record_check(&mut self, online: bool) {
+        self.today_mut().record_check(online);
+    }
+
+    pub fn record_heal(&mut self) {
+        self.today_mut().record_heal();
+    }
+
+    pub fn record_failure(&mut self) {
+        self.today_mut().record_failure();
+    }
+
+    pub fn record_keepalive(&mut self) {
+        self.today_mut().record_keepalive();
+    }
+
+    pub fn record_disconnect(&mut self, offline_sec: u64) {
+        self.today_mut().record_disconnect(offline_sec);
+    }
+
+    pub fn trim_daily(&mut self) {
+        while self.daily.len() > MAX_DAILY_DAYS {
+            if let Some(oldest) = self.daily.keys().next().cloned() {
+                self.daily.remove(&oldest);
+            } else {
+                break;
+            }
+        }
     }
 }
 
