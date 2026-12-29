@@ -49,9 +49,13 @@ pub struct Config {
     pub self_service_url: String,
     #[serde(default)]
     pub self_service_username: String,
-    /// 自助服务密码；留空则不自动查询设备列表（避免误用门户密码触发账号锁定）
+    /// 自助服务密码（显式配置，可自动登录）；留空则不自动查询设备列表（避免误用门户密码触发账号锁定）
     #[serde(default)]
     pub self_service_password: String,
+    /// 最近一次图形验证码登录成功的统一身份认证密码（本机保存，下次验证码登录 / 设备查询自动沿用）。
+    /// 与 `self_service_password`（用户显式配置、参与后台自动试探）分离，避免自动试探触发 CAS/SAM 锁定。
+    #[serde(default)]
+    pub self_service_saved_password: String,
     /// 从已登录浏览器导入的自助服务会话 Cookie（如 JSESSIONID=...），优先于密码登录
     #[serde(default)]
     pub self_service_cookie: String,
@@ -141,6 +145,7 @@ impl Default for Config {
             self_service_url: default_self_service_url(),
             self_service_username: String::new(),
             self_service_password: String::new(),
+            self_service_saved_password: String::new(),
             self_service_cookie: String::new(),
             self_service_session_at: 0,
             self_service_session_expired: false,
@@ -290,8 +295,9 @@ impl Config {
         self.portal_url = s.portal_url.clone();
         self.check_targets = s.check_targets.clone();
         self.online_marker = s.online_marker.clone();
-        // 自助服务会话绑定原学校域名，切换学校后必须清空，避免误用旧校 Cookie
+        // 自助服务会话与已保存的统一身份认证密码绑定原学校，切换学校后必须清空，避免误用旧校凭据
         self.self_service_cookie.clear();
+        self.self_service_saved_password.clear();
         self.self_service_session_at = 0;
         self.self_service_session_expired = false;
         true

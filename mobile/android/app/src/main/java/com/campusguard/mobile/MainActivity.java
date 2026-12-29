@@ -1761,7 +1761,7 @@ public class MainActivity extends Activity {
         capRow.addView(getCode, glp);
         cap.addView(capRow, new LinearLayout.LayoutParams(MATCH, WRAP));
         cap.addView(textField("统一身份认证密码", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD,
-                "留空默认沿用校园网密码", dCasPwd, false, s -> dCasPwd = s));
+                dCasPwd.isEmpty() ? "留空沿用校园网密码" : "已保存在本机，可留空沿用", dCasPwd, false, s -> dCasPwd = s));
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(MATCH, dp(52));
         clp.topMargin = dp(14);
         cap.addView(filledButton("验证码登录", R.drawable.ic_lock, true, v -> captchaLogin()), clp);
@@ -1791,6 +1791,7 @@ public class MainActivity extends Activity {
         dUser = cfg.optString("username", "");
         dPwd = cfg.optString("password", "");
         dCookie = cfg.optString("self_service_cookie", "");
+        dCasPwd = cfg.optString("self_service_saved_password", "");
         dSchoolId = cfg.optString("school_id", "");
     }
 
@@ -2628,7 +2629,7 @@ public class MainActivity extends Activity {
                         captchaBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
                     } catch (Exception ignored) {}
                     captchaMsg = (d != null && d.optBoolean("degraded", false) ? "已直连统一身份认证获取验证码；" : "")
-                            + "已合成全部帧，请输入完整 4 位字符；密码留空沿用校园网密码";
+                            + "已合成全部帧，请输入完整 4 位字符；密码留空沿用已保存的统一身份认证密码（未保存时沿用校园网密码）";
                     renderAll();
                 } else {
                     toast("未获取到验证码图片，请稍后重试");
@@ -2655,17 +2656,21 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {}
         runAsync(x -> Core.call("captcha_login", x), p.toString(), resp -> {
             if (resp.optBoolean("ok")) {
-                captchaMsg = "登录成功";
+                captchaMsg = "登录成功，统一身份认证密码已保存到本机";
                 lastImportError = "";
                 dCaptcha = "";
-                dCasPwd = "";
                 JSONObject data = resp.optJSONObject("data");
                 JSONObject cfg = data != null ? data.optJSONObject("config") : null;
                 if (cfg != null) {
                     dCookie = cfg.optString("self_service_cookie", dCookie);
+                    // 核心已把本次登录成功的统一身份认证密码保存到 self_service_saved_password，回填草稿免下次重输
+                    dCasPwd = cfg.optString("self_service_saved_password", dCasPwd);
                     JSONObject s = snapshot != null ? snapshot.optJSONObject("config") : null;
                     if (s != null) {
-                        try { s.put("self_service_cookie", dCookie); } catch (Exception ignored) {}
+                        try {
+                            s.put("self_service_cookie", dCookie);
+                            s.put("self_service_saved_password", dCasPwd);
+                        } catch (Exception ignored) {}
                     }
                 }
                 toast("自助服务会话已导入");

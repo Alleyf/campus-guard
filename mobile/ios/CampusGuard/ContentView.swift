@@ -1324,7 +1324,7 @@ struct ContentView: View {
                     }
                     .buttonStyle(.plain)
                 }
-                SecureField("统一身份认证密码（留空沿用校园网密码）", text: $captchaPassword)
+                SecureField("统一身份认证密码（已保存可留空，首次登录后自动记住）", text: $captchaPassword)
                     .font(.system(size: 15))
                     .foregroundColor(HIG.label)
                     .textInputAutocapitalization(.never)
@@ -2686,23 +2686,51 @@ struct ContentView: View {
         return ""
     }
 
+    /// 枚举 BSD 接口表，找到已启用且拿到 IPv4 的物理 Wi‑Fi 接口（iPhone 上为 en0）。
+    /// 全局 VPN（utun）成为默认路径时 NWPath.usesInterfaceType(.wifi) 为 false、availableInterfaces
+    /// 也不含 Wi‑Fi，但底层 Wi‑Fi 仍然连着，因此不能只靠 NWPath 判断物理 Wi‑Fi 是否在线。
+    private func activeWifiInterface() -> (name: String, index: UInt32, ipv4: String) {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return ("", 0, "") }
+        defer { freeifaddrs(ifaddr) }
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let cur = ptr {
+            defer { ptr = cur.pointee.ifa_next }
+            let name = String(cString: cur.pointee.ifa_name)
+            let flags = Int32(cur.pointee.ifa_flags)
+            guard name.hasPrefix("en"), (flags & IFF_UP) != 0, (flags & IFF_RUNNING) != 0,
+                  let sa = cur.pointee.ifa_addr, Int32(sa.pointee.sa_family) == AF_INET else { continue }
+            let addr = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+            var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            let ok = withUnsafePointer(to: addr) {
+                inet_ntop(AF_INET, $0, &buf, socklen_t(INET_ADDRSTRLEN))
+            }
+            guard ok != nil else { continue }
+            let ip = String(cString: buf)
+            if ip.hasPrefix("127.") || ip.hasPrefix("169.254.") { continue }
+            let idx = if_nametoindex(name)
+            if idx > 0 { return (name, idx, ip) }
+        }
+        return ("", 0, "")
+    }
+
     private func applyNetworkPath(_ path: NWPath) {
-        let wifi = path.usesInterfaceType(.wifi)
-        // 全局 VPN（Clash / Stash / Shadowrocket 等 utun 隧道）在 NWPath 中表现为 .other。
-        // 只要存在物理 Wi-Fi 就把它的 BSD 接口索引传给 Rust 核心，通过 IP_BOUND_IF
-        // 绑定 socket 与直连 DNS，避免门户 302 被 VPN 劫持导致拿不到认证参数 queryString；
-        // 不影响其它 App 使用 VPN。vpn_bypass 仅在检测到 VPN 时置位用于日志提示。
+        // 全局 VPN（Clash / Stash / Shadowrocket 等 utun 隧道）在 NWPath 中表现为 .other，
+        // 且会独占默认路径：path.usesInterfaceType(.wifi) 变 false、availableInterfaces 不含 en0。
+        // 只要 BSD 接口表里物理 Wi-Fi 在线（拿到 IPv4）就上报 wifi=true 并把它的接口索引传给
+        // Rust 核心，通过 IP_BOUND_IF 绑定 socket 与直连 DNS，避免门户 302 被 VPN 劫持导致拿不到
+        // 认证参数 queryString；不影响其它 App 使用 VPN。vpn_bypass 仅用于日志提示。
         let vpnActive = path.usesInterfaceType(.other)
-        let wifiIf = path.availableInterfaces.first { $0.type == .wifi }
-        let wifiIndex = wifiIf?.index ?? 0
-        let bound = wifi && wifiIndex > 0 && path.status == .satisfied
-        let localIp = bound ? wifiIPv4(for: wifiIf?.name ?? "") : ""
+        let wifiIf = activeWifiInterface()
+        let wifi = path.usesInterfaceType(.wifi) || !wifiIf.name.isEmpty
+        let bound = wifi && wifiIf.index > 0 && (path.status == .satisfied || vpnActive)
+        let localIp = bound ? wifiIf.ipv4 : ""
         let payload: [String: Any] = [
             "wifi": wifi,
             "ssid": "",
             "local_ip": localIp,
             "vpn_bypass": bound && vpnActive,
-            "ifindex": bound ? UInt32(wifiIndex) : 0
+            "ifindex": bound ? UInt32(wifiIf.index) : 0
         ]
         _ = Core.shared.call("set_network", payload)
     }
@@ -2768,6 +2796,8 @@ struct ContentView: View {
         username = str(cfg["username"])
         password = str(cfg["password"])
         cookie = str(cfg["self_service_cookie"])
+        // 上次验证码登录成功后保存在本机的统一身份认证密码，预填后下次无需重新输入
+        captchaPassword = str(cfg["self_service_saved_password"])
         schoolId = str(cfg["school_id"])
     }
 
@@ -3046,7 +3076,7 @@ struct ContentView: View {
                    let img = UIImage(data: raw) {
                     let degraded = boolValue(data["degraded"])
                     captchaImage = img
-                    captchaMsg = (degraded ? "已直连统一身份认证获取验证码；" : "") + "已合成全部帧，请输入完整 4 位字符；密码留空沿用校园网密码"
+                    captchaMsg = (degraded ? "已直连统一身份认证获取验证码；" : "") + "已合成全部帧，请输入完整 4 位字符；密码已保存到本机，可留空沿用"
                 } else {
                     let err = str(resp["error"])
                     captchaMsg = "获取验证码失败：" + (err.isEmpty ? "未知错误" : err) + "（详情已记入日志）"
@@ -3070,11 +3100,16 @@ struct ContentView: View {
             let resp = Core.shared.call("captcha_login", payload)
             DispatchQueue.main.async {
                 if resp["ok"] as? Bool == true {
-                    showToast("自助服务会话已导入")
+                    showToast("自助服务会话已导入，统一身份认证密码已保存到本机")
                     cookieImportError = ""
                     captchaImage = nil
                     captchaCode = ""
-                    captchaPassword = ""
+                    // 密码由核心保存到 self_service_saved_password，保留并回填输入框，下次免重输
+                    if let data = resp["data"] as? [String: Any],
+                       let cfg = data["config"] as? [String: Any] {
+                        let saved = str(cfg["self_service_saved_password"])
+                        if !saved.isEmpty { captchaPassword = saved }
+                    }
                     captchaMsg = ""
                     refresh()
                 } else {

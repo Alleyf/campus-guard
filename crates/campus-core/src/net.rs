@@ -245,16 +245,33 @@ fn http_req_inner(
 }
 
 /// 绑定物理 Wi-Fi 时直连公共 DNS，避免系统解析器把域名指向 VPN 的 DNS（含 fake-ip）。
-/// 公共 DNS 不可用时回退系统解析，保证普通网络下行为不变。
+/// 但公共 DNS 只有公网记录：校内域名（如 myself.hust.edu.cn）在公网解析到 210.42.109.4:8080（不可达），
+/// 只有绑定接口上的系统解析器（校园 DNS）才能拿到内网地址（192.168.240.27）。
+/// 因此先并入系统解析结果（过滤 VPN fake-ip 198.18.0.0/15），再追加公共 DNS 结果作为备选；
+/// 全部为空时回退系统解析，保证普通网络下行为不变。
 fn resolve_ips(host: &str, bound_if: u32, timeout: Duration) -> Result<Vec<IpAddr>, String> {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Ok(vec![ip]);
     }
     if bound_if != 0 {
-        if let Ok(ips) = dns_query_bound(host, bound_if, timeout) {
-            if !ips.is_empty() {
-                return Ok(ips);
+        let mut ips: Vec<IpAddr> = Vec::new();
+        if let Ok(it) = (host, 0).to_socket_addrs() {
+            for ip in it.map(|a| a.ip()) {
+                let fake_v4 = matches!(ip, IpAddr::V4(v4) if v4.octets()[0] == 198 && (v4.octets()[1] & 0xfe) == 18);
+                if !fake_v4 && !ips.contains(&ip) {
+                    ips.push(ip);
+                }
             }
+        }
+        if let Ok(public) = dns_query_bound(host, bound_if, timeout) {
+            for ip in public {
+                if !ips.contains(&ip) {
+                    ips.push(ip);
+                }
+            }
+        }
+        if !ips.is_empty() {
+            return Ok(ips);
         }
     }
     (host, 0)
@@ -1239,6 +1256,8 @@ pub fn get_online_info_with_retry(
             continue;
         }
         let acc = parse_account(&info);
+        // 顺手记住门户下发的自助服务内网入口（selfUrl），供自助服务模块绕过不可达的公网域名
+        crate::selfservice::note_portal_self_url(&acc.self_url);
         // 门户刚认证时常先返回 `result:"wait"` 且计费字段为空；多试几次拿完整元信息
         if acc.synced {
             return Ok((user_index, acc));

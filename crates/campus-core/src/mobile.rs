@@ -848,7 +848,7 @@ impl MobileCore {
             "image_base64": image,
             "degraded": degraded,
             "merged_frames": true,
-            "hint": "已合成验证码全部帧，请输入完整 4 位字符；密码留空将沿用校园网密码"
+            "hint": "已合成验证码全部帧，请输入完整 4 位字符；密码留空沿用已保存的统一身份认证密码（未保存时沿用校园网密码）"
         }))
     }
 

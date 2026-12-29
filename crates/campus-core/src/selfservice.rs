@@ -40,6 +40,54 @@ static SESSION: Mutex<Option<SamSession>> = Mutex::new(None);
 static LAST_VERIFIED: Mutex<Option<(String, u64)>> = Mutex::new(None);
 /// 最近一次 Cookie 校验失败原因（配置指纹, 原因），仅会话过期/未登录时写入
 static LAST_COOKIE_ERROR: Mutex<Option<(String, String)>> = Mutex::new(None);
+/// 从门户 `getOnlineUserInfo` 的 selfUrl 学到的自助服务内网 origin（如 `http://192.168.240.27:8080`）。
+/// 默认域名 myself.hust.edu.cn 在公网 DNS 下解析到 210.42.109.4，其 8080 端口不可达；
+/// 门户下发的 selfUrl 始终指向当前网络可达的入口，因此配置仍为默认域名时优先使用学到的 origin。
+static LEARNED_ORIGIN: Mutex<Option<String>> = Mutex::new(None);
+
+/// 从门户 selfUrl 提取 origin 并记住（仅接受带 `/selfservice/` 标准入口的地址）
+pub fn note_portal_self_url(self_url: &str) -> bool {
+    let url = self_url.trim();
+    let Some((scheme, rest)) = url.split_once("://") else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if scheme.is_empty() || authority.is_empty() || !rest.contains("/selfservice/") {
+        return false;
+    }
+    let origin = format!("{scheme}://{authority}");
+    if let Ok(mut g) = LEARNED_ORIGIN.lock() {
+        if g.as_deref() != Some(origin.as_str()) {
+            *g = Some(origin);
+            return true;
+        }
+    }
+    false
+}
+
+fn learned_origin() -> Option<String> {
+    LEARNED_ORIGIN.lock().ok().and_then(|g| g.clone())
+}
+
+/// 自助服务地址是否仍是默认域名 myself.hust.edu.cn
+fn is_default_self_host(cfg: &Config) -> bool {
+    let s = cfg.self_service_url.trim();
+    if s.is_empty() {
+        return true;
+    }
+    let authority = s.split_once("://").map(|(_, r)| r).unwrap_or(s).split('/').next().unwrap_or("");
+    let host = authority.rsplit_once(':').map(|(h, _)| h).unwrap_or(authority);
+    host.eq_ignore_ascii_case("myself.hust.edu.cn")
+}
+
+/// 配置仍指向默认域名且尚未学到内网入口时，主动向门户 query 一次 selfUrl。
+/// 失败不报错：后续仍走配置域名（或依赖 iOS 绑定 DNS 的系统解析回退）。
+fn ensure_origin_learned(cfg: &Config) {
+    if !is_default_self_host(cfg) || learned_origin().is_some() {
+        return;
+    }
+    if let Ok((_, acc)) = net::get_online_info_with_retry(cfg, 2) {
+        note_portal_self_url(&acc.self_url);
+    }
+}
 
 /// 需要在 UI 中展示的会话来源，便于判断是否需要配置凭据
 pub fn session_status() -> String {
@@ -488,11 +536,19 @@ fn self_base(cfg: &Config) -> String {
         s
     };
     let s = if s.ends_with('/') { s.to_string() } else { format!("{s}/") };
-    if s.contains("/selfservice/") {
+    let s = if s.contains("/selfservice/") {
         s
     } else {
         format!("{s}selfservice/")
+    };
+    // 配置仍是默认域名时，优先门户 selfUrl 下发的可达内网 origin；
+    // 公网 DNS 把 myself.hust.edu.cn 解析到 210.42.109.4，该地址 8080 端口不可达
+    if is_default_self_host(cfg) {
+        if let Some(origin) = learned_origin() {
+            return format!("{origin}/selfservice/");
+        }
     }
+    s
 }
 
 fn host_of(url: &str) -> String {
@@ -763,6 +819,7 @@ fn cas_login_url_for(sso: &str) -> String {
 
 /// 拉取统一身份认证登录表单与图形验证码（不提交凭据，无锁定风险）
 pub fn cas_challenge(cfg: &Config) -> Result<CasChallenge, String> {
+    ensure_origin_learned(cfg);
     let sso = format!("{}module/scgroup/web/sso.jsf", self_base(cfg));
     let mut degraded = false;
     let mut sso_cookie = String::new();
@@ -943,8 +1000,8 @@ fn upscale_nearest(w: u32, h: u32, rgba: &[u8], scale: u32) -> (u32, u32, Vec<u8
     (nw, nh, out)
 }
 
-/// 解析验证码登录使用的密码：本次输入 > 已配置的统一身份认证密码 > 校园网门户密码。
-/// 验证码登录由用户手动发起，因此未单独配置自助服务密码时可安全沿用门户密码。
+/// 解析验证码登录使用的密码：本次输入 > 已配置的统一身份认证密码 > 上次登录成功后保存在本机的统一身份认证密码
+/// > 校园网门户密码。验证码登录由用户手动发起，因此可安全沿用已保存的密码。
 fn cas_login_password<'a>(cfg: &'a Config, pwd_override: Option<&'a str>) -> Result<&'a str, String> {
     if let Some(p) = pwd_override.map(str::trim).filter(|s| !s.is_empty()) {
         return Ok(p);
@@ -952,6 +1009,10 @@ fn cas_login_password<'a>(cfg: &'a Config, pwd_override: Option<&'a str>) -> Res
     let self_pwd = cfg.self_service_password.trim();
     if !self_pwd.is_empty() {
         return Ok(self_pwd);
+    }
+    let saved_pwd = cfg.self_service_saved_password.trim();
+    if !saved_pwd.is_empty() {
+        return Ok(saved_pwd);
     }
     let portal_pwd = cfg.password.trim();
     if !portal_pwd.is_empty() {
@@ -965,7 +1026,8 @@ pub fn login_cas_with_code(cfg: &mut Config, ch: &CasChallenge, code: &str) -> R
     login_cas_with_code_and_pwd(cfg, ch, code, None)
 }
 
-/// 同 `login_cas_with_code`，可传入本次临时输入的统一身份认证密码（不落盘保存）
+/// 同 `login_cas_with_code`，可传入本次输入的统一身份认证密码；
+/// 登录成功后该密码会保存到本机（`self_service_saved_password`），下次验证码登录无需重新输入
 pub fn login_cas_with_code_and_pwd(
     cfg: &mut Config,
     ch: &CasChallenge,
@@ -982,6 +1044,7 @@ pub fn login_cas_with_code_and_pwd(
         cfg.self_service_username.trim()
     };
     let pwd = cas_login_password(cfg, pwd_override)?;
+    let used_pwd = pwd.to_string();
     let rsa_url = join_url(&ch.cas_url, "rsa");
     let key_resp = req(&rsa_url, "POST", &[], &[("Referer", &ch.cas_url), ("Cookie", &ch.cookie)])
         .map_err(|e| format!("CAS 公钥请求失败（{rsa_url}）：{e}"))?;
@@ -1055,7 +1118,12 @@ pub fn login_cas_with_code_and_pwd(
     cfg.self_service_cookie = session.cookie.clone();
     cfg.self_service_session_at = crate::history::now_epoch();
     cfg.self_service_session_expired = false;
-    cfg.self_service_password.clear(); // 会话已可用，不再用密码自动试探，避免锁定
+    // 记住本次验证码登录使用的统一身份认证密码，下次无需重新输入；
+    // 写入独立字段而不是 self_service_password：后者会参与 ensure_session 的后台自动试探，可能触发锁定
+    if !used_pwd.trim().is_empty() {
+        cfg.self_service_saved_password = used_pwd.trim().to_string();
+    }
+    cfg.self_service_password.clear(); // 会话已可用，不再用显式配置密码自动试探，避免锁定
     cfg.save().map_err(|e| format!("保存会话失败：{e}"))?;
     if let Ok(mut g) = SESSION.lock() {
         *g = Some(session);
@@ -1361,6 +1429,7 @@ fn make_session(cfg: &Config, cookie: String, source: &'static str) -> Result<Sa
 
 /// 获取可用的自助服务会话：优先浏览器导入的 Cookie，其次自助服务密码登录
 fn ensure_session(cfg: &Config) -> Result<SamSession, String> {
+    ensure_origin_learned(cfg);
     let fp = credential_fingerprint(cfg);
     if let Ok(guard) = SESSION.lock() {
         if let Some(s) = guard.as_ref() {
@@ -1516,6 +1585,7 @@ pub fn sanitize_cookie(raw: &str) -> Result<String, String> {
 /// 验证并导入浏览器已登录会话的 Cookie（如 JSESSIONID=...），成功后持久化到配置
 pub fn import_cookie(cfg: &mut Config, cookie: &str) -> Result<usize, String> {
     let cleaned = sanitize_cookie(cookie)?;
+    ensure_origin_learned(cfg);
     let s = make_session(cfg, cleaned.clone(), "浏览器会话导入")
         .map_err(|e| format!("Cookie 未通过自助服务校验：{e}"))?;
     let html = device_page(cfg, &s).map_err(PageError::into_message)?;
@@ -1739,6 +1809,31 @@ mod tests {
             cas_login_password(&cfg, Some("typed-pwd")).unwrap(),
             "typed-pwd"
         );
+        // 验证码登录成功后保存的统一身份认证密码：显式自助密码为空时自动沿用
+        cfg.self_service_password.clear();
+        cfg.self_service_saved_password = "remembered-pwd".into();
+        assert_eq!(cas_login_password(&cfg, None).unwrap(), "remembered-pwd");
+        assert_eq!(cas_login_password(&cfg, Some("typed-pwd")).unwrap(), "typed-pwd");
+    }
+
+    #[test]
+    fn portal_self_url_teaches_internal_self_service_origin() {
+        assert!(!note_portal_self_url(""));
+        assert!(!note_portal_self_url("http://172.18.18.61:8080/eportal/login"));
+        assert!(note_portal_self_url(
+            "http://192.168.240.27:8080/selfservice/module/scgroup/web/login_judge.jsf?channel=cG9ydGFs"
+        ));
+        let cfg = Config::default();
+        assert!(
+            self_base(&cfg).starts_with("http://192.168.240.27:8080/selfservice/"),
+            "{}",
+            self_base(&cfg)
+        );
+        // 用户显式配置了非默认自助服务地址时不被学到的 origin 覆盖
+        let mut custom = Config::default();
+        custom.self_service_url = "http://10.0.0.9:9000/selfservice/".into();
+        assert!(self_base(&custom).starts_with("http://10.0.0.9:9000/selfservice/"));
+        assert!(!note_portal_self_url("http://192.168.240.27:8080/selfservice/other"));
     }
 
     #[test]
