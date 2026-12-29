@@ -67,12 +67,12 @@ import java.util.Set;
 public class MainActivity extends Activity {
     private static final int TAB_OVERVIEW = 0;
     private static final int TAB_DEVICES = 1;
-    private static final int TAB_SETTINGS = 2;
-    private static final int TAB_LOGS = 3;
-    private static final int TAB_ABOUT = 4;
+    private static final int TAB_PORTAL = 2;
+    private static final int TAB_SERVICE = 3;
+    private static final int TAB_LOGS = 4;
+    private static final int TAB_ABOUT = 5;
 
-    private static final String REPO_URL = "https://github.com/Alleyf/campus-guard";
-    private static final String RELEASE_URL = REPO_URL + "/releases";
+    private static final String RELEASE_URL = "https://github.com/Alleyf/campus-guard/releases";
     private static final String LATEST_API = "https://api.github.com/repos/Alleyf/campus-guard/releases/latest";
 
     private static final String PREFS = "campusguard";
@@ -80,22 +80,26 @@ public class MainActivity extends Activity {
     private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
     private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
 
-    // Material 3 色板（seed #006A6A）
+    // 品牌色板：温润青瓷 + 宣纸白，产品化视觉统一
     private static final int C_PRIMARY = Color.parseColor("#006A6A");
     private static final int C_ON_PRIMARY = Color.parseColor("#FFFFFF");
     private static final int C_PRIMARY_CONTAINER = Color.parseColor("#9CF6F6");
     private static final int C_ON_PRIMARY_CONTAINER = Color.parseColor("#002020");
     private static final int C_SECONDARY_CONTAINER = Color.parseColor("#CCE8E7");
     private static final int C_ON_SECONDARY_CONTAINER = Color.parseColor("#051F1F");
-    private static final int C_SURFACE = Color.parseColor("#F5FAF9");
-    private static final int C_ON_SURFACE = Color.parseColor("#171D1D");
-    private static final int C_SURFACE_LOW = Color.parseColor("#EFF5F4");
-    private static final int C_SURFACE_CONTAINER = Color.parseColor("#E9EFEE");
-    private static final int C_SURFACE_HIGH = Color.parseColor("#E3E9E8");
-    private static final int C_SURFACE_HIGHEST = Color.parseColor("#DDE4E3");
-    private static final int C_ON_SURFACE_VARIANT = Color.parseColor("#3F4948");
-    private static final int C_OUTLINE = Color.parseColor("#6F7978");
-    private static final int C_OUTLINE_VARIANT = Color.parseColor("#BEC8C7");
+    private static final int C_SURFACE = Color.parseColor("#F5F8F7");
+    private static final int C_ON_SURFACE = Color.parseColor("#162322");
+    private static final int C_SURFACE_LOW = Color.parseColor("#ECF3F1");
+    private static final int C_SURFACE_CONTAINER = Color.parseColor("#E8EFED");
+    private static final int C_SURFACE_HIGH = Color.parseColor("#EDF2F1");
+    private static final int C_SURFACE_HIGHEST = Color.parseColor("#E0E8E6");
+    private static final int C_ON_SURFACE_VARIANT = Color.parseColor("#5A6B69");
+    private static final int C_OUTLINE = Color.parseColor("#7B8A88");
+    private static final int C_OUTLINE_VARIANT = Color.parseColor("#DCE6E4");
+    private static final int C_CARD = Color.parseColor("#FFFFFF");
+    private static final int C_BORDER = Color.parseColor("#E1EAE8");
+    private static final int C_ACCENT = Color.parseColor("#A8763E");
+    private static final int C_ACCENT_SOFT = Color.parseColor("#F7EFE5");
     private static final int C_ERROR = Color.parseColor("#BA1A1A");
     private static final int C_ERROR_CONTAINER = Color.parseColor("#FFDAD6");
     private static final int C_ON_ERROR_CONTAINER = Color.parseColor("#410002");
@@ -115,6 +119,8 @@ public class MainActivity extends Activity {
     private String searchQuery = "";
     private String sortField = "time";
     private boolean sortAsc = true;
+    private int deviceFilter = 0; // 0 全部 · 1 本机 · 2 无感认证
+    private int logFilter = 0;    // 0 全部 · 1 正常 · 2 提醒 · 3 异常
     private final Set<String> selectedIds = new HashSet<>();
     private boolean searchFocused = false;
 
@@ -301,16 +307,16 @@ public class MainActivity extends Activity {
         contentScroll.setVerticalScrollBarEnabled(false);
         contentHost = new LinearLayout(this);
         contentHost.setOrientation(LinearLayout.VERTICAL);
-        contentHost.setPadding(dp(16), dp(2), dp(16), dp(92));
+        contentHost.setPadding(dp(16), dp(2), dp(16), dp(100));
         contentScroll.addView(contentHost, new FrameLayout.LayoutParams(MATCH, WRAP));
         root.addView(contentScroll, new LinearLayout.LayoutParams(MATCH, 0, 1f));
 
         navHost = new LinearLayout(this);
         navHost.setOrientation(LinearLayout.HORIZONTAL);
         navHost.setGravity(Gravity.TOP);
-        navHost.setBackgroundColor(C_SURFACE_CONTAINER);
-        navHost.setPadding(dp(8), dp(10), dp(8), dp(8));
-        root.addView(navHost, new LinearLayout.LayoutParams(MATCH, dp(80)));
+        navHost.setBackgroundColor(C_CARD);
+        navHost.setPadding(dp(4), dp(8), dp(4), dp(8));
+        root.addView(navHost, new LinearLayout.LayoutParams(MATCH, dp(82)));
 
         frame.addView(root, new FrameLayout.LayoutParams(MATCH, MATCH));
 
@@ -383,8 +389,9 @@ public class MainActivity extends Activity {
     private String tabTitle() {
         switch (tab) {
             case TAB_DEVICES: return "设备";
-            case TAB_SETTINGS: return "配置";
-            case TAB_LOGS: return "日志";
+            case TAB_PORTAL: return "校园网门户";
+            case TAB_SERVICE: return "自助服务";
+            case TAB_LOGS: return "运行日志";
             case TAB_ABOUT: return "关于";
             default: return "总览";
         }
@@ -404,20 +411,20 @@ public class MainActivity extends Activity {
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         if (contextual) {
-            bar.setBackgroundColor(C_SURFACE_CONTAINER);
-            bar.setPadding(dp(4), 0, dp(4), 0);
-            bar.addView(iconButton(R.drawable.ic_back, 22, C_ON_PRIMARY_CONTAINER, "退出选择", v -> {
+            bar.setBackgroundColor(C_PRIMARY);
+            bar.setPadding(dp(6), 0, dp(6), 0);
+            bar.addView(iconButton(R.drawable.ic_back, 22, C_ON_PRIMARY, "退出选择", v -> {
                 selectedIds.clear();
                 renderAll();
             }));
-            TextView title = tv("已选 " + selectedIds.size() + " 项", 19f, C_ON_SURFACE, true);
+            TextView title = tv("已选择 " + selectedIds.size() + " 台设备", 17f, C_ON_PRIMARY, true);
             title.setSingleLine(true);
             title.setEllipsize(TextUtils.TruncateAt.END);
             LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, WRAP, 1f);
             tlp.leftMargin = dp(4);
             bar.addView(title, tlp);
-            bar.addView(iconButton(R.drawable.ic_shield, 21, C_ON_PRIMARY_CONTAINER, "取消无感认证", v -> confirmBatch("cancel_nosense")));
-            bar.addView(iconButton(R.drawable.ic_power, 21, C_ERROR, "强制下线", v -> confirmBatch("kick")));
+            bar.addView(iconButton(R.drawable.ic_shield, 21, C_ON_PRIMARY, "取消无感认证", v -> confirmBatch("cancel_nosense")));
+            bar.addView(iconButton(R.drawable.ic_power, 21, C_ON_PRIMARY, "强制下线", v -> confirmBatch("kick")));
         } else {
             bar.setBackgroundColor(C_SURFACE);
             bar.setPadding(dp(16), 0, dp(4), 0);
@@ -425,13 +432,11 @@ public class MainActivity extends Activity {
             title.setSingleLine(true);
             bar.addView(title, new LinearLayout.LayoutParams(0, WRAP, 1f));
             if (tab == TAB_OVERVIEW) {
-                bar.addView(iconButton(R.drawable.ic_refresh, 22, C_ON_SURFACE_VARIANT, "立即探测", v -> probeNow()));
+                bar.addView(iconButton(R.drawable.ic_refresh, 21, C_ON_SURFACE_VARIANT, "立即探测", v -> probeNow()));
+            } else if (tab == TAB_DEVICES || tab == TAB_LOGS) {
+                bar.addView(iconButton(R.drawable.ic_refresh, 21, C_ON_SURFACE_VARIANT, "刷新", v -> onTopRefresh()));
             }
-            if (tab == TAB_DEVICES || tab == TAB_LOGS) {
-                bar.addView(iconButton(R.drawable.ic_refresh, 22, C_ON_SURFACE_VARIANT, "刷新", v -> onTopRefresh()));
-            } else {
-                bar.addView(iconButton(R.drawable.ic_more, 22, C_ON_SURFACE_VARIANT, "更多", v -> showMoreMenu()));
-            }
+            bar.addView(iconButton(R.drawable.ic_more, 21, C_ON_SURFACE_VARIANT, "更多", v -> showMoreMenu()));
         }
         appBarHost.addView(bar, new LinearLayout.LayoutParams(MATCH, MATCH));
     }
@@ -454,8 +459,9 @@ public class MainActivity extends Activity {
 
     private void renderNav() {
         navHost.removeAllViews();
-        int[] icons = {R.drawable.ic_home, R.drawable.ic_devices, R.drawable.ic_gear, R.drawable.ic_doc, R.drawable.ic_info};
-        String[] labels = {"总览", "设备", "配置", "日志", "关于"};
+        int[] icons = {R.drawable.ic_home, R.drawable.ic_devices, R.drawable.ic_lock,
+                R.drawable.ic_shield, R.drawable.ic_doc, R.drawable.ic_info};
+        String[] labels = {"总览", "设备", "门户", "自助", "日志", "关于"};
         for (int i = 0; i < labels.length; i++) {
             final int idx = i;
             boolean active = i == tab;
@@ -463,18 +469,18 @@ public class MainActivity extends Activity {
             item.setOrientation(LinearLayout.VERTICAL);
             item.setGravity(Gravity.CENTER_HORIZONTAL);
             item.setContentDescription(labels[i]);
-            item.setBackground(ripple(roundRect(Color.TRANSPARENT, 16, 0, 0), Color.argb(24, 0, 106, 106)));
+            item.setBackground(ripple(roundRect(Color.TRANSPARENT, 14, 0, 0), Color.argb(24, 0, 106, 106)));
             item.setOnClickListener(v -> switchTab(idx));
 
             FrameLayout pill = new FrameLayout(this);
             pill.setBackground(roundRect(active ? C_SECONDARY_CONTAINER : Color.TRANSPARENT, 16, 0, 0));
-            ImageView iv = icon(icons[i], 22, active ? C_ON_SECONDARY_CONTAINER : C_ON_SURFACE_VARIANT);
-            pill.addView(iv, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
-            item.addView(pill, new LinearLayout.LayoutParams(dp(60), dp(32)));
+            ImageView iv = icon(icons[i], 20, active ? C_ON_SECONDARY_CONTAINER : C_ON_SURFACE_VARIANT);
+            pill.addView(iv, new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
+            item.addView(pill, new LinearLayout.LayoutParams(dp(52), dp(30)));
 
-            TextView label = tv(labels[i], 12f, active ? C_ON_SECONDARY_CONTAINER : C_ON_SURFACE_VARIANT, active);
+            TextView label = tv(labels[i], 11f, active ? C_PRIMARY : C_ON_SURFACE_VARIANT, active);
             LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(WRAP, WRAP);
-            llp.topMargin = dp(4);
+            llp.topMargin = dp(3);
             item.addView(label, llp);
 
             navHost.addView(item, new LinearLayout.LayoutParams(0, WRAP, 1f));
@@ -495,7 +501,8 @@ public class MainActivity extends Activity {
         contentHost.removeAllViews();
         switch (tab) {
             case TAB_DEVICES: buildDevices(); break;
-            case TAB_SETTINGS: buildConfig(); break;
+            case TAB_PORTAL: buildPortal(); break;
+            case TAB_SERVICE: buildService(); break;
             case TAB_LOGS: buildLogs(); break;
             case TAB_ABOUT: buildAbout(); break;
             default: buildOverview(); break;
@@ -744,7 +751,15 @@ public class MainActivity extends Activity {
             logCard.setBackground(roundRect(C_SURFACE_LOW, 24, 0, 0));
             logCard.setPadding(dp(6), dp(2), dp(6), dp(2));
             for (int i = 0; i < logs.size(); i++) {
-                logCard.addView(logRow(logs.get(i), i > 0));
+                if (i > 0) {
+                    View div = new View(this);
+                    div.setBackgroundColor(C_BORDER);
+                    LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(MATCH, Math.max(1, dp(1)));
+                    dlp.leftMargin = dp(14);
+                    dlp.rightMargin = dp(14);
+                    logCard.addView(div, dlp);
+                }
+                logCard.addView(logRow(logs.get(i)));
             }
             contentHost.addView(logCard, new LinearLayout.LayoutParams(MATCH, WRAP));
         }
@@ -998,57 +1013,193 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(6), dp(14), dp(6), dp(8));
+        row.setPadding(dp(4), dp(18), dp(4), dp(9));
         TextView t = tv(title, 16f, C_ON_SURFACE, true);
         t.setSingleLine(true);
         row.addView(t, new LinearLayout.LayoutParams(0, WRAP, 1f));
         if (trailing != null && !trailing.isEmpty()) {
-            TextView r = tv(trailing, 12.5f, C_ON_SURFACE_VARIANT, false);
+            TextView r = tv(trailing, 11.5f, C_ON_SURFACE_VARIANT, false);
             r.setSingleLine(true);
+            r.setBackground(roundRect(C_SURFACE_CONTAINER, 10, 0, 0));
+            r.setPadding(dp(10), dp(4), dp(10), dp(4));
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(WRAP, WRAP);
-            rlp.leftMargin = dp(12);
+            rlp.leftMargin = dp(10);
             row.addView(r, rlp);
         }
         return row;
     }
 
+    /** 白底描边卡片：所有非总览页共用的基础容器，保证圆角与留白一致。 */
+    private LinearLayout card(int radiusDp, int padDp) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackground(roundRect(C_CARD, radiusDp, C_BORDER, 1f));
+        c.setElevation(dp(2));
+        if (padDp > 0) c.setPadding(dp(padDp), dp(padDp), dp(padDp), dp(padDp));
+        return c;
+    }
+
+    /** 页面头卡：青瓷渐变氛围 + 图标徽标 + 眉标 + 主标题 + 说明。 */
+    private LinearLayout pageHero(int iconRes, String eyebrow, String title, String subtitle) {
+        LinearLayout hero = new LinearLayout(this);
+        hero.setOrientation(LinearLayout.VERTICAL);
+        hero.setBackground(roundRect(C_PRIMARY_CONTAINER, 24, 0, 0));
+        hero.setPadding(dp(20), dp(20), dp(20), dp(20));
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        FrameLayout badge = new FrameLayout(this);
+        badge.setBackground(circle(Color.argb(38, 0, 64, 64)));
+        badge.addView(icon(iconRes, 22, C_ON_PRIMARY_CONTAINER),
+                new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+        top.addView(badge, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        TextView eb = tv(eyebrow, 11.5f, Color.argb(190, 0, 32, 32), true);
+        LinearLayout.LayoutParams eblp = new LinearLayout.LayoutParams(0, WRAP, 1f);
+        eblp.leftMargin = dp(12);
+        top.addView(eb, eblp);
+        hero.addView(top);
+
+        TextView h = tv(title, 24f, C_ON_PRIMARY_CONTAINER, true);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        hlp.topMargin = dp(14);
+        hero.addView(h, hlp);
+
+        TextView s = tv(subtitle, 13f, Color.argb(196, 0, 32, 32), false);
+        s.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        slp.topMargin = dp(5);
+        hero.addView(s, slp);
+        return hero;
+    }
+
+    private TextView statusPill(String label, int bg, int fg) {
+        TextView p = tv(label, 11.5f, fg, true);
+        p.setGravity(Gravity.CENTER);
+        p.setBackground(roundRect(bg, 10, 0, 0));
+        p.setPadding(dp(10), dp(4), dp(10), dp(4));
+        return p;
+    }
+
+    /** 分段选择器：柔色轨道 + 白色滑块，替代生硬的描边按钮组。 */
+    private LinearLayout segmented(String[] labels, int selected, java.util.function.IntConsumer onPick) {
+        LinearLayout seg = new LinearLayout(this);
+        seg.setOrientation(LinearLayout.HORIZONTAL);
+        seg.setBackground(roundRect(C_SURFACE_CONTAINER, 16, 0, 0));
+        seg.setPadding(dp(3), dp(3), dp(3), dp(3));
+        for (int i = 0; i < labels.length; i++) {
+            final int idx = i;
+            boolean active = idx == selected;
+            TextView t = tv(labels[i], 13f, active ? C_PRIMARY : C_ON_SURFACE_VARIANT, active);
+            t.setGravity(Gravity.CENTER);
+            t.setSingleLine(true);
+            t.setPadding(0, dp(8), 0, dp(8));
+            t.setBackground(ripple(roundRect(active ? C_CARD : Color.TRANSPARENT, 13, 0, 0),
+                    Color.argb(20, 0, 106, 106)));
+            if (active) t.setElevation(dp(2));
+            t.setOnClickListener(v -> onPick.accept(idx));
+            seg.addView(t, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        }
+        return seg;
+    }
+
+    private TextView filterChip(String label, boolean active, Runnable onClick) {
+        TextView chip = tv(label, 12.5f, active ? C_ON_PRIMARY : C_ON_SURFACE_VARIANT, active);
+        chip.setSingleLine(true);
+        chip.setGravity(Gravity.CENTER);
+        chip.setPadding(dp(14), dp(7), dp(14), dp(7));
+        chip.setBackground(ripple(roundRect(active ? C_PRIMARY : C_CARD, 18,
+                active ? 0 : C_BORDER, active ? 0f : 1f), Color.argb(20, 0, 106, 106)));
+        chip.setOnClickListener(v -> onClick.run());
+        return chip;
+    }
+
+    private TextView hintText(String text) {
+        TextView h = tv(text, 12f, C_ON_SURFACE_VARIANT, false);
+        h.setLineSpacing(dp(2), 1f);
+        return h;
+    }
+
+    /** 带图标、标题、副标题与右侧动作的可点击列表行。 */
+    private LinearLayout actionRow(int iconRes, int tint, String title, String subtitle,
+                                   View trailing, Runnable onClick) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(16), dp(12), dp(14), dp(12));
+        row.setClickable(true);
+        row.setBackground(ripple(roundRect(Color.TRANSPARENT, 16, 0, 0), Color.argb(20, 0, 106, 106)));
+        FrameLayout lead = new FrameLayout(this);
+        lead.setBackground(circle(tint == C_ERROR ? C_ERROR_CONTAINER : C_TINT_SOFT()));
+        lead.addView(icon(iconRes, 20, tint), new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
+        row.addView(lead, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        TextView t = tv(title, 15.5f, C_ON_SURFACE, true);
+        t.setSingleLine(true);
+        body.addView(t);
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView s = hintText(subtitle);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(MATCH, WRAP);
+            slp.topMargin = dp(2);
+            body.addView(s, slp);
+        }
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, WRAP, 1f);
+        blp.leftMargin = dp(12);
+        blp.rightMargin = dp(10);
+        row.addView(body, blp);
+        if (trailing != null) row.addView(trailing, new LinearLayout.LayoutParams(WRAP, WRAP));
+        if (onClick != null) row.setOnClickListener(v -> onClick.run());
+        return row;
+    }
+
+    private int C_TINT_SOFT() {
+        return Color.parseColor("#E5F3F1");
+    }
+
     private TextView addKv(LinearLayout card, String key, String value, int valueColor, boolean medium) {
-        boolean first = card.getChildCount() == 0;
-        if (!first) {
+        if (card.getChildCount() > 0) {
             View line = new View(this);
-            line.setBackgroundColor(C_OUTLINE_VARIANT);
-            LinearLayout.LayoutParams lineLp = new LinearLayout.LayoutParams(MATCH, Math.max(1, dp(1)));
-            lineLp.leftMargin = dp(14);
-            lineLp.rightMargin = dp(14);
-            card.addView(line, lineLp);
+            line.setBackgroundColor(C_BORDER);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, Math.max(1, dp(1)));
+            lp.leftMargin = dp(16);
+            lp.rightMargin = dp(16);
+            card.addView(line, lp);
         }
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(14), dp(12), dp(14), dp(12));
-        TextView k = tv(key, 14.5f, C_ON_SURFACE_VARIANT, false);
+        row.setPadding(dp(16), dp(13), dp(16), dp(13));
+        TextView k = tv(key, 14f, C_ON_SURFACE_VARIANT, false);
         row.addView(k, new LinearLayout.LayoutParams(0, WRAP, 1f));
-        TextView v = tv(value == null || value.isEmpty() ? "—" : value, 14.5f, valueColor, medium);
+        TextView v = tv(value == null || value.isEmpty() ? "—" : value, 14f, valueColor, medium);
         v.setGravity(Gravity.END);
-        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(WRAP, WRAP);
-        vlp.leftMargin = dp(16);
+        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(0, WRAP, 1.4f);
+        vlp.gravity = Gravity.END;
+        vlp.leftMargin = dp(12);
         row.addView(v, vlp);
         card.addView(row, new LinearLayout.LayoutParams(MATCH, WRAP));
         return v;
     }
 
     private LinearLayout emptyView(String title, String sub) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout box = card(22, 22);
         box.setGravity(Gravity.CENTER_HORIZONTAL);
-        box.setPadding(dp(16), dp(36), dp(16), dp(36));
-        TextView t = tv(title, 15f, C_ON_SURFACE, true);
+        box.setPadding(dp(20), dp(30), dp(20), dp(30));
+        FrameLayout badge = new FrameLayout(this);
+        badge.setBackground(circle(C_TINT_SOFT()));
+        badge.addView(icon(R.drawable.ic_shield, 24, C_PRIMARY),
+                new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
+        box.addView(badge, new LinearLayout.LayoutParams(dp(52), dp(52)));
+        TextView t = tv(title, 15.5f, C_ON_SURFACE, true);
         t.setGravity(Gravity.CENTER);
-        box.addView(t);
-        TextView s = tv(sub, 14f, C_ON_SURFACE_VARIANT, false);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        tlp.topMargin = dp(12);
+        box.addView(t, tlp);
+        TextView s = hintText(sub);
         s.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(WRAP, WRAP);
-        slp.topMargin = dp(4);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        slp.topMargin = dp(5);
         box.addView(s, slp);
         return box;
     }
@@ -1056,96 +1207,115 @@ public class MainActivity extends Activity {
     // ---------- 设备页 ----------
 
     private void buildDevices() {
-        List<JSONObject> rows = sortedDevices();
+        contentHost.addView(pageHero(R.drawable.ic_devices, "DEVICE CENTER · 设备一览",
+                "在线与无感设备",
+                "轻点卡片选择批量操作，点右侧箭头管理单台设备；「本机」标记即当前正在使用的终端。"),
+                new LinearLayout.LayoutParams(MATCH, WRAP));
 
         String localIp = devices != null ? devices.optString("local_ip", "") : "";
-        String subtitle = rows.size() + " 台"
-                + (localIp.isEmpty() ? "" : " · 本机 " + localIp);
-        contentHost.addView(sectionTitle(searchQuery.isEmpty() ? "在线与无感设备" : "搜索结果", subtitle));
+        LinearLayout summary = card(18, 0);
+        LinearLayout metrics = new LinearLayout(this);
+        metrics.setOrientation(LinearLayout.HORIZONTAL);
+        metrics.setPadding(dp(4), dp(14), dp(4), dp(14));
+        addSummaryMetric(metrics, devicesSynced ? String.valueOf(deviceCount()) : "—", "已登记设备", false);
+        addSummaryMetric(metrics, localIp.isEmpty() ? "未识别" : localIp, "本机 IP", true);
+        addSummaryMetric(metrics, lastDeviceSync.isEmpty() ? "—" : lastDeviceSync, "上次同步", true);
+        summary.addView(metrics, new LinearLayout.LayoutParams(MATCH, WRAP));
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        slp.topMargin = dp(12);
+        contentHost.addView(summary, slp);
+
+        contentHost.addView(sectionTitle(searchQuery.isEmpty() ? "设备清单" : "搜索结果", rowsCountLabel()));
+        LinearLayout filters = new LinearLayout(this);
+        filters.setOrientation(LinearLayout.HORIZONTAL);
+        filters.setGravity(Gravity.CENTER_VERTICAL);
+        String[] fLabels = {"全部", "本机", "无感认证"};
+        for (int i = 0; i < fLabels.length; i++) {
+            final int idx = i;
+            TextView chip = filterChip(fLabels[i], deviceFilter == idx, () -> {
+                deviceFilter = idx;
+                renderContentOnly();
+            });
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(WRAP, WRAP);
+            if (i > 0) clp.leftMargin = dp(8);
+            filters.addView(chip, clp);
+        }
+        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        flp.bottomMargin = dp(10);
+        contentHost.addView(filters, flp);
+
         contentHost.addView(sortSeg());
 
+        List<JSONObject> rows = sortedDevices();
         if (rows.isEmpty()) {
-            if (searchQuery.isEmpty()) {
-                LinearLayout empty = emptyView("还没有设备数据", "将自动沿用门户账号密码尝试一次；若密码不同，可导入浏览器 Cookie 或在配置页验证码登录");
-                contentHost.addView(empty, new LinearLayout.LayoutParams(MATCH, WRAP));
-                View importBtn = filledButton("导入浏览器 Cookie", R.drawable.ic_import, false, v -> showImportDialog());
+            boolean emptyAll = devicesSynced ? deviceCount() == 0 : true;
+            if (emptyAll && searchQuery.isEmpty() && deviceFilter == 0) {
+                contentHost.addView(emptyView("还没有设备记录",
+                        "连接校园网后会自动同步；若自助服务密码不同，可在「自助」页导入会话或验证码登录"),
+                        new LinearLayout.LayoutParams(MATCH, WRAP));
                 LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(MATCH, dp(52));
-                blp.leftMargin = dp(32);
-                blp.rightMargin = dp(32);
-                blp.bottomMargin = dp(8);
-                contentHost.addView(importBtn, blp);
+                blp.topMargin = dp(12);
+                contentHost.addView(filledButton("前往自助服务", R.drawable.ic_shield, true,
+                        v -> switchTab(TAB_SERVICE)), blp);
             } else {
-                contentHost.addView(emptyView("没有匹配的设备", "换个设备名、IP 或 MAC 试试"), new LinearLayout.LayoutParams(MATCH, WRAP));
+                contentHost.addView(emptyView("没有找到匹配的设备", "试着切换筛选条件或更换关键词"),
+                        new LinearLayout.LayoutParams(MATCH, WRAP));
             }
             return;
         }
 
-        LinearLayout list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
         for (int i = 0; i < rows.size(); i++) {
             View row = deviceRow(rows.get(i));
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(MATCH, WRAP);
-            rlp.topMargin = dp(2);
-            list.addView(row, rlp);
+            rlp.topMargin = i == 0 ? dp(2) : dp(10);
+            contentHost.addView(row, rlp);
         }
-        contentHost.addView(list, new LinearLayout.LayoutParams(MATCH, WRAP));
-        View gap = new View(this);
-        contentHost.addView(gap, new LinearLayout.LayoutParams(MATCH, dp(8)));
+    }
+
+    private String rowsCountLabel() {
+        return sortedDevices().size() + " 台" + (selectedIds.isEmpty() ? "" : " · 已选 " + selectedIds.size());
+    }
+
+    private void addSummaryMetric(LinearLayout parent, String value, String label, boolean divider) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER_HORIZONTAL);
+        if (divider) col.setPadding(dp(10), 0, dp(8), 0);
+        TextView v = tv(value, 16f, C_ON_SURFACE, true);
+        v.setSingleLine(true);
+        v.setEllipsize(TextUtils.TruncateAt.END);
+        col.addView(v);
+        TextView l = tv(label, 11.5f, C_ON_SURFACE_VARIANT, false);
+        l.setSingleLine(true);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        llp.topMargin = dp(3);
+        col.addView(l, llp);
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.addView(col, new FrameLayout.LayoutParams(MATCH, WRAP));
+        if (divider) {
+            View line = new View(this);
+            line.setBackgroundColor(C_BORDER);
+            wrap.addView(line, new FrameLayout.LayoutParams(Math.max(1, dp(1)), MATCH, Gravity.START));
+        }
+        parent.addView(wrap, new LinearLayout.LayoutParams(0, WRAP, 1f));
     }
 
     private View sortSeg() {
         String[] fields = {"name", "category", "time"};
         String[] labels = {"名称", "类型", "时间"};
-        LinearLayout seg = new LinearLayout(this);
-        seg.setOrientation(LinearLayout.HORIZONTAL);
-        for (int i = 0; i < fields.length; i++) {
-            final String field = fields[i];
-            boolean active = sortField.equals(field);
-            LinearLayout btn = new LinearLayout(this);
-            btn.setOrientation(LinearLayout.HORIZONTAL);
-            btn.setGravity(Gravity.CENTER);
-            btn.setMinimumHeight(dp(40));
-            btn.setClickable(true);
-            btn.setContentDescription("按" + labels[i] + "排序");
-            // 圆角仅外侧：用 GradientDrawable 单独设置外角
-            GradientDrawable segBg = new GradientDrawable();
-            segBg.setColor(active ? C_SECONDARY_CONTAINER : Color.TRANSPARENT);
-            segBg.setStroke(Math.max(1, dp(1)), C_OUTLINE);
-            float r = dp(20);
-            if (i == 0) segBg.setCornerRadii(new float[]{r, r, 0, 0, 0, 0, r, r});
-            else if (i == fields.length - 1) segBg.setCornerRadii(new float[]{0, 0, r, r, r, r, 0, 0});
-            btn.setBackground(segBg);
-            // 左邻为激活态时不画左分隔线
-            if (i > 0 && !(sortField.equals(fields[i - 1]))) {
-                View leftLine = new View(this);
-                leftLine.setBackgroundColor(active ? Color.TRANSPARENT : C_OUTLINE);
-                LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(Math.max(1, dp(1)), MATCH);
-                btn.addView(leftLine, llp);
-            }
-            if (active) {
-                ImageView arrow = icon(R.drawable.ic_back, 15, C_ON_SECONDARY_CONTAINER);
-                arrow.setRotation(sortAsc ? 90f : 270f);
-                btn.addView(arrow, new LinearLayout.LayoutParams(dp(15), dp(15)));
-            }
-            TextView label = tv(labels[i], 13.5f, active ? C_ON_SECONDARY_CONTAINER : C_ON_SURFACE, true);
-            label.setSingleLine(true);
-            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(WRAP, WRAP);
-            if (active) tlp.leftMargin = dp(4);
-            btn.addView(label, tlp);
-            btn.setOnClickListener(v -> {
-                if (sortField.equals(field)) sortAsc = !sortAsc;
-                else {
-                    sortField = field;
-                    sortAsc = true;
-                }
-                renderContentOnly();
-            });
-            seg.addView(btn, new LinearLayout.LayoutParams(0, dp(40), 1f));
+        int sel = 0;
+        for (int i = 0; i < fields.length; i++) if (sortField.equals(fields[i])) sel = i;
+        String[] shown = new String[labels.length];
+        for (int i = 0; i < labels.length; i++) {
+            shown[i] = labels[i] + (i == sel ? (sortAsc ? " ↑" : " ↓") : "");
         }
+        LinearLayout seg = segmented(shown, sel, idx -> {
+            if (sortField.equals(fields[idx])) sortAsc = !sortAsc;
+            else { sortField = fields[idx]; sortAsc = true; }
+            renderContentOnly();
+        });
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(MATCH, WRAP);
-        slp.leftMargin = dp(4);
-        slp.rightMargin = dp(4);
-        slp.bottomMargin = dp(10);
+        slp.bottomMargin = dp(12);
         seg.setLayoutParams(slp);
         return seg;
     }
@@ -1155,30 +1325,29 @@ public class MainActivity extends Activity {
         String name = d.optString("name", "");
         String category = d.optString("category", "终端");
         String time = d.optString("time", "");
+        String mac = d.optString("mac", "");
         boolean picked = selectedIds.contains(id);
         boolean mab = category.contains("无感");
         boolean isCurrent = d.optBoolean("is_current", false);
 
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(4), dp(4), dp(6), dp(4));
-        row.setBackground(ripple(roundRect(picked ? C_SECONDARY_CONTAINER : Color.TRANSPARENT, 20, 0, 0), Color.argb(24, 0, 106, 106)));
+        LinearLayout row = card(18, 0);
+        row.setPadding(dp(6), dp(10), dp(6), dp(10));
+        row.setBackground(ripple(roundRect(picked ? C_TINT_SOFT() : C_CARD, 18,
+                picked ? C_PRIMARY : C_BORDER, picked ? 1.5f : 1f), Color.argb(20, 0, 106, 106)));
+        row.setElevation(dp(picked ? 1 : 2));
+        row.setClickable(true);
         row.setContentDescription(name + "，" + (picked ? "已选中" : "未选中"));
 
-        // 勾选区 44dp + 20dp 方框
-        FrameLayout check = new FrameLayout(this);
-        FrameLayout box = new FrameLayout(this);
-        box.setBackground(picked ? roundRect(C_PRIMARY, 5, 0, 0) : roundRect(Color.TRANSPARENT, 5, C_ON_SURFACE_VARIANT, 2f));
-        if (picked) {
-            box.addView(icon(R.drawable.ic_check, 14, C_ON_PRIMARY), new FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER));
-        }
-        check.addView(box, new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
-        row.addView(check, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        // 圆形图标徽标
+        FrameLayout avatar = new FrameLayout(this);
+        avatar.setBackground(circle(isCurrent ? C_PRIMARY : (mab ? C_ACCENT_SOFT : C_TINT_SOFT())));
+        avatar.addView(icon(isCurrent ? R.drawable.ic_home : (mab ? R.drawable.ic_shield : R.drawable.ic_devices),
+                20, isCurrent ? C_ON_PRIMARY : (mab ? C_ACCENT : C_PRIMARY)),
+                new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
+        row.addView(avatar, new LinearLayout.LayoutParams(dp(42), dp(42)));
 
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(0, dp(8), 0, dp(8));
         LinearLayout nameLine = new LinearLayout(this);
         nameLine.setOrientation(LinearLayout.HORIZONTAL);
         nameLine.setGravity(Gravity.CENTER_VERTICAL);
@@ -1187,45 +1356,61 @@ public class MainActivity extends Activity {
         n.setEllipsize(TextUtils.TruncateAt.END);
         nameLine.addView(n, new LinearLayout.LayoutParams(WRAP, WRAP));
         if (isCurrent) {
-            TextView badge = tv("本机", 10.5f, C_ON_PRIMARY, true);
-            badge.setSingleLine(true);
-            badge.setGravity(Gravity.CENTER);
-            badge.setBackground(roundRect(C_PRIMARY, 6, 0, 0));
-            badge.setPadding(dp(6), dp(1), dp(6), dp(1));
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(WRAP, WRAP);
-            blp.leftMargin = dp(6);
-            nameLine.addView(badge, blp);
+            blp.leftMargin = dp(8);
+            nameLine.addView(statusPill("本机", C_PRIMARY, C_ON_PRIMARY), blp);
         }
-        TextView sub = mono(id, 12.5f, C_ON_SURFACE_VARIANT);
+        body.addView(nameLine, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        TextView sub = mono(id, 12f, C_ON_SURFACE_VARIANT);
         sub.setSingleLine(true);
         sub.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(MATCH, WRAP);
-        subLp.topMargin = dp(2);
-        body.addView(nameLine);
+        subLp.topMargin = dp(4);
         body.addView(sub, subLp);
+
+        LinearLayout meta = new LinearLayout(this);
+        meta.setOrientation(LinearLayout.HORIZONTAL);
+        meta.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        mlp.topMargin = dp(8);
+        TextView chip = tv(category, 11f, mab ? C_ACCENT : C_PRIMARY, true);
+        chip.setBackground(roundRect(mab ? C_ACCENT_SOFT : C_TINT_SOFT(), 8, 0, 0));
+        chip.setPadding(dp(8), dp(3), dp(8), dp(3));
+        meta.addView(chip, new LinearLayout.LayoutParams(WRAP, WRAP));
+        if (!mac.isEmpty()) {
+            TextView ml = tv(mac, 11f, C_ON_SURFACE_VARIANT, false);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, WRAP, 1f);
+            tlp.leftMargin = dp(8);
+            meta.addView(ml, tlp);
+        } else {
+            meta.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+        }
+        TextView tm = tv(time.isEmpty() ? "—" : time, 11.5f, C_ON_SURFACE_VARIANT, false);
+        tm.setSingleLine(true);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        tlp.leftMargin = dp(6);
+        meta.addView(tm, tlp);
+        body.addView(meta, mlp);
+
         LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(0, WRAP, 1f);
-        bodyLp.leftMargin = dp(6);
+        bodyLp.leftMargin = dp(12);
         bodyLp.rightMargin = dp(6);
         row.addView(body, bodyLp);
 
-        // 类型 chip
-        TextView chip = tv(category, 11.5f, mab ? C_ON_PRIMARY_CONTAINER : C_ON_SURFACE_VARIANT, true);
-        chip.setSingleLine(true);
-        chip.setGravity(Gravity.CENTER);
-        chip.setBackground(roundRect(mab ? C_PRIMARY_CONTAINER : C_SURFACE_HIGH, 8, 0, 0));
-        chip.setPadding(dp(9), 0, dp(9), 0);
-        LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(WRAP, dp(24));
-        chipLp.leftMargin = dp(6);
-        row.addView(chip, chipLp);
-
-        // 时间
-        TextView tm = tv(time.isEmpty() ? "—" : time, 11.5f, C_ON_SURFACE_VARIANT, false);
-        tm.setSingleLine(true);
-        tm.setGravity(Gravity.END);
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(WRAP, WRAP);
-        tlp.leftMargin = dp(6);
-        tlp.rightMargin = dp(6);
-        row.addView(tm, tlp);
+        // 右侧状态：选中勾选或更多箭头
+        FrameLayout trailing = new FrameLayout(this);
+        if (picked) {
+            trailing.setBackground(circle(C_PRIMARY));
+            trailing.addView(icon(R.drawable.ic_check, 15, C_ON_PRIMARY),
+                    new FrameLayout.LayoutParams(dp(15), dp(15), Gravity.CENTER));
+        } else {
+            trailing.setBackground(circle(C_SURFACE_LOW));
+            trailing.addView(icon(R.drawable.ic_more, 16, C_ON_SURFACE_VARIANT),
+                    new FrameLayout.LayoutParams(dp(16), dp(16), Gravity.CENTER));
+        }
+        trailing.setOnClickListener(v -> showDeviceMenu(d));
+        row.addView(trailing, new LinearLayout.LayoutParams(dp(36), dp(36)));
 
         row.setOnClickListener(v -> {
             if (selectedIds.contains(id)) selectedIds.remove(id);
@@ -1248,6 +1433,8 @@ public class MainActivity extends Activity {
         for (int i = 0; i < list.length(); i++) {
             JSONObject d = list.optJSONObject(i);
             if (d == null) continue;
+            if (deviceFilter == 1 && !d.optBoolean("is_current", false)) continue;
+            if (deviceFilter == 2 && !d.optString("category", "").contains("无感")) continue;
             if (!q.isEmpty()) {
                 String hay = (d.optString("name") + " " + d.optString("identifier") + " "
                         + d.optString("mac") + " " + d.optString("category") + " "
@@ -1269,105 +1456,141 @@ public class MainActivity extends Activity {
         return out;
     }
 
-    // ---------- 配置页 ----------
+    // ---------- 校园网门户配置 ----------
 
-    private void buildConfig() {
+    private void buildPortal() {
         JSONObject cfg = config();
         if (!draftLoaded) {
             fillDraftFromConfig(cfg);
             draftLoaded = true;
         }
 
-        contentHost.addView(sectionTitle("校园网账号", "仅保存在本机"));
+        contentHost.addView(pageHero(R.drawable.ic_lock, "CAMPUS PORTAL · 门户连接",
+                "校园网账号",
+                "在这里设置校园网登录凭据与认证入口；后台守护会在断线时自动为你重新连接。"),
+                new LinearLayout.LayoutParams(MATCH, WRAP));
 
-        LinearLayout form = new LinearLayout(this);
-        form.setOrientation(LinearLayout.VERTICAL);
-        form.setPadding(dp(4), dp(2), dp(4), dp(4));
-        form.addView(textField("学号", InputType.TYPE_CLASS_TEXT, "请输入学号", dUser, false, s -> dUser = s));
-        form.addView(textField("密码", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, "请输入密码", dPwd, false, s -> dPwd = s));
-        form.addView(textField("门户地址", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, "http://172.18.18.61:8080/eportal/", dPortal, false, s -> dPortal = s));
-
+        contentHost.addView(sectionTitle("登录凭据", "仅保存在本机"));
+        LinearLayout form = card(22, 18);
         String schoolLabel = schoolName(dSchoolId);
-        form.addView(textField("学校", InputType.TYPE_CLASS_TEXT, "选择学校", schoolLabel.isEmpty() ? "未选择" : schoolLabel, true, s -> {}));
+        form.addView(textField("所属学校", InputType.TYPE_CLASS_TEXT, "选择学校",
+                schoolLabel.isEmpty() ? "请选择学校" : schoolLabel, true, s -> {}));
+        form.addView(textField("学号 / 账号", InputType.TYPE_CLASS_TEXT, "请输入校园网账号", dUser, false, s -> dUser = s));
+        form.addView(textField("校园网密码", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                "请输入门户密码", dPwd, false, s -> dPwd = s));
+        form.addView(textField("认证入口", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI,
+                "http://172.18.18.61:8080/eportal/", dPortal, false, s -> dPortal = s));
+        TextView tip = hintText("选择学校会自动填入对应认证入口；如学校网络有变更可手动调整。");
+        tip.setPadding(dp(4), dp(8), dp(4), dp(2));
+        form.addView(tip);
         contentHost.addView(form, new LinearLayout.LayoutParams(MATCH, WRAP));
 
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(MATCH, dp(52));
         blp.topMargin = dp(14);
         contentHost.addView(filledButton("保存并登录", R.drawable.ic_lock, false, v -> login()), blp);
 
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(MATCH, dp(52));
-        tlp.topMargin = dp(10);
-        contentHost.addView(filledButton("导入浏览器 Cookie", R.drawable.ic_import, true, v -> showImportDialog()), tlp);
+        contentHost.addView(sectionTitle("后台守护", serviceRunning ? "运行中" : "已暂停"));
+        LinearLayout svc = card(22, 0);
+        svc.addView(actionRow(R.drawable.ic_power, C_PRIMARY,
+                serviceRunning ? "停止守护服务" : "启动守护服务",
+                "常驻运行，定时探测并自动恢复网络连接",
+                statusPill(serviceRunning ? "运行中" : "已暂停",
+                        serviceRunning ? C_SECONDARY_CONTAINER : C_SURFACE_CONTAINER,
+                        serviceRunning ? C_ON_SECONDARY_CONTAINER : C_ON_SURFACE_VARIANT),
+                this::toggleService));
+        contentHost.addView(svc, new LinearLayout.LayoutParams(MATCH, WRAP));
 
-        // 自助服务
+        TextView foot = hintText("账号与会话仅保存在本机，不会上传至任何服务器。");
+        foot.setPadding(dp(8), dp(16), dp(8), dp(4));
+        contentHost.addView(foot);
+    }
+
+    // ---------- 自助服务配置 ----------
+
+    private void buildService() {
+        JSONObject cfg = config();
         boolean hasCookie = isCookieImported(cfg);
-        contentHost.addView(sectionTitle("自助服务", hasCookie ? "会话已导入" : "未导入会话"));
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(roundRect(C_SURFACE_LOW, 24, 0, 0));
-        card.setPadding(dp(8), dp(6), dp(8), dp(6));
-        addKv(card, "会话状态", sessionValue(), sessionColor(), true);
-        addKv(card, "上次同步", lastDeviceSync.isEmpty() ? "尚未同步" : lastDeviceSync, C_ON_SURFACE, true);
-        long cooldown = snapshot != null ? snapshot.optLong("cooldown_remaining_sec", 0L) : 0L;
-        addKv(card, "操作冷却", cooldown > 0 ? cooldown + " 秒" : "无", cooldown > 0 ? C_WARN : C_ON_SURFACE, true);
-        addKv(card, "Cookie", hasCookie ? "已导入" : "未导入", hasCookie ? C_SUCCESS : C_ON_SURFACE_VARIANT, true);
-        contentHost.addView(card, new LinearLayout.LayoutParams(MATCH, WRAP));
 
-        // 统一身份认证验证码
+        contentHost.addView(pageHero(R.drawable.ic_shield, "SELF SERVICE · 账号服务",
+                "自助服务",
+                "独立管理自助服务会话与统一身份认证，查看在线设备、改名或强制下线。"),
+                new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        contentHost.addView(sectionTitle("会话概览", hasCookie ? "已连接" : "待导入"));
+        LinearLayout status = card(22, 0);
+        long cooldown = snapshot != null ? snapshot.optLong("cooldown_remaining_sec", 0L) : 0L;
+        addKv(status, "会话状态", sessionValue(), sessionColor(), true);
+        addKv(status, "上次同步", lastDeviceSync.isEmpty() ? "尚未同步" : lastDeviceSync, C_ON_SURFACE, true);
+        addKv(status, "操作冷却", cooldown > 0 ? cooldown + " 秒" : "无", cooldown > 0 ? C_WARN : C_ON_SURFACE, true);
+        addKv(status, "浏览器会话", hasCookie ? "已导入" : "未导入", hasCookie ? C_SUCCESS : C_ON_SURFACE_VARIANT, true);
+        View sd = new View(this);
+        sd.setBackgroundColor(C_BORDER);
+        LinearLayout.LayoutParams sdlp = new LinearLayout.LayoutParams(MATCH, Math.max(1, dp(1)));
+        sdlp.leftMargin = dp(16);
+        sdlp.rightMargin = dp(16);
+        status.addView(sd, sdlp);
+        status.addView(actionRow(R.drawable.ic_import, C_PRIMARY, "导入浏览器 Cookie",
+                "从浏览器开发者工具复制含 JSESSIONID 的 Cookie",
+                null, this::showImportDialog), new LinearLayout.LayoutParams(MATCH, WRAP));
+        contentHost.addView(status, new LinearLayout.LayoutParams(MATCH, WRAP));
+
         contentHost.addView(sectionTitle("统一身份认证", "验证码登录"));
-        LinearLayout cap = new LinearLayout(this);
-        cap.setOrientation(LinearLayout.VERTICAL);
-        cap.setPadding(dp(4), dp(2), dp(4), dp(4));
-        contentHost.addView(cap, new LinearLayout.LayoutParams(MATCH, WRAP));
+        LinearLayout cap = card(22, 18);
         LinearLayout capRow = new LinearLayout(this);
         capRow.setOrientation(LinearLayout.HORIZONTAL);
         capRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout capLeft = new LinearLayout(this);
         capLeft.setOrientation(LinearLayout.VERTICAL);
         if (captchaBitmap != null) {
+            LinearLayout frame = new LinearLayout(this);
+            frame.setOrientation(LinearLayout.HORIZONTAL);
+            frame.setGravity(Gravity.CENTER);
+            frame.setBackground(roundRect(C_SURFACE_LOW, 14, C_BORDER, 1f));
+            frame.setPadding(dp(10), dp(10), dp(10), dp(10));
             ImageView img = new ImageView(this);
             img.setImageBitmap(captchaBitmap);
             img.setAdjustViewBounds(true);
             img.setScaleType(ImageView.ScaleType.FIT_START);
-            LinearLayout.LayoutParams imgLp = new LinearLayout.LayoutParams(WRAP, dp(76));
-            imgLp.bottomMargin = dp(6);
-            capLeft.addView(img, imgLp);
+            frame.addView(img, new LinearLayout.LayoutParams(WRAP, dp(76)));
+            LinearLayout.LayoutParams imgLp = new LinearLayout.LayoutParams(WRAP, WRAP);
+            imgLp.bottomMargin = dp(10);
+            capLeft.addView(frame, imgLp);
         }
-        capLeft.addView(textField("验证码", InputType.TYPE_CLASS_TEXT, "输入图中 4 位字符", dCaptcha, false, s -> dCaptcha = s));
+        capLeft.addView(textField("图形验证码", InputType.TYPE_CLASS_TEXT,
+                "输入完整 4 位字符", dCaptcha, false, s -> dCaptcha = s));
         if (!captchaMsg.isEmpty()) {
-            TextView msg = tv(captchaMsg, 12.5f, C_ON_SURFACE_VARIANT, false);
-            msg.setPadding(dp(12), dp(2), dp(12), dp(4));
+            TextView msg = hintText(captchaMsg);
+            msg.setPadding(dp(4), dp(6), dp(4), dp(2));
             capLeft.addView(msg);
         }
         capRow.addView(capLeft, new LinearLayout.LayoutParams(0, WRAP, 1f));
         TextView getCode = outlinedButton("获取验证码", v -> fetchCaptcha());
-        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(WRAP, dp(40));
-        glp.leftMargin = dp(8);
-        glp.rightMargin = dp(8);
+        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(WRAP, dp(48));
+        glp.leftMargin = dp(10);
         capRow.addView(getCode, glp);
         cap.addView(capRow, new LinearLayout.LayoutParams(MATCH, WRAP));
         cap.addView(textField("统一身份认证密码", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD,
                 "留空默认沿用校园网密码", dCasPwd, false, s -> dCasPwd = s));
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(MATCH, dp(52));
-        clp.topMargin = dp(10);
+        clp.topMargin = dp(14);
         cap.addView(filledButton("验证码登录", R.drawable.ic_lock, true, v -> captchaLogin()), clp);
+        contentHost.addView(cap, new LinearLayout.LayoutParams(MATCH, WRAP));
 
-        // 后台守护
-        contentHost.addView(sectionTitle("后台守护", serviceRunning ? "运行中" : "已停止"));
-        LinearLayout svc = new LinearLayout(this);
-        svc.setOrientation(LinearLayout.VERTICAL);
-        svc.setBackground(roundRect(C_SURFACE_LOW, 24, 0, 0));
-        svc.setPadding(dp(16), dp(14), dp(16), dp(16));
-        TextView svcSub = tv("开启后以常驻前台服务运行，定时探测并自愈；支持开机自启与通知栏状态。", 13f, C_ON_SURFACE_VARIANT, false);
-        svcSub.setLineSpacing(dp(2), 1f);
-        svc.addView(svcSub);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(MATCH, dp(52));
-        slp.topMargin = dp(12);
-        svc.addView(filledButton(serviceRunning ? "停止后台守护" : "启动后台守护", R.drawable.ic_power, !serviceRunning, v -> toggleService()), slp);
-        contentHost.addView(svc, new LinearLayout.LayoutParams(MATCH, WRAP));
+        contentHost.addView(sectionTitle("自愈验证", "主动测试恢复效果"));
+        LinearLayout verify = card(22, 0);
+        verify.addView(actionRow(R.drawable.ic_power, C_WARN, "主动下线本机",
+                "通过自助服务强制下线当前设备，观察守护自动重连",
+                icon(R.drawable.ic_more, 16, C_ON_SURFACE_VARIANT), this::confirmKickCurrent));
+        View div = new View(this);
+        div.setBackgroundColor(C_BORDER);
+        verify.addView(div, new LinearLayout.LayoutParams(MATCH, Math.max(1, dp(1))));
+        verify.addView(actionRow(R.drawable.ic_wifi, C_ERROR, "断开并忘记校园 Wi‑Fi",
+                "跳转系统设置忽略当前网络，验证链路自愈",
+                icon(R.drawable.ic_more, 16, C_ON_SURFACE_VARIANT), this::confirmForgetWifi));
+        contentHost.addView(verify, new LinearLayout.LayoutParams(MATCH, WRAP));
 
-        TextView foot = tv("登录信息仅保存在本机应用沙盒，不会上传到任何服务器。", 12.5f, C_ON_SURFACE_VARIANT, false);
-        foot.setPadding(dp(8), dp(14), dp(8), dp(4));
+        TextView foot = hintText("自助服务凭据与门户账号分开保存，可单独导入或使用验证码登录。");
+        foot.setPadding(dp(8), dp(16), dp(8), dp(4));
         contentHost.addView(foot);
     }
 
@@ -1384,21 +1607,19 @@ public class MainActivity extends Activity {
         void set(String value);
     }
 
-    /** M3 文本框：12.5sp 标签 + 54dp 圆角 16 框 + 1.5dp 底部描边；只读样式用于下拉选择。 */
+    /** 表单输入框：13sp 标签 + 52dp 圆角 14 描边框，密码可见性可切换，只读样式用于下拉选择。 */
     private View textField(String label, int inputType, String hint, String value, boolean picker, TextSetter setter) {
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setPadding(dp(4), dp(6), dp(4), dp(4));
+        wrap.setPadding(0, dp(10), 0, dp(2));
 
-        TextView lab = tv(label, 12.5f, C_ON_SURFACE_VARIANT, false);
-        lab.setPadding(dp(12), 0, dp(12), dp(4));
+        TextView lab = tv(label, 12.5f, C_ON_SURFACE_VARIANT, true);
+        lab.setPadding(dp(4), 0, dp(4), dp(6));
         wrap.addView(lab);
 
+        boolean password = (inputType & InputType.TYPE_TEXT_VARIATION_PASSWORD) != 0;
         FrameLayout box = new FrameLayout(this);
-        box.setBackground(roundRect(C_SURFACE_HIGH, 16, 0, 0));
-        View line = new View(this);
-        line.setBackgroundColor(C_OUTLINE);
-        FrameLayout.LayoutParams lineLp = new FrameLayout.LayoutParams(MATCH, Math.max(1, dp(1.5f)), Gravity.BOTTOM);
+        box.setBackground(roundRect(C_SURFACE_LOW, 14, C_BORDER, 1f));
 
         EditText input = new EditText(this);
         input.setBackground(null);
@@ -1406,10 +1627,10 @@ public class MainActivity extends Activity {
         input.setInputType(inputType);
         input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
         input.setTextColor(C_ON_SURFACE);
-        input.setHintTextColor(Color.argb(199, 63, 73, 72));
+        input.setHintTextColor(Color.argb(150, 90, 107, 105));
         input.setHint(hint);
         input.setText(value == null ? "" : value);
-        input.setPadding(dp(16), 0, dp(16), 0);
+        input.setPadding(dp(14), 0, dp(password ? 46 : 14), 0);
         input.setIncludeFontPadding(false);
         input.setFocusable(!picker);
         input.setCursorVisible(!picker);
@@ -1420,13 +1641,32 @@ public class MainActivity extends Activity {
             input.setImeOptions(EditorInfo.IME_ACTION_NEXT);
         }
         box.addView(input, new FrameLayout.LayoutParams(MATCH, MATCH));
-        // 底部线覆盖在输入框之上
-        box.addView(line, lineLp);
+
+        if (picker) {
+            ImageView chev = icon(R.drawable.ic_back, 18, C_ON_SURFACE_VARIANT);
+            chev.setRotation(270f);
+            box.addView(chev, new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER_VERTICAL | Gravity.END));
+        } else if (password) {
+            FrameLayout eye = new FrameLayout(this);
+            ImageView iv = icon(R.drawable.ic_eye, 20, C_ON_SURFACE_VARIANT);
+            eye.addView(iv, new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
+            eye.setContentDescription("切换密码可见性");
+            eye.setOnClickListener(v -> {
+                boolean hidden = (input.getInputType() & InputType.TYPE_TEXT_VARIATION_PASSWORD) != 0;
+                int selection = input.getSelectionStart();
+                input.setInputType(hidden
+                        ? InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                        : InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                iv.setImageResource(hidden ? R.drawable.ic_eye_off : R.drawable.ic_eye);
+                try { input.setSelection(selection); } catch (Exception ignored) {}
+            });
+            box.addView(eye, new FrameLayout.LayoutParams(dp(44), MATCH, Gravity.END));
+        }
 
         input.setOnFocusChangeListener((v, hasFocus) -> {
             if (picker) return;
-            box.setBackground(roundRect(hasFocus ? C_SURFACE_LOW : C_SURFACE_HIGH, 16, 0, 0));
-            line.setBackgroundColor(hasFocus ? C_PRIMARY : C_OUTLINE);
+            box.setBackground(roundRect(hasFocus ? C_CARD : C_SURFACE_LOW, 14,
+                    hasFocus ? C_PRIMARY : C_BORDER, hasFocus ? 1.5f : 1f));
         });
         if (!picker) {
             input.addTextChangedListener(new TextWatcher() {
@@ -1441,7 +1681,7 @@ public class MainActivity extends Activity {
             input.setOnClickListener(v -> pickSchool());
             input.setCursorVisible(false);
         }
-        wrap.addView(box, new LinearLayout.LayoutParams(MATCH, dp(54)));
+        wrap.addView(box, new LinearLayout.LayoutParams(MATCH, dp(52)));
         return wrap;
     }
 
@@ -1482,23 +1722,25 @@ public class MainActivity extends Activity {
         btn.setMinimumHeight(dp(52));
         btn.setPadding(dp(20), 0, dp(20), 0);
         int rippleColor = Color.argb(46, Color.red(fgColor), Color.green(fgColor), Color.blue(fgColor));
-        btn.setBackground(ripple(roundRect(bgColor, 26, 0, 0), rippleColor));
+        btn.setBackground(ripple(roundRect(bgColor, 16, 0, 0), rippleColor));
         btn.setContentDescription(label);
+        if (!tonal) btn.setElevation(dp(3));
         btn.addView(icon(iconRes, 18, fgColor), new LinearLayout.LayoutParams(dp(18), dp(18)));
         TextView t = tv(label, 15f, fgColor, true);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(WRAP, WRAP);
-        tlp.leftMargin = dp(8);
+        tlp.leftMargin = dp(9);
         btn.addView(t, tlp);
         btn.setOnClickListener(l);
         return btn;
     }
 
     private TextView outlinedButton(String label, View.OnClickListener l) {
-        TextView b = tv(label, 14f, C_PRIMARY, true);
+        TextView b = tv(label, 13.5f, C_PRIMARY, true);
         b.setSingleLine(true);
         b.setGravity(Gravity.CENTER);
-        b.setPadding(dp(20), 0, dp(20), 0);
-        b.setBackground(ripple(roundRect(Color.TRANSPARENT, 20, C_OUTLINE, 1f), Color.argb(20, 0, 106, 106)));
+        b.setPadding(dp(16), 0, dp(16), 0);
+        b.setMinimumHeight(dp(44));
+        b.setBackground(ripple(roundRect(C_CARD, 14, C_PRIMARY, 1f), Color.argb(20, 0, 106, 106)));
         b.setOnClickListener(l);
         return b;
     }
@@ -1568,65 +1810,99 @@ public class MainActivity extends Activity {
         return "normal";
     }
 
-    private View logRow(LogEntry e, boolean divider) {
-        LinearLayout wrap = new LinearLayout(this);
-        wrap.setOrientation(LinearLayout.VERTICAL);
-        if (divider) {
-            View line = new View(this);
-            line.setBackgroundColor(C_OUTLINE_VARIANT);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, Math.max(1, dp(1)));
-            lp.leftMargin = dp(14);
-            lp.rightMargin = dp(14);
-            wrap.addView(line, lp);
-        }
+    private View logRow(LogEntry e) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(dp(14), dp(13), dp(14), dp(13));
+        row.setGravity(Gravity.TOP);
+        row.setPadding(dp(16), dp(13), dp(16), dp(13));
 
         int dotColor = C_PRIMARY;
-        if ("warn".equals(e.level)) dotColor = C_WARN;
-        else if ("err".equals(e.level)) dotColor = C_ERROR;
+        int pillBg = C_TINT_SOFT();
+        if ("warn".equals(e.level)) { dotColor = C_WARN; pillBg = C_ACCENT_SOFT; }
+        else if ("err".equals(e.level)) { dotColor = C_ERROR; pillBg = C_ERROR_CONTAINER; }
+        else if ("ok".equals(e.level)) { dotColor = C_SUCCESS; pillBg = C_SECONDARY_CONTAINER; }
+
+        FrameLayout dotHost = new FrameLayout(this);
+        dotHost.setBackground(circle(pillBg));
         View dot = new View(this);
         dot.setBackground(circle(dotColor));
-        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(8), dp(8));
-        dlp.topMargin = dp(6);
-        row.addView(dot, dlp);
+        dotHost.addView(dot, new FrameLayout.LayoutParams(dp(8), dp(8), Gravity.CENTER));
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(26), dp(26));
+        dlp.topMargin = dp(1);
+        row.addView(dotHost, dlp);
 
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         if (!e.time.isEmpty()) {
-            TextView t = mono(e.time, 11.5f, C_ON_SURFACE_VARIANT);
+            TextView t = mono(e.time, 11f, C_ON_SURFACE_VARIANT);
             body.addView(t);
         }
-        TextView m = tv(e.message, 13.5f, C_ON_SURFACE, false);
-        m.setLineSpacing(dp(2), 1f);
+        TextView m = tv(e.message, 13.5f, "err".equals(e.level) ? C_ERROR : C_ON_SURFACE, false);
+        m.setLineSpacing(dp(3), 1f);
         LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(MATCH, WRAP);
-        if (!e.time.isEmpty()) mlp.topMargin = dp(2);
+        if (!e.time.isEmpty()) mlp.topMargin = dp(4);
         body.addView(m, mlp);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, WRAP, 1f);
         blp.leftMargin = dp(12);
         row.addView(body, blp);
-        wrap.addView(row, new LinearLayout.LayoutParams(MATCH, WRAP));
-        return wrap;
+        return row;
     }
 
     private void buildLogs() {
-        List<LogEntry> entries = logEntries(Math.max(100, config().optInt("log_limit", 400)));
-        contentHost.addView(sectionTitle(searchQuery.isEmpty() ? "最近活动" : "搜索结果", entries.size() + " 条"));
+        List<LogEntry> all = logEntries(Math.max(100, config().optInt("log_limit", 400)));
+        contentHost.addView(pageHero(R.drawable.ic_doc, "ACTIVITY · 运行轨迹",
+                "守护日志",
+                "每一次探测、自愈与设备同步都会留在这里；按状态筛选或搜索关键词回看历史。"),
+                new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        String[] fLabels = {"全部", "正常", "成功", "提醒", "异常"};
+        LinearLayout filters = new LinearLayout(this);
+        filters.setOrientation(LinearLayout.HORIZONTAL);
+        filters.setGravity(Gravity.CENTER_VERTICAL);
+        for (int i = 0; i < fLabels.length; i++) {
+            final int idx = i;
+            TextView chip = filterChip(fLabels[i], logFilter == idx, () -> {
+                logFilter = idx;
+                renderContentOnly();
+            });
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(WRAP, WRAP);
+            if (i > 0) clp.leftMargin = dp(6);
+            filters.addView(chip, clp);
+        }
+        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        flp.topMargin = dp(14);
+        flp.bottomMargin = dp(4);
+        contentHost.addView(filters, flp);
+
+        List<LogEntry> entries = new ArrayList<>();
+        for (LogEntry e : all) {
+            if (logFilter == 1 && !"normal".equals(e.level)) continue;
+            if (logFilter == 2 && !"ok".equals(e.level)) continue;
+            if (logFilter == 3 && !"warn".equals(e.level)) continue;
+            if (logFilter == 4 && !"err".equals(e.level)) continue;
+            entries.add(e);
+        }
+        contentHost.addView(sectionTitle(searchQuery.isEmpty() ? "时间线" : "搜索结果",
+                entries.size() + " 条记录"));
         if (entries.isEmpty()) {
-            contentHost.addView(emptyView("没有匹配的日志", "换个关键词试试"), new LinearLayout.LayoutParams(MATCH, WRAP));
+            contentHost.addView(emptyView("这里还没有记录",
+                    searchQuery.isEmpty() ? "守护运行后会自动写入动态" : "换个关键词或筛选条件试试"),
+                    new LinearLayout.LayoutParams(MATCH, WRAP));
             return;
         }
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(roundRect(C_SURFACE_LOW, 24, 0, 0));
-        card.setPadding(dp(6), dp(2), dp(6), dp(2));
+        LinearLayout timeline = card(22, 0);
         for (int i = 0; i < entries.size(); i++) {
-            card.addView(logRow(entries.get(i), i > 0), new LinearLayout.LayoutParams(MATCH, WRAP));
+            if (i > 0) {
+                View div = new View(this);
+                div.setBackgroundColor(C_BORDER);
+                LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(MATCH, Math.max(1, dp(1)));
+                dlp.leftMargin = dp(16);
+                dlp.rightMargin = dp(16);
+                timeline.addView(div, dlp);
+            }
+            timeline.addView(logRow(entries.get(i)), new LinearLayout.LayoutParams(MATCH, WRAP));
         }
-        contentHost.addView(card, new LinearLayout.LayoutParams(MATCH, WRAP));
-        View gap = new View(this);
-        contentHost.addView(gap, new LinearLayout.LayoutParams(MATCH, dp(8)));
+        contentHost.addView(timeline, new LinearLayout.LayoutParams(MATCH, WRAP));
     }
 
     // ---------- 业务调用 ----------
@@ -1887,7 +2163,7 @@ public class MainActivity extends Activity {
 
     private void login() {
         if (dUser.trim().isEmpty() || dPwd.isEmpty()) {
-            tab = TAB_SETTINGS;
+            tab = TAB_PORTAL;
             toast("请输入校园网账号和密码");
             renderAll();
             return;
@@ -2081,134 +2357,177 @@ public class MainActivity extends Activity {
         return 0;
     }
 
-    private void addLinkRow(LinearLayout card, String key, String value, Runnable onClick) {
-        if (card.getChildCount() > 0) {
-            View line = new View(this);
-            line.setBackgroundColor(C_OUTLINE_VARIANT);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, Math.max(1, dp(1)));
-            lp.leftMargin = dp(14);
-            lp.rightMargin = dp(14);
-            card.addView(line, lp);
-        }
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(14), dp(12), dp(14), dp(12));
-        row.setClickable(true);
-        row.setBackground(ripple(roundRect(Color.TRANSPARENT, 8, 0, 0), Color.argb(20, 0, 106, 106)));
-        TextView k = tv(key, 14.5f, C_ON_SURFACE_VARIANT, false);
-        row.addView(k, new LinearLayout.LayoutParams(0, WRAP, 1f));
-        TextView v = tv(value, 14f, C_PRIMARY, true);
-        v.setGravity(Gravity.END);
-        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(0, WRAP, 2f);
-        vlp.gravity = Gravity.END;
-        row.addView(v, vlp);
-        row.setOnClickListener(v1 -> onClick.run());
-        card.addView(row);
-    }
-
     private void buildAbout() {
         String version = appVersionName();
-        String code = String.valueOf(appVersionCode());
-        TextView title = tv("关于", 28f, C_ON_SURFACE, true);
-        title.setPadding(dp(6), dp(6), dp(6), dp(12));
-        contentHost.addView(title, new LinearLayout.LayoutParams(MATCH, WRAP));
 
-        // 品牌头卡
+        // 品牌故事头卡：深青瓷 + 暖金点缀
         LinearLayout hero = new LinearLayout(this);
-        hero.setOrientation(LinearLayout.HORIZONTAL);
-        hero.setGravity(Gravity.CENTER_VERTICAL);
-        hero.setPadding(dp(18), dp(18), dp(18), dp(18));
-        hero.setBackground(roundRect(C_PRIMARY_CONTAINER, 24, 0, 0));
-        hero.addView(icon(R.drawable.ic_launcher, 52, C_ON_PRIMARY_CONTAINER),
-                new LinearLayout.LayoutParams(dp(52), dp(52)));
-        LinearLayout heroText = new LinearLayout(this);
-        heroText.setOrientation(LinearLayout.VERTICAL);
-        TextView name = tv("校园网自愈守护", 19f, C_ON_PRIMARY_CONTAINER, true);
-        TextView en = tv("Campus Guard · v" + version + " (" + code + ")", 12.5f,
-                Color.argb(190, 0, 32, 32), false);
-        heroText.addView(name);
-        LinearLayout.LayoutParams enLp = new LinearLayout.LayoutParams(WRAP, WRAP);
-        enLp.topMargin = dp(3);
-        heroText.addView(en, enLp);
-        LinearLayout.LayoutParams htlp = new LinearLayout.LayoutParams(0, WRAP, 1f);
-        htlp.leftMargin = dp(14);
-        hero.addView(heroText, htlp);
+        hero.setOrientation(LinearLayout.VERTICAL);
+        hero.setPadding(dp(24), dp(26), dp(24), dp(24));
+        hero.setBackground(roundRect(C_PRIMARY, 26, 0, 0));
+        hero.setElevation(dp(4));
+
+        FrameLayout emblem = new FrameLayout(this);
+        emblem.setBackground(circle(Color.argb(38, 255, 255, 255)));
+        emblem.addView(icon(R.drawable.ic_shield, 28, C_ON_PRIMARY),
+                new FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER));
+        hero.addView(emblem, new LinearLayout.LayoutParams(dp(56), dp(56)));
+
+        TextView eyebrow = tv("A QUIET GUARDIAN · 安静的守护", 11.5f, Color.argb(200, 156, 246, 246), true);
+        LinearLayout.LayoutParams ebp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        ebp.topMargin = dp(20);
+        hero.addView(eyebrow, ebp);
+
+        TextView name = tv("校园网自愈守护", 26f, C_ON_PRIMARY, true);
+        LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(MATCH, WRAP);
+        np.topMargin = dp(6);
+        hero.addView(name, np);
+
+        TextView tagline = tv("让连接，安静地一直在。", 15f, Color.argb(226, 255, 255, 255), false);
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        tp.topMargin = dp(8);
+        hero.addView(tagline, tp);
+
+        View rule = new View(this);
+        rule.setBackgroundColor(Color.argb(70, 255, 255, 255));
+        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(dp(32), Math.max(1, dp(2)));
+        rp.topMargin = dp(22);
+        hero.addView(rule, rp);
+
+        LinearLayout verRow = new LinearLayout(this);
+        verRow.setOrientation(LinearLayout.HORIZONTAL);
+        verRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView verLabel = tv("Campus Guard", 12.5f, Color.argb(185, 156, 246, 246), false);
+        verRow.addView(verLabel, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        verRow.addView(statusPill("版本 " + (version.isEmpty() ? "—" : "v" + version),
+                Color.argb(44, 255, 255, 255), C_ON_PRIMARY));
+        LinearLayout.LayoutParams vrp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        vrp.topMargin = dp(14);
+        hero.addView(verRow, vrp);
         contentHost.addView(hero, new LinearLayout.LayoutParams(MATCH, WRAP));
 
-        TextView desc = tv("自动探测校园网在线状态，断线时按门户协议认证或重连 Wi‑Fi 完成自愈；"
-                + "支持自助服务在线设备管理、统一身份认证验证码辅助登录与多学校扩展。",
-                13.5f, C_ON_SURFACE_VARIANT, false);
-        desc.setLineSpacing(dp(3), 1f);
-        LinearLayout.LayoutParams descLp = new LinearLayout.LayoutParams(MATCH, WRAP);
-        descLp.topMargin = dp(12);
-        descLp.leftMargin = dp(6);
-        descLp.rightMargin = dp(6);
-        contentHost.addView(desc, descLp);
+        // 故事
+        contentHost.addView(sectionTitle("我们的故事", "从一次掉线开始"));
+        LinearLayout story = card(22, 20);
+        TextView lead = tv("每一次掉线，都不该由你来反复点开浏览器、重新输入账号。",
+                15.5f, C_ON_SURFACE, true);
+        lead.setLineSpacing(dp(4), 1f);
+        story.addView(lead);
+        String[] paragraphs = {
+                "它始于一个很朴素的念头：校园网应该像空气一样自然存在，而不是每天需要照料的一件小事。",
+                "于是有了它——安静地守在后台，留意每一次连接，在断开的那一刻替你轻轻接好；登录、保活、重连，都在你不经意间完成。",
+                "不打扰，也不喧哗。你只管去上课、去开会、去听一首歌，剩下的交给它。"
+        };
+        for (String p : paragraphs) {
+            TextView para = tv(p, 13.5f, C_ON_SURFACE_VARIANT, false);
+            para.setLineSpacing(dp(4), 1f);
+            LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(MATCH, WRAP);
+            pp.topMargin = dp(12);
+            story.addView(para, pp);
+        }
+        contentHost.addView(story, new LinearLayout.LayoutParams(MATCH, WRAP));
 
-        contentHost.addView(sectionTitle("项目信息", "开源 · MIT"));
-        LinearLayout info = new LinearLayout(this);
-        info.setOrientation(LinearLayout.VERTICAL);
-        info.setBackground(roundRect(C_SURFACE_LOW, 24, 0, 0));
-        info.setPadding(dp(2), dp(4), dp(2), dp(4));
-        addKv(info, "当前版本", "v" + version, C_ON_SURFACE, true);
-        addKv(info, "构建号", code, C_ON_SURFACE, false);
-        addKv(info, "开源协议", "MIT License", C_ON_SURFACE, false);
-        addLinkRow(info, "项目仓库", "github.com/Alleyf/campus-guard", () -> openUrl(REPO_URL));
-        addLinkRow(info, "版本发布", "查看全部 Release", () -> openUrl(RELEASE_URL));
-        contentHost.addView(info, new LinearLayout.LayoutParams(MATCH, WRAP));
+        // 承诺
+        contentHost.addView(sectionTitle("我们坚持的三件事", "为安心而设计"));
+        LinearLayout promise = card(22, 0);
+        promise.addView(promiseRow(R.drawable.ic_bolt, C_PRIMARY, "无感自愈",
+                "断线或被门户拦截时自动恢复，不必再手动折腾"));
+        promise.addView(dividerRow());
+        promise.addView(promiseRow(R.drawable.ic_shield, C_ACCENT, "本机优先",
+                "账号与会话只留在这台设备，不经过任何第三方"));
+        promise.addView(dividerRow());
+        promise.addView(promiseRow(R.drawable.ic_devices, C_PRIMARY, "尽在掌握",
+                "在线设备与守护动态清晰呈现，随时可查可管"));
+        contentHost.addView(promise, new LinearLayout.LayoutParams(MATCH, WRAP));
 
-        contentHost.addView(sectionTitle("作者与致谢", "Made with Rust"));
-        LinearLayout author = new LinearLayout(this);
-        author.setOrientation(LinearLayout.VERTICAL);
-        author.setBackground(roundRect(C_SURFACE_LOW, 24, 0, 0));
-        author.setPadding(dp(2), dp(4), dp(2), dp(4));
-        addKv(author, "作者", "Alleyf / Campus Guard Contributors", C_ON_SURFACE, true);
-        addKv(author, "版权", "Copyright © 2026", C_ON_SURFACE_VARIANT, false);
-        addKv(author, "技术栈", "Rust 共享核心 · Material 3 · SwiftUI", C_ON_SURFACE_VARIANT, false);
-        addKv(author, "隐私", "账号与会话仅保存在本机", C_SUCCESS, false);
-        contentHost.addView(author, new LinearLayout.LayoutParams(MATCH, WRAP));
-
-        contentHost.addView(sectionTitle("检查更新", "GitHub Releases"));
-        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(MATCH, dp(52));
-        btnLp.leftMargin = dp(4);
-        btnLp.rightMargin = dp(4);
-        contentHost.addView(filledButton(checkingUpdate ? "正在检查…" : "检查更新",
-                R.drawable.ic_refresh, false, v -> checkUpdate()), btnLp);
+        // 版本与更新
+        contentHost.addView(sectionTitle("版本与更新", "保持更好的体验"));
+        LinearLayout upd = card(22, 18);
+        LinearLayout cur = new LinearLayout(this);
+        cur.setOrientation(LinearLayout.HORIZONTAL);
+        cur.setGravity(Gravity.CENTER_VERTICAL);
+        cur.addView(tv("当前版本", 14.5f, C_ON_SURFACE_VARIANT, false),
+                new LinearLayout.LayoutParams(0, WRAP, 1f));
+        TextView cv = tv(version.isEmpty() ? "—" : "v" + version, 14.5f, C_ON_SURFACE, true);
+        cv.setGravity(Gravity.END);
+        cur.addView(cv, new LinearLayout.LayoutParams(WRAP, WRAP));
+        upd.addView(cur);
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(MATCH, dp(50));
+        btnLp.topMargin = dp(16);
+        upd.addView(filledButton(checkingUpdate ? "正在检查新版本…" : "检查更新",
+                R.drawable.ic_refresh, true, v -> checkUpdate()), btnLp);
+        contentHost.addView(upd, new LinearLayout.LayoutParams(MATCH, WRAP));
 
         if (updateInfo.length() > 0) {
-            LinearLayout result = new LinearLayout(this);
-            result.setOrientation(LinearLayout.VERTICAL);
-            result.setPadding(dp(10), dp(6), dp(10), dp(6));
-            result.setBackground(roundRect(C_SURFACE_LOW, 20, 0, 0));
+            LinearLayout result = card(20, 18);
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(MATCH, WRAP);
             rlp.topMargin = dp(10);
             String error = updateInfo.optString("error", "");
             if (!error.isEmpty()) {
-                addKv(result, "检查结果", "检查失败：" + error, C_ERROR, true);
-                addLinkRow(result, "手动查看", "打开 GitHub Releases", () -> openUrl(RELEASE_URL));
+                result.addView(tv("暂时没能连上更新服务，请稍后再试。", 14f, C_ON_SURFACE, true));
+                TextView again = outlinedButton("重新检查", v -> checkUpdate());
+                LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(WRAP, dp(42));
+                alp.topMargin = dp(12);
+                result.addView(again, alp);
             } else {
                 boolean available = updateInfo.optBoolean("available", false);
                 String latest = updateInfo.optString("latest", "");
                 String url = updateInfo.optString("url", RELEASE_URL);
-                String apkUrl = updateInfo.optString("apk_url", "");
-                addKv(result, "检查结果",
-                        available ? "发现新版本 " + latest : "当前已是最新版本（" + latest + "）",
-                        available ? C_WARN : C_SUCCESS, true);
-                String notes = updateInfo.optString("notes", "").trim();
-                if (!notes.isEmpty()) {
-                    TextView nt = tv(notes.length() > 600 ? notes.substring(0, 600) + "…" : notes,
-                            12.5f, C_ON_SURFACE_VARIANT, false);
-                    nt.setPadding(dp(14), dp(6), dp(14), dp(8));
-                    result.addView(nt);
-                }
-                addLinkRow(result, "版本详情", "打开 Release 页面", () -> openUrl(url));
-                if (available && !apkUrl.isEmpty()) {
-                    addLinkRow(result, "下载安装包", "下载最新 Android APK", () -> openUrl(apkUrl));
+                result.addView(tv(available ? "有新版本可用 · " + latest : "已是最新版本，安心使用",
+                        15f, available ? C_ACCENT : C_SUCCESS, true));
+                if (available) {
+                    TextView sub = hintText("更新会带来更稳定的连接体验与细节打磨，点击即可前往获取。");
+                    LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(MATCH, WRAP);
+                    slp.topMargin = dp(6);
+                    result.addView(sub, slp);
+                    TextView go = outlinedButton("前往获取", v -> openUrl(url));
+                    LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(WRAP, dp(42));
+                    glp.topMargin = dp(12);
+                    result.addView(go, glp);
                 }
             }
             contentHost.addView(result, rlp);
         }
+
+        TextView footer = tv("© 2026 校园网自愈守护 · 为每一次稳定连接而作",
+                11.5f, C_ON_SURFACE_VARIANT, false);
+        footer.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        fp.topMargin = dp(24);
+        fp.bottomMargin = dp(6);
+        contentHost.addView(footer, fp);
+    }
+
+    private View promiseRow(int iconRes, int tint, String title, String subtitle) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(18), dp(14), dp(18), dp(14));
+        FrameLayout badge = new FrameLayout(this);
+        badge.setBackground(circle(tint == C_ACCENT ? C_ACCENT_SOFT : C_TINT_SOFT()));
+        badge.addView(icon(iconRes, 19, tint), new FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER));
+        row.addView(badge, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.addView(tv(title, 15f, C_ON_SURFACE, true));
+        TextView s = hintText(subtitle);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        slp.topMargin = dp(3);
+        body.addView(s, slp);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, WRAP, 1f);
+        blp.leftMargin = dp(12);
+        row.addView(body, blp);
+        return row;
+    }
+
+    private View dividerRow() {
+        View line = new View(this);
+        line.setBackgroundColor(C_BORDER);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, Math.max(1, dp(1)));
+        lp.leftMargin = dp(18);
+        lp.rightMargin = dp(18);
+        line.setLayoutParams(lp);
+        return line;
     }
 
     private void checkUpdate() {
@@ -2263,7 +2582,7 @@ public class MainActivity extends Activity {
                 updateInfo = finalResult;
                 renderContentOnly();
                 String err = finalResult.optString("error", "");
-                if (!err.isEmpty()) toast("检查更新失败：" + err);
+                if (!err.isEmpty()) toast("暂时没能连上更新服务，请稍后再试");
                 else toast(finalResult.optBoolean("available")
                         ? "发现新版本 " + finalResult.optString("latest")
                         : "当前已是最新版本");

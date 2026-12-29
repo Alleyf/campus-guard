@@ -27,6 +27,10 @@ private enum HIG {
     static let avatarBg = Color(red: 229 / 255, green: 229 / 255, blue: 234 / 255)
     static let avatarFg = Color(red: 58 / 255, green: 58 / 255, blue: 60 / 255)
     static let barBg = Color(red: 249 / 255, green: 249 / 255, blue: 249 / 255)
+    static let brand = Color(red: 0, green: 106 / 255, blue: 106 / 255)
+    static let brandSoft = Color(red: 156 / 255, green: 246 / 255, blue: 246 / 255)
+    static let gold = Color(red: 168 / 255, green: 118 / 255, blue: 62 / 255)
+    static let goldSoft = Color(red: 247 / 255, green: 239 / 255, blue: 229 / 255)
 }
 
 // MARK: - Models
@@ -44,13 +48,14 @@ private enum DeviceSortKey: String, CaseIterable {
 }
 
 private enum AppTab: Int, CaseIterable {
-    case overview, devices, config, logs, about
+    case overview, devices, config, service, logs, about
 
     var title: String {
         switch self {
         case .overview: return "总览"
         case .devices: return "设备"
-        case .config: return "配置"
+        case .config: return "门户"
+        case .service: return "自助"
         case .logs: return "日志"
         case .about: return "关于"
         }
@@ -60,7 +65,8 @@ private enum AppTab: Int, CaseIterable {
         switch self {
         case .overview: return "house"
         case .devices: return "desktopcomputer"
-        case .config: return "gearshape"
+        case .config: return "lock"
+        case .service: return "shield"
         case .logs: return "doc.text"
         case .about: return "info.circle"
         }
@@ -70,7 +76,8 @@ private enum AppTab: Int, CaseIterable {
         switch self {
         case .overview: return "house.fill"
         case .devices: return "desktopcomputer"
-        case .config: return "gearshape.fill"
+        case .config: return "lock.fill"
+        case .service: return "shield.fill"
         case .logs: return "doc.text.fill"
         case .about: return "info.circle.fill"
         }
@@ -265,6 +272,8 @@ struct ContentView: View {
             devicesPage
         case .config:
             configPage
+        case .service:
+            servicePage
         case .logs:
             logsPage
         case .about:
@@ -849,30 +858,36 @@ struct ContentView: View {
 
     private var configPage: some View {
         VStack(spacing: 0) {
-            largeTitle("配置")
-            sectionTitle("校园网账号", top: 2)
+            largeTitle("校园网门户")
+            footNote("填写校园网账号与认证入口，断线时将自动为你重新连接；配置与自助服务相互独立。")
+            sectionTitle("登录凭据", top: 2)
             accountFormCard
-            footNote("登录信息仅保存在本机应用沙盒，不会上传到任何服务器。")
+            footNote("账号与会话仅保存在本机，不会上传至任何服务器。")
             primaryButton("保存并登录") { login() }
+            sectionTitle("后台刷新")
+            backgroundCard
+        }
+    }
+
+    private var servicePage: some View {
+        VStack(spacing: 0) {
+            largeTitle("自助服务")
+            footNote("独立管理自助服务会话与统一身份认证，查看在线设备、改名或强制下线。")
+            sectionTitle("会话概览", top: 2)
+            selfServiceCard
             Button(action: { activeSheet = .importCookie }) {
                 Text("导入浏览器 Cookie…")
                     .font(.system(size: 16))
                     .foregroundColor(HIG.blue)
                     .frame(maxWidth: .infinity)
-                    .padding(.top, 13)
+                    .padding(.top, 12)
                     .padding(.bottom, 2)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
-            sectionTitle("自助服务")
-            selfServiceCard
-
             sectionTitle("统一身份认证 · 验证码辅助")
             captchaCard
-
-            sectionTitle("后台刷新")
-            backgroundCard
 
             sectionTitle("自愈验证")
             selfHealTestCard
@@ -1535,7 +1550,7 @@ struct ContentView: View {
                 self.updateInfo = info
                 let err = str(info["error"])
                 if !err.isEmpty {
-                    self.showToast("检查更新失败：" + err)
+                    self.showToast("暂时没能连上更新服务，请稍后再试")
                 } else if info["available"] as? Bool == true {
                     self.showToast("发现新版本 " + str(info["latest"]))
                 } else {
@@ -1549,114 +1564,175 @@ struct ContentView: View {
         VStack(spacing: 0) {
             largeTitle("关于")
 
-            VStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 0) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(HIG.blue.opacity(0.12))
-                        .frame(width: 58, height: 58)
-                    Image(systemName: "shield.fill")
-                        .font(.system(size: 28, weight: .semibold))
-                        .foregroundColor(HIG.blue)
+                    Circle().fill(Color.white.opacity(0.18))
+                        .frame(width: 56, height: 56)
+                    Image(systemName: "shield.checkered")
+                        .font(.system(size: 27, weight: .semibold))
+                        .foregroundColor(.white)
                 }
+                Text("A QUIET GUARDIAN · 安静的守护")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(HIG.brandSoft.opacity(0.85))
+                    .padding(.top, 20)
                 Text("校园网自愈守护")
-                    .font(.system(size: 21, weight: .bold))
+                    .font(.system(size: 26, weight: .bold))
+                    .foregroundColor(.white)
+                    .padding(.top, 6)
+                Text("让连接，安静地一直在。")
+                    .font(.system(size: 15))
+                    .foregroundColor(.white.opacity(0.9))
+                    .padding(.top, 8)
+                Rectangle()
+                    .fill(Color.white.opacity(0.28))
+                    .frame(width: 32, height: 2)
+                    .padding(.top, 22)
+                HStack {
+                    Text("Campus Guard")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(HIG.brandSoft.opacity(0.8))
+                    Spacer(minLength: 8)
+                    Text("版本 v\(appVersion)")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color.white.opacity(0.18))
+                        .clipShape(Capsule())
+                }
+                .padding(.top, 14)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(24)
+            .background(HIG.brand)
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+
+            sectionTitle("我们的故事", top: 4)
+            VStack(alignment: .leading, spacing: 12) {
+                Text("每一次掉线，都不该由你来反复点开浏览器、重新输入账号。")
+                    .font(.system(size: 15.5, weight: .semibold))
                     .foregroundColor(HIG.label)
-                Text("Campus Guard · v\(appVersion) (\(appBuild))")
-                    .font(.system(size: 13))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("它始于一个很朴素的念头：校园网应该像空气一样自然存在，而不是每天需要照料的一件小事。")
+                    .font(.system(size: 13.5))
                     .foregroundColor(HIG.secondary)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("于是有了它——安静地守在后台，留意每一次连接，在断开的那一刻替你轻轻接好；登录、保活、重连，都在你不经意间完成。")
+                    .font(.system(size: 13.5))
+                    .foregroundColor(HIG.secondary)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("不打扰，也不喧哗。你只管去上课、去开会、去听一首歌，剩下的交给它。")
+                    .font(.system(size: 13.5))
+                    .foregroundColor(HIG.secondary)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(20)
             .background(HIG.card)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
-            footNote("自动探测校园网在线状态，断线时按门户协议认证或重连 Wi‑Fi 完成自愈；支持自助服务在线设备管理、统一身份认证验证码辅助登录与多学校扩展。")
-
-            sectionTitle("项目信息")
+            sectionTitle("我们坚持的三件事")
             VStack(spacing: 0) {
-                kvRow("当前版本", "v\(appVersion)", first: true, valueColor: HIG.label, mono: true)
-                kvRow("构建号", appBuild, first: false, mono: true)
-                kvRow("开源协议", "MIT License", first: false)
-                aboutLinkRow("项目仓库", "github.com/Alleyf/campus-guard", url: Self.repoURL)
-                aboutLinkRow("版本发布", "查看全部 Release", url: Self.releaseURL)
+                aboutPromiseRow("bolt.horizontal.circle", tint: HIG.brand,
+                                title: "无感自愈", sub: "断线或被门户拦截时自动恢复，不必再手动折腾")
+                rowDivider(inset: 18)
+                aboutPromiseRow("hand.raised", tint: HIG.gold,
+                                title: "本机优先", sub: "账号与会话只留在这台设备，不经过任何第三方")
+                rowDivider(inset: 18)
+                aboutPromiseRow("desktopcomputer", tint: HIG.brand,
+                                title: "尽在掌握", sub: "在线设备与守护动态清晰呈现，随时可查可管")
             }
             .background(HIG.card)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
-            sectionTitle("作者与致谢")
-            VStack(spacing: 0) {
-                kvRow("作者", "Alleyf / Campus Guard Contributors", first: true, valueColor: HIG.label)
-                kvRow("版权", "Copyright © 2026", first: false)
-                kvRow("技术栈", "Rust 共享核心 · SwiftUI", first: false)
-                kvRow("隐私", "账号与会话仅保存在本机", first: false, valueColor: HIG.green)
+            sectionTitle("版本与更新")
+            VStack(spacing: 16) {
+                HStack {
+                    Text("当前版本")
+                        .font(.system(size: 14.5))
+                        .foregroundColor(HIG.secondary)
+                    Spacer(minLength: 8)
+                    Text("v\(appVersion)")
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundColor(HIG.label)
+                }
+                primaryButton(checkingUpdate ? "正在检查新版本…" : "检查更新") { checkUpdate() }
             }
+            .padding(18)
             .background(HIG.card)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-
-            sectionTitle("检查更新")
-            primaryButton(checkingUpdate ? "正在检查…" : "检查更新") { checkUpdate() }
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
             if !updateInfo.isEmpty {
                 let err = str(updateInfo["error"])
                 let available = updateInfo["available"] as? Bool == true
                 let latest = str(updateInfo["latest"])
                 let url = str(updateInfo["url"])
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 10) {
                     if !err.isEmpty {
-                        Text("检查失败：\(err)")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundColor(HIG.red)
-                        aboutResultLink("手动查看 GitHub Releases", url: Self.releaseURL)
+                        Text("暂时没能连上更新服务，请稍后再试。")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(HIG.label)
+                        Button(action: { checkUpdate() }) {
+                            Text("重新检查")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundColor(HIG.brand)
+                        }
+                        .buttonStyle(.plain)
                     } else {
-                        Text(available ? "发现新版本 \(latest)" : "当前已是最新版本（\(latest)）")
+                        Text(available ? "有新版本可用 · \(latest)" : "已是最新版本，安心使用")
                             .font(.system(size: 15, weight: .semibold))
-                            .foregroundColor(available ? HIG.orange : HIG.green)
-                        let notes = str(updateInfo["notes"])
-                        if !notes.isEmpty {
-                            Text(notes.count > 400 ? String(notes.prefix(400)) + "…" : notes)
+                            .foregroundColor(available ? HIG.gold : HIG.logOK)
+                        if available {
+                            Text("更新会带来更稳定的连接体验与细节打磨，点击即可前往获取。")
                                 .font(.system(size: 12.5))
                                 .foregroundColor(HIG.secondary)
-                                .lineLimit(6)
+                            aboutResultLink("前往获取", url: url.isEmpty ? Self.releaseURL : url)
                         }
-                        aboutResultLink("打开 Release 页面", url: url.isEmpty ? Self.releaseURL : url)
-                        let asset = str(updateInfo["asset_url"])
-                        if available && !asset.isEmpty {
-                            aboutResultLink("下载最新 iOS IPA", url: asset)
-                        }
-                        footNote("iOS 需使用自己的 Apple ID 对 IPA 自签后安装。")
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
+                .padding(18)
                 .background(HIG.card)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .padding(.top, 10)
             }
+
+            Text("© 2026 校园网自愈守护 · 为每一次稳定连接而作")
+                .font(.system(size: 11.5))
+                .foregroundColor(HIG.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 24)
+                .padding(.bottom, 6)
         }
     }
 
-    private func aboutLinkRow(_ key: String, _ value: String, url: String) -> some View {
-        Button(action: { openLink(url) }) {
-            HStack(spacing: 12) {
-                Text(key)
-                    .font(.system(size: 17))
-                    .foregroundColor(HIG.label)
-                Spacer(minLength: 8)
-                Text(value)
-                    .font(.system(size: 14))
-                    .foregroundColor(HIG.blue)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(HIG.tertiary)
+    private func aboutPromiseRow(_ icon: String, tint: Color, title: String, sub: String) -> some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle().fill(tint.opacity(0.12))
+                    .frame(width: 38, height: 38)
+                Image(systemName: icon)
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundColor(tint)
             }
-            .padding(.horizontal, 16)
-            .frame(minHeight: 48)
-            .contentShape(Rectangle())
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(HIG.label)
+                Text(sub)
+                    .font(.system(size: 12.5))
+                    .foregroundColor(HIG.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
         }
-        .buttonStyle(.plain)
-        .overlay(alignment: .top) { rowDivider(inset: 16) }
+        .padding(.horizontal, 18)
+        .frame(minHeight: 66)
+        .contentShape(Rectangle())
     }
 
     private func aboutResultLink(_ title: String, url: String) -> some View {
@@ -1677,7 +1753,7 @@ struct ContentView: View {
     private var importCookieSheet: some View {
         NavigationView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("粘贴浏览器中自助服务（userself）的 Cookie，需包含 JSESSIONID。也可在「配置 → 统一身份认证」中通过图形验证码登录自动写入。")
+                Text("粘贴浏览器中自助服务（userself）的 Cookie，需包含 JSESSIONID。也可在「自助 → 统一身份认证」中通过图形验证码登录自动写入。")
                     .font(.system(size: 13))
                     .foregroundColor(HIG.secondary)
                     .lineSpacing(2)
