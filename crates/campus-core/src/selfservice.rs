@@ -15,6 +15,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const FAIL_COOLDOWN: Duration = Duration::from_secs(900);
 const AUTO_FAIL_COOLDOWN: Duration = Duration::from_secs(60);
 const SESSION_TTL: Duration = Duration::from_secs(1200);
+/// 跨进程重启后，超过 30 分钟未验证的已保存 Cookie 视为「待验证」，不再冒充「已导入」
+const SESSION_STALE_AFTER: u64 = 30 * 60;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_BODY: usize = 256 * 1024;
 
@@ -34,6 +36,10 @@ struct SamSession {
 }
 
 static SESSION: Mutex<Option<SamSession>> = Mutex::new(None);
+/// 最近一次会话校验成功记录（配置指纹, UTC 秒），用于跨进程持久化同步时间
+static LAST_VERIFIED: Mutex<Option<(String, u64)>> = Mutex::new(None);
+/// 最近一次 Cookie 校验失败原因（配置指纹, 原因），仅会话过期/未登录时写入
+static LAST_COOKIE_ERROR: Mutex<Option<(String, String)>> = Mutex::new(None);
 
 /// 需要在 UI 中展示的会话来源，便于判断是否需要配置凭据
 pub fn session_status() -> String {
@@ -44,8 +50,139 @@ pub fn session_status() -> String {
         .unwrap_or_default()
 }
 
+/// 面向三端界面的真实会话状态；「配置里有 Cookie」不等于「会话仍有效」
+#[derive(Clone, Debug, Serialize)]
+pub struct SessionState {
+    pub status: &'static str,
+    pub label: String,
+    pub detail: String,
+    pub source: String,
+    pub last_sync: u64,
+    pub expired: bool,
+}
+
+pub fn session_state(cfg: &Config) -> SessionState {
+    let now = crate::history::now_epoch();
+    let has_cookie = !cfg.self_service_cookie.trim().is_empty();
+    if !has_cookie {
+        return SessionState {
+            status: "empty",
+            label: "未导入".into(),
+            detail: "导入浏览器 Cookie，或使用统一身份认证图形验证码登录".into(),
+            source: String::new(),
+            last_sync: 0,
+            expired: false,
+        };
+    }
+    if cfg.self_service_session_expired {
+        return SessionState {
+            status: "expired",
+            label: "会话已过期".into(),
+            detail: "自助服务会话已失效，请重新导入浏览器 Cookie 或用图形验证码登录".into(),
+            source: String::new(),
+            last_sync: cfg.self_service_session_at,
+            expired: true,
+        };
+    }
+    let fp = credential_fingerprint(cfg);
+    let active = SESSION.lock().ok().and_then(|g| {
+        g.as_ref()
+            .filter(|s| s.fingerprint == fp && s.obtained.elapsed() < SESSION_TTL)
+            .map(|s| s.source.to_string())
+    });
+    if let Some(source) = active {
+        let last_sync = if cfg.self_service_session_at > 0 {
+            cfg.self_service_session_at
+        } else {
+            now
+        };
+        return SessionState {
+            status: "active",
+            label: "已验证".into(),
+            detail: format!("当前会话来源：{source}"),
+            source,
+            last_sync,
+            expired: false,
+        };
+    }
+    if cfg.self_service_session_at == 0
+        || now.saturating_sub(cfg.self_service_session_at) > SESSION_STALE_AFTER
+    {
+        return SessionState {
+            status: "stale",
+            label: "待验证".into(),
+            detail: "已保存的会话超过 30 分钟未校验，刷新设备时将自动验证有效性".into(),
+            source: String::new(),
+            last_sync: cfg.self_service_session_at,
+            expired: false,
+        };
+    }
+    SessionState {
+        status: "saved",
+        label: "已导入".into(),
+        detail: "会话将在访问自助服务时校验有效性".into(),
+        source: String::new(),
+        last_sync: cfg.self_service_session_at,
+        expired: false,
+    }
+}
+
+/// 将会话校验结果同步回配置，供下次启动后 UI 与错误提示继续使用
+pub fn sync_session_meta(cfg: &mut Config) -> bool {
+    let fp = credential_fingerprint(cfg);
+    if cfg.self_service_cookie.trim().is_empty() {
+        let changed = cfg.self_service_session_at != 0 || cfg.self_service_session_expired;
+        cfg.self_service_session_at = 0;
+        cfg.self_service_session_expired = false;
+        if changed {
+            let _ = cfg.save();
+        }
+        return changed;
+    }
+    let mut changed = false;
+    if let Ok(guard) = LAST_VERIFIED.lock() {
+        if let Some((vfp, at)) = guard.as_ref() {
+            if vfp == &fp && *at > cfg.self_service_session_at {
+                cfg.self_service_session_at = *at;
+                cfg.self_service_session_expired = false;
+                changed = true;
+            }
+        }
+    }
+    if let Ok(guard) = LAST_COOKIE_ERROR.lock() {
+        if let Some((efp, _)) = guard.as_ref() {
+            if efp == &fp && !cfg.self_service_session_expired {
+                cfg.self_service_session_expired = true;
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        let _ = cfg.save();
+    }
+    changed
+}
+
+fn mark_verified(cfg: &Config) {
+    if let Ok(mut g) = LAST_VERIFIED.lock() {
+        *g = Some((credential_fingerprint(cfg), crate::history::now_epoch()));
+    }
+    if let Ok(mut g) = LAST_COOKIE_ERROR.lock() {
+        *g = None;
+    }
+}
+
+fn mark_cookie_error(cfg: &Config, reason: String) {
+    if let Ok(mut g) = LAST_COOKIE_ERROR.lock() {
+        *g = Some((credential_fingerprint(cfg), reason));
+    }
+}
+
 fn clear_session() {
     if let Ok(mut g) = SESSION.lock() {
+        *g = None;
+    }
+    if let Ok(mut g) = LAST_COOKIE_ERROR.lock() {
         *g = None;
     }
 }
@@ -913,9 +1050,11 @@ pub fn login_cas_with_code_and_pwd(
             }
         }
     };
-    let html = device_page(cfg, &session)?;
+    let html = device_page(cfg, &session).map_err(PageError::into_message)?;
     let count = parse_devices(&html).len();
     cfg.self_service_cookie = session.cookie.clone();
+    cfg.self_service_session_at = crate::history::now_epoch();
+    cfg.self_service_session_expired = false;
     cfg.self_service_password.clear(); // 会话已可用，不再用密码自动试探，避免锁定
     cfg.save().map_err(|e| format!("保存会话失败：{e}"))?;
     if let Ok(mut g) = SESSION.lock() {
@@ -1146,8 +1285,22 @@ fn ajax_url(cfg: &Config, method: &str) -> String {
     format!("{}module/userself/web/userself_ajax.jsf?methodName={method}", self_base(cfg))
 }
 
+/// 设备页错误分类：区分「会话过期/未登录」与「网络异常」，避免把断网误报成 Cookie 过期
+enum PageError {
+    Expired(String),
+    Other(String),
+}
+
+impl PageError {
+    fn into_message(self) -> String {
+        match self {
+            PageError::Expired(m) | PageError::Other(m) => m,
+        }
+    }
+}
+
 /// 用会话 Cookie 拉取设备页 HTML，并校验会话确实绑定到账号
-fn device_page(cfg: &Config, session: &SamSession) -> Result<String, String> {
+fn device_page(cfg: &Config, session: &SamSession) -> Result<String, PageError> {
     let r = req(
         &device_url(cfg),
         "GET",
@@ -1156,10 +1309,18 @@ fn device_page(cfg: &Config, session: &SamSession) -> Result<String, String> {
             ("Cookie", &session.cookie),
             ("Referer", &format!("{}module/scgroup/web/", self_base(cfg))),
         ],
-    )?;
+    )
+    .map_err(|e| PageError::Other(format!("无法连接自助服务：{e}")))?;
     let html = decode_gbk(&r.body);
-    if !html.contains("id=\"userId\"") || html.contains("value=\"guest\"") {
-        return Err("自助服务会话未登录或已过期".into());
+    if !html.contains("id=\"userId\"")
+        || html.contains("value=\"guest\"")
+        || html.contains("login_self_hk.jsf")
+    {
+        return Err(PageError::Expired(format!(
+            "自助服务会话已过期或未登录（{}）；请从 {} 页面重新复制 Cookie，或用图形验证码登录",
+            diag_resp(&r),
+            host_of(&self_base(cfg)),
+        )));
     }
     Ok(html)
 }
@@ -1169,6 +1330,7 @@ fn make_session(cfg: &Config, cookie: String, source: &'static str) -> Result<Sa
     if cookie.is_empty() {
         return Err("未获得自助服务会话凭证".into());
     }
+    let from_saved = cookie == cfg.self_service_cookie.trim().trim_end_matches(';').trim();
     let probe = SamSession {
         cookie,
         user_id: String::new(),
@@ -1176,11 +1338,24 @@ fn make_session(cfg: &Config, cookie: String, source: &'static str) -> Result<Sa
         obtained: Instant::now(),
         fingerprint: credential_fingerprint(cfg),
     };
-    let html = device_page(cfg, &probe)?;
+    let html = device_page(cfg, &probe).map_err(|e| match e {
+        PageError::Expired(m) => {
+            if from_saved {
+                mark_cookie_error(cfg, m.clone());
+            }
+            m
+        }
+        PageError::Other(m) => m,
+    })?;
     let user_id = hidden_by_id(&html, "userId");
     if user_id.is_empty() || user_id == "guest" {
-        return Err("自助服务会话未绑定到账号".into());
+        let msg = "自助服务会话未绑定到账号，请重新导入浏览器 Cookie 或用图形验证码登录".to_string();
+        if from_saved {
+            mark_cookie_error(cfg, msg.clone());
+        }
+        return Err(msg);
     }
+    mark_verified(cfg);
     Ok(SamSession { user_id, ..probe })
 }
 
@@ -1194,9 +1369,8 @@ fn ensure_session(cfg: &Config) -> Result<SamSession, String> {
             }
         }
     }
-    if let Some(left) = cooldown_remaining() {
-        return Err(format!("自助服务登录处于防锁定冷却，{left} 秒后可重试"));
-    }
+    // 先校验已保存的浏览器会话：即使处于密码登录防锁定冷却，有效 Cookie 仍应直接可用
+    let mut cookie_error = None;
     if !cfg.self_service_cookie.trim().is_empty() {
         match make_session(cfg, cfg.self_service_cookie.clone(), "浏览器会话导入") {
             Ok(s) => {
@@ -1206,10 +1380,17 @@ fn ensure_session(cfg: &Config) -> Result<SamSession, String> {
                 }
                 return Ok(s);
             }
-            Err(e) => {
-                let _ = e; // Cookie 失效时回退密码登录（若有）
-            }
+            Err(e) => cookie_error = Some(e),
         }
+    }
+    let with_cookie_hint = |fallback: String| match &cookie_error {
+        Some(ce) if ce.contains("已过期") || ce.contains("未登录") || ce.contains("未绑定") => {
+            format!("已保存的自助服务 Cookie 已失效（{ce}）；{fallback}")
+        }
+        _ => fallback,
+    };
+    if let Some(left) = cooldown_remaining() {
+        return Err(with_cookie_hint(format!("自助服务登录处于防锁定冷却，{left} 秒后可重试")));
     }
     if cfg.self_service_password.trim().is_empty() {
         // 未单独配置凭据时，默认沿用门户账号与门户密码尝试一次自助服务（SAM）登录。
@@ -1251,12 +1432,13 @@ fn ensure_session(cfg: &Config) -> Result<SamSession, String> {
             if let Ok(mut g) = AUTO_PORTAL_FAIL_AT.lock() {
                 *g = Some(Instant::now());
             }
-            return Err(
-                "门户密码未通过自助服务校验：该校统一身份认证密码可能与校园网密码不同，请在设置中填写统一身份认证密码、导入浏览器 Cookie，或用验证码登录一次"
-                    .into(),
-            );
+            return Err(with_cookie_hint(
+                "门户密码未通过自助服务校验：该校统一身份认证密码可能与校园网密码不同，请重新导入自助服务 Cookie、填写统一身份认证密码，或用验证码登录一次".into(),
+            ));
         }
-        return Err("未配置自助服务密码或浏览器会话，无法连接自助服务".into());
+        return Err(with_cookie_hint(
+            "未配置自助服务密码或有效浏览器会话，无法连接自助服务；请重新导入 Cookie 或用图形验证码登录".into(),
+        ));
     }
     let base = self_base(cfg);
     let user = if cfg.self_service_username.trim().is_empty() {
@@ -1284,27 +1466,66 @@ fn ensure_session(cfg: &Config) -> Result<SamSession, String> {
     }
     clear_session();
     record_failure(&last);
-    Err(last)
+    Err(with_cookie_hint(last))
+}
+
+/// 清洗浏览器复制的 Cookie：剥离 `Cookie:` 前缀、换行与 Set-Cookie 属性，只保留键值对
+pub fn sanitize_cookie(raw: &str) -> Result<String, String> {
+    let mut s = raw.trim();
+    if s.len() >= 7 && s[..7].eq_ignore_ascii_case("Cookie:") {
+        s = s[7..].trim();
+    }
+    let mut pairs = Vec::new();
+    // 浏览器复制时可能在 ; 或属性后换行，按分号与空白切词以兼容各种粘贴格式
+    for part in s.split(|c: char| c == ';' || c.is_whitespace()) {
+        let part = part.trim();
+        let Some((k, v)) = part.split_once('=') else { continue };
+        let k = k.trim();
+        if k.is_empty() {
+            continue;
+        }
+        let lower = k.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "path" | "domain" | "expires" | "max-age" | "httponly" | "secure"
+                | "samesite" | "priority" | "version" | "comment"
+        ) {
+            continue;
+        }
+        let v = v.trim().trim_matches('"');
+        if !v.is_empty() {
+            pairs.push(format!("{k}={v}"));
+        }
+    }
+    if pairs.is_empty() {
+        return Err("Cookie 为空或格式不正确，请从浏览器请求头复制完整 Cookie".into());
+    }
+    if !pairs.iter().any(|p| {
+        p.split_once('=')
+            .map(|(k, _)| k.eq_ignore_ascii_case("JSESSIONID"))
+            .unwrap_or(false)
+    }) {
+        return Err(
+            "未找到 JSESSIONID：请从自助服务（userself）已登录页面重新复制请求 Cookie，或用图形验证码登录"
+                .into(),
+        );
+    }
+    Ok(pairs.join("; "))
 }
 
 /// 验证并导入浏览器已登录会话的 Cookie（如 JSESSIONID=...），成功后持久化到配置
 pub fn import_cookie(cfg: &mut Config, cookie: &str) -> Result<usize, String> {
-    let cleaned = cookie
-        .trim()
-        .trim_start_matches("Cookie:")
-        .trim()
-        .trim_end_matches(';')
-        .trim()
-        .to_string();
-    if cleaned.is_empty() {
-        return Err("Cookie 为空，请从浏览器请求头复制".into());
-    }
-    let s = make_session(cfg, cleaned.clone(), "浏览器会话导入")?;
-    let html = device_page(cfg, &s)?;
+    let cleaned = sanitize_cookie(cookie)?;
+    let s = make_session(cfg, cleaned.clone(), "浏览器会话导入")
+        .map_err(|e| format!("Cookie 未通过自助服务校验：{e}"))?;
+    let html = device_page(cfg, &s).map_err(PageError::into_message)?;
     let count = parse_devices(&html).len();
     cfg.self_service_cookie = cleaned;
+    cfg.self_service_session_at = crate::history::now_epoch();
+    cfg.self_service_session_expired = false;
     cfg.save().map_err(|e| format!("保存会话 Cookie 失败：{e}"))?;
     clear_failure();
+    mark_verified(cfg);
     if let Ok(mut g) = SESSION.lock() {
         *g = Some(s);
     }
@@ -1381,7 +1602,7 @@ pub fn device_action(cfg: &Config, action: &DeviceAction) -> Result<String, Stri
 /// 查询在线设备清单：支持浏览器会话导入或自助服务密码，失败后冷却 15 分钟
 pub fn fetch_devices(cfg: &Config) -> Result<Vec<OnlineDevice>, String> {
     let session = ensure_session(cfg)?;
-    let html = device_page(cfg, &session)?;
+    let html = device_page(cfg, &session).map_err(PageError::into_message)?;
     clear_failure();
     Ok(parse_devices(&html))
 }
@@ -1407,7 +1628,7 @@ pub fn online_account_from_selfservice(
     local_ip: &str,
 ) -> Result<net::AccountInfo, String> {
     let session = ensure_session(cfg)?;
-    let html = device_page(cfg, &session)?;
+    let html = device_page(cfg, &session).map_err(PageError::into_message)?;
     clear_failure();
     let devices = parse_devices(&html);
     let current = devices.iter().find(|d| device_matches_ip(d, local_ip));
@@ -1643,5 +1864,77 @@ mod tests {
         assert_eq!(cooldown_remaining(), None);
         clear_failure();
         assert!(!auto_portal_cooling());
+    }
+
+    #[test]
+    fn sanitize_cookie_strips_attributes_and_requires_jsessionid() {
+        let raw = "Cookie: JSESSIONID=ABC123; Path=/selfservice; HttpOnly\r\n BIGipServerpool=123";
+        assert_eq!(
+            sanitize_cookie(raw).unwrap(),
+            "JSESSIONID=ABC123; BIGipServerpool=123"
+        );
+        assert!(sanitize_cookie("Path=/; HttpOnly").is_err());
+        assert!(sanitize_cookie("   ").is_err());
+    }
+
+    #[test]
+    fn session_state_reflects_expiry_and_stale_cookie() {
+        let mut cfg = Config::default();
+        assert_eq!(session_state(&cfg).status, "empty");
+        cfg.self_service_cookie = "JSESSIONID=ABC123".into();
+        cfg.self_service_session_at = crate::history::now_epoch();
+        assert_eq!(session_state(&cfg).status, "saved");
+        cfg.self_service_session_at = crate::history::now_epoch() - SESSION_STALE_AFTER - 10;
+        assert_eq!(session_state(&cfg).status, "stale");
+        cfg.self_service_session_expired = true;
+        let st = session_state(&cfg);
+        assert_eq!(st.status, "expired");
+        assert!(st.expired);
+        assert!(st.detail.contains("重新导入"));
+    }
+
+    #[test]
+    fn page_error_distinguishes_expiry_from_transport() {
+        let expired = PageError::Expired("自助服务会话已过期或未登录".into()).into_message();
+        assert!(expired.contains("已过期"));
+        let other = PageError::Other("无法连接自助服务：超时".into()).into_message();
+        assert!(!other.contains("已过期"));
+    }
+
+    #[test]
+    fn expired_cookie_marks_session_expired_and_reports_actionable_error() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        crate::config::set_data_dir_override(
+            std::env::temp_dir().join(format!("cg-selfservice-test-{}", crate::history::now_epoch())),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let t = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf);
+            let body = b"<html><form action='login_self_hk.jsf'></form></html>";
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = s.write_all(head.as_bytes());
+            let _ = s.write_all(body);
+            let _ = s.flush();
+        });
+        let mut cfg = Config::default();
+        cfg.self_service_url = format!("http://{addr}/selfservice/");
+        cfg.self_service_cookie = "JSESSIONID=EXPIRED".into();
+        cfg.self_service_session_at = crate::history::now_epoch();
+        clear_session();
+        let err = make_session(&cfg, cfg.self_service_cookie.clone(), "浏览器会话导入").unwrap_err();
+        t.join().unwrap();
+        assert!(err.contains("已过期"), "{err}");
+        assert!(err.contains(&format!("http://{addr}")), "{err}");
+        assert!(sync_session_meta(&mut cfg));
+        assert!(cfg.self_service_session_expired);
+        assert_eq!(session_state(&cfg).status, "expired");
+        clear_session();
     }
 }

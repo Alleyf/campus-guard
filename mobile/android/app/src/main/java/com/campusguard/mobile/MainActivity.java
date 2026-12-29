@@ -155,6 +155,7 @@ public class MainActivity extends Activity {
     private String captchaMsg = "";
 
     private String lastDeviceSync = "";
+    private String lastImportError = "";
     private boolean autoDeviceLoadTried = false;
 
     // 总览页动态统计与倒计时
@@ -1679,13 +1680,40 @@ public class MainActivity extends Activity {
                 "独立管理自助服务会话与统一身份认证，查看在线设备、改名或强制下线。"),
                 new LinearLayout.LayoutParams(MATCH, WRAP));
 
-        contentHost.addView(sectionTitle("会话概览", hasCookie ? "已连接" : "待导入"));
+        JSONObject ss = snapshot != null ? snapshot.optJSONObject("selfservice_session") : null;
+        String ssStatus = ss != null ? ss.optString("status", "") : "";
+        String ssLabel = ss != null ? ss.optString("label", "") : "";
+        String ssDetail = ss != null ? ss.optString("detail", "") : "";
+        boolean ssExpired = "expired".equals(ssStatus);
+        boolean ssStale = "stale".equals(ssStatus);
+        int ssColor = ("active".equals(ssStatus) || "saved".equals(ssStatus)) ? C_SUCCESS
+                : ((ssExpired || ssStale) ? C_WARN : C_ON_SURFACE_VARIANT);
+        if (ssLabel.isEmpty()) ssLabel = hasCookie ? "已导入" : "未导入";
+        long ssAt = ss != null ? ss.optLong("last_sync", 0L) : 0L;
+        String syncText = ssAt > 0
+                ? new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date(ssAt * 1000L))
+                : (lastDeviceSync.isEmpty() ? "尚未同步" : lastDeviceSync);
+
+        contentHost.addView(sectionTitle("会话概览",
+                ssExpired ? "会话已过期" : (ssStale ? "待验证" : (hasCookie ? "已连接" : "待导入"))));
         LinearLayout status = card(22, 0);
         long cooldown = snapshot != null ? snapshot.optLong("cooldown_remaining_sec", 0L) : 0L;
-        addKv(status, "会话状态", sessionValue(), sessionColor(), true);
-        addKv(status, "上次同步", lastDeviceSync.isEmpty() ? "尚未同步" : lastDeviceSync, C_ON_SURFACE, true);
+        addKv(status, "门户会话", sessionValue(), sessionColor(), true);
+        addKv(status, "自助服务会话", ssLabel, ssColor, true);
+        addKv(status, "上次同步", syncText, C_ON_SURFACE, true);
         addKv(status, "操作冷却", cooldown > 0 ? cooldown + " 秒" : "无", cooldown > 0 ? C_WARN : C_ON_SURFACE, true);
-        addKv(status, "浏览器会话", hasCookie ? "已导入" : "未导入", hasCookie ? C_SUCCESS : C_ON_SURFACE_VARIANT, true);
+        if ((ssExpired || ssStale) && !ssDetail.isEmpty()) {
+            TextView hint = hintText(ssDetail);
+            hint.setTextColor(ssExpired ? C_ERROR : C_WARN);
+            hint.setPadding(dp(16), dp(10), dp(16), dp(10));
+            status.addView(hint, new LinearLayout.LayoutParams(MATCH, WRAP));
+        }
+        if (!lastImportError.isEmpty()) {
+            TextView impErr = hintText("导入失败：" + lastImportError);
+            impErr.setTextColor(C_ERROR);
+            impErr.setPadding(dp(16), dp(6), dp(16), dp(10));
+            status.addView(impErr, new LinearLayout.LayoutParams(MATCH, WRAP));
+        }
         View sd = new View(this);
         sd.setBackgroundColor(C_BORDER);
         LinearLayout.LayoutParams sdlp = new LinearLayout.LayoutParams(MATCH, Math.max(1, dp(1)));
@@ -2552,6 +2580,8 @@ public class MainActivity extends Activity {
     }
 
     private void importCookieFrom(String cookie) {
+        lastImportError = "";
+        toast("正在验证自助服务 Cookie…");
         JSONObject p = new JSONObject();
         try {
             p.put("cookie", cookie == null ? "" : cookie.trim());
@@ -2559,6 +2589,7 @@ public class MainActivity extends Activity {
         runAsync(x -> Core.call("import_cookie", x), p.toString(), resp -> {
             if (resp.optBoolean("ok")) {
                 JSONObject data = resp.optJSONObject("data");
+                int count = data != null ? data.optInt("imported", 0) : 0;
                 JSONObject cfg = data != null ? data.optJSONObject("config") : null;
                 if (cfg != null) {
                     dCookie = cfg.optString("self_service_cookie", dCookie);
@@ -2566,21 +2597,23 @@ public class MainActivity extends Activity {
                     if (s != null) {
                         try { s.put("self_service_cookie", dCookie); } catch (Exception ignored) {}
                     }
-                    toast("Cookie 已导入");
-                } else {
-                    toast("Cookie 已导入");
                 }
+                toast("Cookie 已导入，已同步 " + count + " 台设备");
                 renderAll();
                 loadDevices(true);
             } else {
+                String err = resp.optString("error", "");
+                lastImportError = err.isEmpty() ? "Cookie 未通过自助服务校验" : err;
                 toastError(resp);
+                renderAll();
             }
         });
     }
 
     private void showImportDialog() {
-        inputDialog("导入浏览器 Cookie",
-                "登录自助服务后，从浏览器开发者工具复制 Cookie（含 JSESSIONID）",
+        String desc = "登录自助服务后，从浏览器开发者工具复制 Cookie（含 JSESSIONID）";
+        if (!lastImportError.isEmpty()) desc += "\n\n上次导入失败：" + lastImportError;
+        inputDialog("导入浏览器 Cookie", desc,
                 dCookie, "粘贴 JSESSIONID=...", true, "导入", this::importCookieFrom);
     }
 
@@ -2623,6 +2656,7 @@ public class MainActivity extends Activity {
         runAsync(x -> Core.call("captcha_login", x), p.toString(), resp -> {
             if (resp.optBoolean("ok")) {
                 captchaMsg = "登录成功";
+                lastImportError = "";
                 dCaptcha = "";
                 dCasPwd = "";
                 JSONObject data = resp.optJSONObject("data");

@@ -55,6 +55,12 @@ pub struct Config {
     /// 从已登录浏览器导入的自助服务会话 Cookie（如 JSESSIONID=...），优先于密码登录
     #[serde(default)]
     pub self_service_cookie: String,
+    /// 最近一次自助服务会话验证成功的 UTC 秒级时间戳；跨进程重启后用于判断是否可能过期
+    #[serde(default)]
+    pub self_service_session_at: u64,
+    /// 上次校验发现已保存的浏览器会话已过期/失效，界面需提示重新导入而非显示「已导入」
+    #[serde(default)]
+    pub self_service_session_expired: bool,
     #[serde(default = "default_device_refresh_sec")]
     pub device_refresh_sec: u64,
     pub log_limit: usize,
@@ -136,6 +142,8 @@ impl Default for Config {
             self_service_username: String::new(),
             self_service_password: String::new(),
             self_service_cookie: String::new(),
+            self_service_session_at: 0,
+            self_service_session_expired: false,
             device_refresh_sec: 120,
             log_limit: 400,
             appearance: 0,
@@ -282,6 +290,10 @@ impl Config {
         self.portal_url = s.portal_url.clone();
         self.check_targets = s.check_targets.clone();
         self.online_marker = s.online_marker.clone();
+        // 自助服务会话绑定原学校域名，切换学校后必须清空，避免误用旧校 Cookie
+        self.self_service_cookie.clear();
+        self.self_service_session_at = 0;
+        self.self_service_session_expired = false;
         true
     }
 

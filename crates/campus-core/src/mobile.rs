@@ -349,6 +349,7 @@ impl MobileCore {
             },
             "schools": schools::load_all(),
             "cooldown_remaining_sec": selfservice::cooldown_remaining(),
+            "selfservice_session": selfservice::session_state(&self.cfg),
             "probe_interval_sec": 15,
             "account_at_unix": account_unix,
             "max_leaving_secs": account_ref.map(|a| a.max_leaving_secs).unwrap_or(0),
@@ -874,6 +875,7 @@ impl MobileCore {
 
     /// 统一入口：所有方法返回 `{"ok":true,"data":...}` 或 `{"ok":false,"error":"..."}`
     pub fn call(&mut self, method: &str, payload: &str) -> String {
+        selfservice::sync_session_meta(&mut self.cfg);
         let log_before = self.state.logs.last().cloned();
         let len_before = self.state.logs.len();
         let value: Value = if payload.trim().is_empty() { Value::Object(Default::default()) } else {
@@ -988,6 +990,7 @@ impl MobileCore {
             }
             _ => Err(format!("未知方法：{method}")),
         };
+        selfservice::sync_session_meta(&mut self.cfg);
         match result {
             Ok(data) => {
                 // 任何写入日志的操作都立即落盘，避免进程退出后历史记录丢失

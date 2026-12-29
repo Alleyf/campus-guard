@@ -371,7 +371,9 @@ impl Guard {
             return;
         }
         self.last_device_refresh = Some(Instant::now());
-        match selfservice::fetch_devices(&self.cfg) {
+        let fetched = selfservice::fetch_devices(&self.cfg);
+        selfservice::sync_session_meta(&mut self.cfg);
+        match fetched {
             Ok(devs) => {
                 let cache = selfservice::DeviceCache {
                     devices: devs.clone(),

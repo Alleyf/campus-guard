@@ -172,6 +172,8 @@ struct ContentView: View {
     @State private var showDeviceMenu = false
     @State private var menuDevice: [String: Any]?
     @State private var lastDeviceSync = ""
+    @State private var cookieImportError = ""
+    @State private var cookieImporting = false
     @State private var updateInfo: [String: Any] = [:]
     @State private var checkingUpdate = false
 
@@ -1231,13 +1233,33 @@ struct ContentView: View {
 
     private var selfServiceCard: some View {
         let cfg = config
+        let s = snapshot["selfservice_session"] as? [String: Any] ?? [:]
+        let status = str(s["status"])
+        let label = str(s["label"])
+        let detail = str(s["detail"])
         let imported = isCookieImported(cfg)
         let cooldown = intValue(snapshot["cooldown_remaining_sec"])
+        let statusColor: Color = status == "active" || status == "saved"
+            ? HIG.green
+            : ((status == "expired" || status == "stale") ? HIG.orange : HIG.secondary)
+        let ts = intValue(s["last_sync"])
+        let syncText = ts > 0 ? clockText(Date(timeIntervalSince1970: Double(ts)))
+            : (lastDeviceSync.isEmpty ? "—" : lastDeviceSync)
         return VStack(spacing: 0) {
-            kvRow("会话状态", imported ? "已导入" : "未导入", first: true, valueColor: imported ? HIG.green : HIG.secondary, weight: .medium)
-            kvRow("上次同步", lastDeviceSync.isEmpty ? "—" : lastDeviceSync, first: false)
+            kvRow("会话状态", label.isEmpty ? (imported ? "已导入" : "未导入") : label,
+                  first: true, valueColor: statusColor, weight: .medium)
+            kvRow("上次同步", syncText, first: false)
             if cooldown > 0 {
                 kvRow("认证冷却", "\(cooldown) 秒", first: false, valueColor: HIG.orange)
+            }
+            if !detail.isEmpty && (status == "expired" || status == "stale") {
+                Text(detail)
+                    .font(.system(size: 12.5))
+                    .foregroundColor(status == "expired" ? HIG.red : HIG.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .overlay(alignment: .top) { rowDivider(inset: 16) }
             }
         }
         .background(HIG.card)
@@ -2268,20 +2290,32 @@ struct ContentView: View {
                         .background(HIG.bg)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
+                if !cookieImportError.isEmpty {
+                    Text(cookieImportError)
+                        .font(.system(size: 13))
+                        .foregroundColor(HIG.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(12)
+                        .background(HIG.card)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
                 Button(action: { importCookie() }) {
-                    Text("导入 Cookie")
+                    Text(cookieImporting ? "正在验证会话…" : "导入 Cookie")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundColor(.white)
                         .frame(maxWidth: .infinity)
                         .frame(height: 50)
-                        .background(HIG.blue)
+                        .background(cookieImporting ? HIG.secondary : HIG.blue)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .disabled(cookieImporting)
                 Spacer(minLength: 0)
             }
             .padding(16)
             .background(HIG.bg.ignoresSafeArea())
+            .onAppear { cookieImportError = "" }
             .navigationTitle("导入 Cookie")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2976,16 +3010,26 @@ struct ContentView: View {
     }
 
     private func importCookie() {
+        guard !cookieImporting else { return }
+        cookieImporting = true
+        cookieImportError = ""
         runInBackground {
             let resp = Core.shared.call("import_cookie", ["cookie": cookie])
             DispatchQueue.main.async {
+                cookieImporting = false
                 if resp["ok"] as? Bool == true {
-                    showToast("Cookie 已导入")
+                    let count = intValue((resp["data"] as? [String: Any])?["imported"])
+                    showToast("Cookie 已导入，已同步 \(count) 台设备")
                     activeSheet = nil
                     refresh()
+                    loadDevices(announce: false)
                 } else {
                     let err = str(resp["error"])
-                    showToast(err.isEmpty ? "导入失败" : err)
+                    let msg = err.isEmpty ? "导入失败，请检查 Cookie 是否来自自助服务已登录页面" : err
+                    // 弹层覆盖在 toast 之上，错误必须内联展示，否则看起来像「点了没反应」
+                    cookieImportError = msg
+                    showToast(msg)
+                    refresh()
                 }
             }
         }
@@ -3027,6 +3071,7 @@ struct ContentView: View {
             DispatchQueue.main.async {
                 if resp["ok"] as? Bool == true {
                     showToast("自助服务会话已导入")
+                    cookieImportError = ""
                     captchaImage = nil
                     captchaCode = ""
                     captchaPassword = ""

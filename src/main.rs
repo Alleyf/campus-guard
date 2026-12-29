@@ -2458,7 +2458,7 @@ fn attach_console_for_cli() {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let cfg = clamp(Config::load());
+    let mut cfg = clamp(Config::load());
     let args: Vec<String> = std::env::args().collect();
     let all_schools = schools::load_all();
     // 安装版与开始菜单启停入口：必须在学校专属进程转发之前处理，保证自启指向安装目录主程序
@@ -2636,7 +2636,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .or_else(|| arg_value(&args, "--device-nosense=").map(|v| ("关闭无感认证", v.to_string(), None)))
         .or_else(|| arg_value(&args, "--device-rename=").map(|v| ("改名", v.to_string(), Some(true))));
     if args.iter().any(|a| a == "--devices") || device_cli.is_some() {
-        match selfservice::fetch_devices(&cfg) {
+        let fetched = selfservice::fetch_devices(&cfg);
+        selfservice::sync_session_meta(&mut cfg);
+        match fetched {
             Ok(devs) => {
                 println!("自助服务在线设备 {} 台（会话：{}）：", devs.len(), selfservice::session_status());
                 for d in &devs {
