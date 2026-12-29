@@ -531,6 +531,9 @@ pub struct CasChallenge {
     pub lt: String,
     pub execution: String,
     pub cookie: String,
+    /// 自助服务域（myself.hust.edu.cn:8080）下发的 JSESSIONID；与 CAS 域 Cookie 隔离，
+    /// 避免把 CAS 的 JSESSIONID 带去 sso.jsf 回调覆盖自助服务会话
+    pub sso_cookie: String,
     pub captcha: Vec<u8>,
     /// 自助服务入口临时不可达，已直连统一身份认证获取验证码
     pub degraded: bool,
@@ -604,8 +607,12 @@ fn cas_login_url_for(sso: &str) -> String {
 pub fn cas_challenge(cfg: &Config) -> Result<CasChallenge, String> {
     let sso = format!("{}module/scgroup/web/sso.jsf", self_base(cfg));
     let mut degraded = false;
+    let mut sso_cookie = String::new();
     let cas_url = match req(&sso, "GET", &[], &[]) {
-        Ok(first) if !first.location.is_empty() => join_url(&sso, &first.location),
+        Ok(first) if !first.location.is_empty() => {
+            sso_cookie = decode_cookie(&first);
+            join_url(&sso, &first.location)
+        }
         _ => {
             // 学校自助服务 8080 偶发超时时仍可展示验证码，避免误报验证码通道故障
             degraded = true;
@@ -646,6 +653,7 @@ pub fn cas_challenge(cfg: &Config) -> Result<CasChallenge, String> {
         lt,
         execution,
         cookie: merge_cookie(&cookie, &decode_cookie(&cap)),
+        sso_cookie,
         captcha: cap.body,
         degraded,
     })
@@ -847,20 +855,32 @@ pub fn login_cas_with_code_and_pwd(
         }
         return Err(err);
     }
-    // CAS 回调 sso.jsf 后才由自助服务系统下发最终 JSESSIONID
+    // CAS 回调 sso.jsf 后才由自助服务系统下发最终 JSESSIONID。
+    // 这里只带自助服务域的 Cookie：CAS 的 JSESSIONID / BIGipServerpool 属于 pass.hust.edu.cn，
+    // 混发到 myself.hust.edu.cn:8080 会污染会话，导致「自助服务会话未登录或已过期」。
     let sso_callback = join_url(&ch.cas_url, &resp.location);
-    let callback_cookie = merge_cookie(&cookie, &decode_cookie(&resp));
-    let mut ck = String::new();
-    if let Ok(r) = req(&sso_callback, "GET", &[], &[("Cookie", &callback_cookie)]) {
-        ck = decode_cookie(&r);
-        if ck.is_empty() && !r.location.is_empty() {
+    let mut ck = ch.sso_cookie.clone();
+    if let Ok(r) = req(&sso_callback, "GET", &[], &[("Cookie", &ck)]) {
+        ck = merge_cookie(&ck, &decode_cookie(&r));
+        if !r.location.is_empty() {
             let target = join_url(&sso_callback, &r.location);
-            if let Ok(r2) = req(&target, "GET", &[], &[("Cookie", &callback_cookie)]) {
-                ck = decode_cookie(&r2);
+            if let Ok(r2) = req(&target, "GET", &[], &[("Cookie", &ck)]) {
+                ck = merge_cookie(&ck, &decode_cookie(&r2));
             }
         }
     }
-    let session = make_session(cfg, ck, "统一身份认证验证码登录")?;
+    let session = match make_session(cfg, ck, "统一身份认证验证码登录") {
+        Ok(s) => s,
+        Err(e) => {
+            // 已在线时 CAS 已放行但自助服务回调偶发未同步，用门户 selfUrl 免密换会话兜底
+            match login_portal_sso(cfg)
+                .and_then(|sso_ck| make_session(cfg, sso_ck, "门户单点登录兜底"))
+            {
+                Ok(s) => s,
+                Err(_) => return Err(e),
+            }
+        }
+    };
     let html = device_page(cfg, &session)?;
     let count = parse_devices(&html).len();
     cfg.self_service_cookie = session.cookie.clone();

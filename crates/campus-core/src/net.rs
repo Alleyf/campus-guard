@@ -751,11 +751,25 @@ pub fn auth_failure_text(err: &str) -> String {
     if msg.is_empty() {
         return "认证失败".into();
     }
+    if msg.contains("设备未注册") {
+        return "当前设备已在线，网关不再下发门户认证参数（无参数访问门户会提示「设备未注册」）；无需重复认证，可直接刷新在线信息或使用自助服务".into();
+    }
     if msg.starts_with("认证失败") || msg.starts_with("认证被拒绝") {
         msg.to_string()
     } else {
         format!("认证失败：{msg}")
     }
+}
+
+/// 从门户 queryString 中提取 wlanuserip，用于判断历史参数是否仍属于当前在线设备
+fn query_param(qs: &str, key: &str) -> String {
+    let prefix = format!("{key}=");
+    for part in qs.split('&') {
+        if let Some(v) = part.strip_prefix(&prefix) {
+            return v.split('&').next().unwrap_or(v).to_string();
+        }
+    }
+    String::new()
 }
 
 fn json_str(v: &serde_json::Value, key: &str) -> String {
@@ -1166,9 +1180,15 @@ pub fn get_online_info_with_retry(
     let mut last = "getOnlineUserInfo 无响应".to_string();
     let mut best: Option<(String, AccountInfo)> = None;
 
+    let qs_ip = query_param(&qs, "wlanuserip");
     for i in 0..attempts.max(1) {
-        // 首次用最轻的 userIndex=；若门户尚未同步会话，则携带 queryString 与门户会话凭证重试
-        let use_query = i > 0 && !qs.is_empty();
+        // 首次用最轻的 userIndex=；仅当历史 queryString 仍指向当前在线 IP 时才携带它重试，
+        // 避免手机重连 Wi-Fi 换 IP 后用旧设备参数查询到错误会话
+        let ip_matches = best
+            .as_ref()
+            .map(|(_, a)| a.user_ip.is_empty() || qs_ip.is_empty() || a.user_ip == qs_ip)
+            .unwrap_or(true);
+        let use_query = i > 0 && !qs.is_empty() && ip_matches;
         let body = if use_query {
             format!("queryString={}", dq(&qs))
         } else {
@@ -1335,6 +1355,22 @@ mod tests {
         assert_eq!(session_view("online", false).0, "unknown");
         assert_eq!(session_view("portal", true).0, "expired");
         assert_eq!(session_view("linkdown", true).0, "unknown");
+    }
+
+    #[test]
+    fn auth_failure_text_explains_online_portal() {
+        let text = auth_failure_text("设备未注册,请联系管理员");
+        assert!(text.contains("已在线"));
+        assert!(text.contains("网关不再下发门户认证参数"));
+    }
+
+    #[test]
+    fn query_param_extracts_wlanuserip() {
+        assert_eq!(
+            query_param("wlanuserip=10.1.2.3&nasip=10.0.0.1", "wlanuserip"),
+            "10.1.2.3"
+        );
+        assert_eq!(query_param("nasip=10.0.0.1", "wlanuserip"), "");
     }
 
     #[test]
