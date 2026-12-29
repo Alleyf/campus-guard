@@ -73,6 +73,48 @@ pub struct MobileCore {
     started_at: Instant,
 }
 
+/// 日志脱敏：避免把个人门户参数、RSA 密文与会话 Cookie 原文写入可导出的历史记录
+fn redact_log(text: &str) -> String {
+    const KEYS: &[&str] = &[
+        "wlanuserip=",
+        "wlanacip=",
+        "queryString=",
+        "password=",
+        "JSESSIONID=",
+        "BIGipServerpool=",
+    ];
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let mut matched = 0;
+        for k in KEYS {
+            if i + k.len() <= bytes.len() && bytes[i..i + k.len()].eq_ignore_ascii_case(k.as_bytes()) {
+                matched = k.len();
+                break;
+            }
+        }
+        if matched > 0 {
+            out.push_str(&text[i..i + matched]);
+            out.push_str("***");
+            i += matched;
+            while i < bytes.len()
+                && !matches!(
+                    bytes[i],
+                    b'&' | b';' | b'"' | b'\'' | b'<' | b'>' | b' ' | b'\n' | b'\r'
+                )
+            {
+                i += 1;
+            }
+        } else {
+            let c = text[i..].chars().next().unwrap_or('?');
+            out.push(c);
+            i += c.len_utf8();
+        }
+    }
+    out
+}
+
 impl MobileCore {
     pub fn new(data_dir: &str) -> Self {
         if !data_dir.is_empty() {
@@ -104,9 +146,9 @@ impl MobileCore {
     }
 
     fn log(&mut self, text: impl std::fmt::Display) {
-        let line = format!("[{}] {text}", now_hms());
+        let line = format!("[{}] {}", now_hms(), redact_log(&text.to_string()));
         self.state.logs.push(line);
-        let limit = self.cfg.log_limit.clamp(20, 500);
+        let limit = self.cfg.log_limit.clamp(20, 1000);
         while self.state.logs.len() > limit {
             self.state.logs.remove(0);
         }
@@ -648,9 +690,15 @@ impl MobileCore {
     }
 
     fn do_captcha_challenge(&mut self) -> Result<Value, String> {
-        let ch = selfservice::cas_challenge(&self.cfg)?;
+        let ch = selfservice::cas_challenge(&self.cfg).map_err(|e| {
+            self.log(format!("获取自助服务验证码失败：{e}"));
+            e
+        })?;
         // 动画 GIF 单帧只有 3 位：核心逐帧合成完整 4 位并输出 PNG，避免各端只渲染首帧
-        let rendered = selfservice::captcha_png(&ch.captcha)?;
+        let rendered = selfservice::captcha_png(&ch.captcha).map_err(|e| {
+            self.log(format!("验证码合成失败：{e}"));
+            e
+        })?;
         let image = base64_encode(&rendered);
         let degraded = ch.degraded;
         self.cas = Some(ch);
@@ -674,7 +722,7 @@ impl MobileCore {
                 } else {
                     format!("{e}；请重新获取验证码后重试")
                 };
-                self.log(text.clone());
+                self.log(format!("自助服务登录失败：{text}"));
                 return Err(text);
             }
         };
@@ -685,6 +733,8 @@ impl MobileCore {
 
     /// 统一入口：所有方法返回 `{"ok":true,"data":...}` 或 `{"ok":false,"error":"..."}`
     pub fn call(&mut self, method: &str, payload: &str) -> String {
+        let log_before = self.state.logs.last().cloned();
+        let len_before = self.state.logs.len();
         let value: Value = if payload.trim().is_empty() { Value::Object(Default::default()) } else {
             match serde_json::from_str(payload) {
                 Ok(v) => v,
@@ -743,8 +793,23 @@ impl MobileCore {
             _ => Err(format!("未知方法：{method}")),
         };
         match result {
-            Ok(data) => json!({ "ok": true, "data": data }).to_string(),
-            Err(error) => json!({ "ok": false, "error": error }).to_string(),
+            Ok(data) => {
+                // 任何写入日志的操作都立即落盘，避免进程退出后历史记录丢失
+                if self.state.logs.len() != len_before
+                    || self.state.logs.last() != log_before.as_ref()
+                {
+                    self.save();
+                }
+                json!({ "ok": true, "data": data }).to_string()
+            }
+            Err(error) => {
+                let tail = self.state.logs.last().map(|s| s.as_str()).unwrap_or("");
+                if !tail.contains(&error) {
+                    self.log(format!("操作失败（{method}）：{error}"));
+                }
+                self.save();
+                json!({ "ok": false, "error": error }).to_string()
+            }
         }
     }
 
@@ -771,5 +836,26 @@ mod tests {
     fn base64_works() {
         assert_eq!(base64_encode(b"hello"), "aGVsbG8=");
         assert_eq!(base64_encode(b"a"), "YQ==");
+    }
+
+    #[test]
+    fn log_redacts_personal_params() {
+        let s = redact_log("HTTP 200 queryString=wlanuserip=10.1.2.3&wlanacip=10.0.0.1 Cookie JSESSIONID=ABC123; ok");
+        assert!(!s.contains("10.1.2.3"));
+        assert!(!s.contains("10.0.0.1"));
+        assert!(!s.contains("ABC123"));
+        assert!(s.contains("queryString=***"));
+        assert!(s.contains("JSESSIONID=***"));
+    }
+
+    #[test]
+    fn failed_call_is_logged() {
+        let dir = std::env::temp_dir().join(format!("campusguard-log-test-{}", now_epoch()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut core = MobileCore::new(dir.to_str().unwrap());
+        let resp = core.call("captcha_login", r#"{"code":"1234"}"#);
+        assert!(resp.contains("\"ok\":false"));
+        assert!(core.state.logs.iter().any(|l| l.contains("操作失败（captcha_login）")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -412,6 +412,27 @@ fn req(url: &str, method: &str, body: &[u8], extra: &[(&str, &str)]) -> Result<n
     net::http_req(url, method, body, extra, HTTP_TIMEOUT, MAX_BODY)
 }
 
+/// 失败诊断摘要：状态码、响应长度、跳转与正文预览，方便在移动端日志中定位失败环节
+fn diag_resp(resp: &net::HttpResp) -> String {
+    let flat: String = decode_cas_html(&resp.body)
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let preview: String = flat.chars().take(160).collect();
+    let loc: String = resp.location.chars().take(140).collect();
+    let mut out = format!("HTTP {} / {}B", resp.status, resp.body.len());
+    if !loc.is_empty() {
+        out.push_str(&format!(", Location={loc}"));
+    }
+    if !preview.is_empty() {
+        out.push_str(&format!(", body=\"{preview}\""));
+    }
+    out
+}
+
 /// SAM 自助服务登录：login_self_hk.jsf → login_judge.jsf
 fn login_sam(base: &str, user: &str, pwd: &str) -> Result<String, String> {
     let login_url = format!("{base}module/scgroup/web/login_self_hk.jsf");
@@ -622,11 +643,15 @@ pub fn cas_challenge(cfg: &Config) -> Result<CasChallenge, String> {
     if !cas_url.contains("/cas/login") {
         return Err("该校未启用 CAS 统一身份认证".into());
     }
-    let login_page = req(&cas_url, "GET", &[], &[("Accept", "text/html")])?;
+    let login_page = req(&cas_url, "GET", &[], &[("Accept", "text/html")])
+        .map_err(|e| format!("统一身份认证登录页请求失败（{cas_url}）：{e}"))?;
     let html = decode_cas_html(&login_page.body);
     let (lt, execution, action) = cas_form_fields(&html);
     if lt.is_empty() {
-        return Err("统一身份认证未返回表单令牌".into());
+        return Err(format!(
+            "统一身份认证未返回表单令牌（{}）",
+            diag_resp(&login_page)
+        ));
     }
     let cookie = decode_cookie(&login_page);
     let cas_origin = cas_url
@@ -639,13 +664,17 @@ pub fn cas_challenge(cfg: &Config) -> Result<CasChallenge, String> {
         "GET",
         &[],
         &[("Cookie", &cookie), ("Accept", "image/jpeg,image/png"), ("Referer", &cas_url)],
-    )?;
+    )
+    .map_err(|e| format!("验证码图片请求失败（{code_url}）：{e}"))?;
     if cap.body.len() < 100
         || (!cap.body.starts_with(b"\xff\xd8")
             && !cap.body.starts_with(b"\x89PNG")
             && !cap.body.starts_with(b"GIF8"))
     {
-        return Err("验证码图片获取异常，请重试".into());
+        return Err(format!(
+            "验证码图片获取异常，请重试（{}）",
+            diag_resp(&cap)
+        ));
     }
     Ok(CasChallenge {
         cas_url,
@@ -817,10 +846,11 @@ pub fn login_cas_with_code_and_pwd(
     };
     let pwd = cas_login_password(cfg, pwd_override)?;
     let rsa_url = join_url(&ch.cas_url, "rsa");
-    let key_resp = req(&rsa_url, "POST", &[], &[("Referer", &ch.cas_url), ("Cookie", &ch.cookie)])?;
+    let key_resp = req(&rsa_url, "POST", &[], &[("Referer", &ch.cas_url), ("Cookie", &ch.cookie)])
+        .map_err(|e| format!("CAS 公钥请求失败（{rsa_url}）：{e}"))?;
     let cookie = merge_cookie(&ch.cookie, &decode_cookie(&key_resp));
-    let key_json: serde_json::Value =
-        serde_json::from_slice(&key_resp.body).map_err(|_| "CAS 公钥响应解析失败".to_string())?;
+    let key_json: serde_json::Value = serde_json::from_slice(&key_resp.body)
+        .map_err(|_| format!("CAS 公钥响应解析失败（{}）", diag_resp(&key_resp)))?;
     let pk = key_json
         .get("publicKey")
         .and_then(|v| v.as_str())
@@ -847,9 +877,11 @@ pub fn login_cas_with_code_and_pwd(
             ("Referer", &ch.cas_url),
             ("Cookie", &cookie),
         ],
-    )?;
+    )
+    .map_err(|e| format!("统一身份认证提交失败（{post_url}）：{e}"))?;
     if resp.location.is_empty() || resp.location.contains("/cas/login") {
         let mut err = cas_error_text(&decode_cas_html(&resp.body));
+        err.push_str(&format!("｜诊断：{}", diag_resp(&resp)));
         if pwd_override.is_none() && cfg.self_service_password.trim().is_empty() {
             err.push_str("；本次使用的是校园网门户密码，若统一身份认证密码不同，请在验证码卡片中直接输入后重试（连续失败 5 次会锁定 1 分钟）");
         }
@@ -877,7 +909,7 @@ pub fn login_cas_with_code_and_pwd(
                 .and_then(|sso_ck| make_session(cfg, sso_ck, "门户单点登录兜底"))
             {
                 Ok(s) => s,
-                Err(_) => return Err(e),
+                Err(fallback) => return Err(format!("{e}｜门户单点登录兜底也失败：{fallback}")),
             }
         }
     };

@@ -122,7 +122,7 @@ impl Default for Config {
             self_service_password: String::new(),
             self_service_cookie: String::new(),
             device_refresh_sec: 120,
-            log_limit: 120,
+            log_limit: 400,
             appearance: 0,
             reduce_motion: true,
         }
@@ -303,7 +303,7 @@ pub fn clamp(mut cfg: Config) -> Config {
     cfg.self_service_url = cfg.self_service_url.trim().to_string();
     cfg.self_service_username = cfg.self_service_username.trim().to_string();
     cfg.self_service_password = cfg.self_service_password.trim().to_string();
-    cfg.log_limit = cfg.log_limit.clamp(20, 500);
+    cfg.log_limit = cfg.log_limit.clamp(20, 1000);
     if !cfg.portal_base.ends_with('/') {
         cfg.portal_base.push('/');
     }

@@ -53,7 +53,7 @@ import java.util.Set;
 
 /**
  * 校园网自愈守护 · Android 端（Material 3）
- * 纯代码 View 构建：TopAppBar（普通 / 上下文）→ 搜索条（设备、日志）→ 内容区 → 扩展 FAB → 底部导航。
+ * 纯代码 View 构建：TopAppBar（普通 / 上下文）→ 搜索条（设备、日志）→ 内容区 → 底部导航。
  * 业务调用全部走 Core.call JSON 桥接，不在此处重写门户逻辑。
  */
 public class MainActivity extends Activity {
@@ -112,9 +112,6 @@ public class MainActivity extends Activity {
     private ScrollView contentScroll;
     private LinearLayout contentHost;
     private LinearLayout navHost;
-    private LinearLayout fabView;
-    private ImageView fabIcon;
-    private TextView fabLabel;
 
     // 配置草稿：重绘时保留未提交的输入
     private boolean draftLoaded = false;
@@ -289,7 +286,7 @@ public class MainActivity extends Activity {
         contentScroll.setVerticalScrollBarEnabled(false);
         contentHost = new LinearLayout(this);
         contentHost.setOrientation(LinearLayout.VERTICAL);
-        contentHost.setPadding(dp(16), dp(2), dp(16), dp(104));
+        contentHost.setPadding(dp(16), dp(2), dp(16), dp(92));
         contentScroll.addView(contentHost, new FrameLayout.LayoutParams(MATCH, WRAP));
         root.addView(contentScroll, new LinearLayout.LayoutParams(MATCH, 0, 1f));
 
@@ -301,25 +298,6 @@ public class MainActivity extends Activity {
         root.addView(navHost, new LinearLayout.LayoutParams(MATCH, dp(80)));
 
         frame.addView(root, new FrameLayout.LayoutParams(MATCH, MATCH));
-
-        // 扩展 FAB（primary-container，56dp 高，16dp 圆角）
-        fabView = new LinearLayout(this);
-        fabView.setOrientation(LinearLayout.HORIZONTAL);
-        fabView.setGravity(Gravity.CENTER_VERTICAL);
-        fabView.setPadding(dp(18), 0, dp(22), 0);
-        fabView.setBackground(ripple(roundRect(C_PRIMARY_CONTAINER, 16, 0, 0), Color.argb(40, 0, 32, 32)));
-        fabView.setElevation(dp(6));
-        fabView.setOnClickListener(v -> onFabClick());
-        fabIcon = icon(R.drawable.ic_bolt, 22, C_ON_PRIMARY_CONTAINER);
-        fabView.addView(fabIcon, new LinearLayout.LayoutParams(dp(22), dp(22)));
-        fabLabel = tv("", 15f, C_ON_PRIMARY_CONTAINER, true);
-        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(WRAP, WRAP);
-        flp.leftMargin = dp(10);
-        fabView.addView(fabLabel, flp);
-        FrameLayout.LayoutParams fabLp = new FrameLayout.LayoutParams(WRAP, dp(56), Gravity.BOTTOM | Gravity.END);
-        fabLp.rightMargin = dp(16);
-        fabLp.bottomMargin = dp(102);
-        frame.addView(fabView, fabLp);
 
         setContentView(frame);
     }
@@ -399,7 +377,6 @@ public class MainActivity extends Activity {
     private void renderAll() {
         renderTopBar();
         renderSearchBar();
-        renderFab();
         renderNav();
         renderContentOnly();
     }
@@ -431,6 +408,9 @@ public class MainActivity extends Activity {
             TextView title = tv(tabTitle(), 21f, C_ON_SURFACE, true);
             title.setSingleLine(true);
             bar.addView(title, new LinearLayout.LayoutParams(0, WRAP, 1f));
+            if (tab == TAB_OVERVIEW) {
+                bar.addView(iconButton(R.drawable.ic_refresh, 22, C_ON_SURFACE_VARIANT, "立即探测", v -> probeNow()));
+            }
             if (tab == TAB_DEVICES || tab == TAB_LOGS) {
                 bar.addView(iconButton(R.drawable.ic_refresh, 22, C_ON_SURFACE_VARIANT, "刷新", v -> onTopRefresh()));
             } else {
@@ -454,22 +434,6 @@ public class MainActivity extends Activity {
         }
         searchInput.setHint(tab == TAB_DEVICES ? "搜索设备名、IP 或 MAC" : "搜索日志关键词");
         updateSearchStyle();
-    }
-
-    private void renderFab() {
-        boolean show = !(tab == TAB_DEVICES && !selectedIds.isEmpty());
-        fabView.setVisibility(show ? View.VISIBLE : View.GONE);
-        if (!show) return;
-        int res;
-        String label;
-        switch (tab) {
-            case TAB_DEVICES: res = R.drawable.ic_import; label = "导入会话"; break;
-            case TAB_SETTINGS: res = R.drawable.ic_check; label = "保存登录"; break;
-            case TAB_LOGS: res = R.drawable.ic_refresh; label = "刷新日志"; break;
-            default: res = R.drawable.ic_bolt; label = "立即探测"; break;
-        }
-        fabIcon.setImageResource(res);
-        fabLabel.setText(label);
     }
 
     private void renderNav() {
@@ -508,15 +472,6 @@ public class MainActivity extends Activity {
         if (searchInput != null) searchInput.setText("");
         renderAll();
         contentScroll.post(() -> contentScroll.scrollTo(0, 0));
-    }
-
-    private void onFabClick() {
-        switch (tab) {
-            case TAB_DEVICES: showImportDialog(); break;
-            case TAB_SETTINGS: login(); break;
-            case TAB_LOGS: refreshLogs(); break;
-            default: probeNow(); break;
-        }
     }
 
     private void renderContentOnly() {
@@ -761,7 +716,7 @@ public class MainActivity extends Activity {
         contentHost.addView(sectionTitle("最近动态", st != null ? "最新 " + Math.min(5, logLines().size()) + " 条" : "暂无"));
         List<LogEntry> logs = logEntries(5);
         if (logs.isEmpty()) {
-            LinearLayout empty = emptyView("暂无运行日志", "点击右下角「立即探测」后这里会出现记录");
+            LinearLayout empty = emptyView("暂无运行日志", "点击顶部刷新或等待自动探测后这里会出现记录");
             contentHost.addView(empty, new LinearLayout.LayoutParams(MATCH, WRAP));
         } else {
             LinearLayout logCard = new LinearLayout(this);
@@ -1238,7 +1193,6 @@ public class MainActivity extends Activity {
             if (selectedIds.contains(id)) selectedIds.remove(id);
             else selectedIds.add(id);
             renderTopBar();
-            renderFab();
             renderContentOnly();
         });
         row.setOnLongClickListener(v -> {
@@ -1619,7 +1573,7 @@ public class MainActivity extends Activity {
     }
 
     private void buildLogs() {
-        List<LogEntry> entries = logEntries(100);
+        List<LogEntry> entries = logEntries(Math.max(100, config().optInt("log_limit", 400)));
         contentHost.addView(sectionTitle(searchQuery.isEmpty() ? "最近活动" : "搜索结果", entries.size() + " 条"));
         if (entries.isEmpty()) {
             contentHost.addView(emptyView("没有匹配的日志", "换个关键词试试"), new LinearLayout.LayoutParams(MATCH, WRAP));
@@ -1805,7 +1759,7 @@ public class MainActivity extends Activity {
 
     private void toastError(JSONObject resp) {
         String err = resp != null ? resp.optString("error", "") : "";
-        toast("操作失败：" + (err.isEmpty() ? "未知错误" : err));
+        Toast.makeText(this, "操作失败：" + (err.isEmpty() ? "未知错误" : err), Toast.LENGTH_LONG).show();
     }
 
     private void confirmBatch(String action) {
@@ -1994,7 +1948,11 @@ public class MainActivity extends Activity {
                     toast("未获取到验证码图片，请稍后重试");
                 }
             } else {
+                String err = resp.optString("error", "未知错误");
+                captchaMsg = "获取验证码失败：" + err + "（详情已记入日志）";
                 toastError(resp);
+                renderContentOnly();
+                refresh();
             }
         });
     }
@@ -2027,9 +1985,12 @@ public class MainActivity extends Activity {
                 renderAll();
                 loadDevices(true);
             } else {
+                String err = resp.optString("error", "未知错误");
+                captchaMsg = "登录失败：" + err + "（详情已记入日志）";
                 toastError(resp);
             }
             renderContentOnly();
+            refresh();
         });
     }
 

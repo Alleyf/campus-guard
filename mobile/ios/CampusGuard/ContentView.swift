@@ -1635,7 +1635,7 @@ struct ContentView: View {
         let raw = stateDict["logs"] as? [String] ?? []
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let filtered = q.isEmpty ? raw : raw.filter { $0.lowercased().contains(q) }
-        let tail = Array(filtered.suffix(100))
+        let tail = Array(filtered.suffix(max(100, intValue(config["log_limit"]))))
         var out: [LogEntry] = []
         var idx = 0
         for line in tail {
@@ -1988,7 +1988,9 @@ struct ContentView: View {
                     captchaMsg = (degraded ? "已直连统一身份认证获取验证码；" : "") + "已合成全部帧，请输入完整 4 位字符；密码留空沿用校园网密码"
                 } else {
                     let err = str(resp["error"])
+                    captchaMsg = "获取验证码失败：" + (err.isEmpty ? "未知错误" : err) + "（详情已记入日志）"
                     showToast(err.isEmpty ? "获取验证码失败" : err)
+                    refresh()
                 }
             }
         }
@@ -2015,7 +2017,9 @@ struct ContentView: View {
                     refresh()
                 } else {
                     let err = str(resp["error"])
+                    captchaMsg = "登录失败：" + (err.isEmpty ? "未知错误" : err) + "（详情已记入日志）"
                     showToast(err.isEmpty ? "登录失败" : err)
+                    refresh()
                 }
             }
         }
