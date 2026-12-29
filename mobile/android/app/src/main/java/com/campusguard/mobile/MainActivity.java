@@ -63,7 +63,7 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * 校园网自愈守护 · Android 端（Material 3）
+ * CampusGuard · Android 端（Material 3）
  * 纯代码 View 构建：TopAppBar（普通 / 上下文）→ 搜索条（设备、日志）→ 内容区 → 底部导航。
  * 业务调用全部走 Core.call JSON 桥接，不在此处重写门户逻辑。
  */
@@ -169,6 +169,10 @@ public class MainActivity extends Activity {
     private ValueAnimator liveCountdownAnim = null;
     private ValueAnimator liveProbeAnim = null;
 
+    // 当前学校高清校徽
+    private Bitmap schoolLogoBitmap = null;
+    private String schoolLogoForId = "";
+
     @FunctionalInterface
     private interface CoreCall {
         JSONObject apply(String payload) throws Exception;
@@ -195,7 +199,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         refresh();
-        autoProbe();
+        if (guardEnabled()) autoProbe();
         startOverviewTicker();
     }
 
@@ -698,6 +702,57 @@ public class MainActivity extends Activity {
         subLp.topMargin = dp(4);
         hero.addView(sub, subLp);
 
+        // 当前校园网身份：高清校徽 + 学校名 + 已连接 SSID
+        String schoolIdNow = cfg.optString("school_id", "");
+        String campusName = schoolName(schoolIdNow);
+        String ssid = snapshot != null ? snapshot.optString("wifi_ssid", "") : "";
+        boolean wifiOn = snapshot != null && snapshot.optBoolean("wifi_connected", false);
+        LinearLayout campus = new LinearLayout(this);
+        campus.setOrientation(LinearLayout.HORIZONTAL);
+        campus.setGravity(Gravity.CENTER_VERTICAL);
+        campus.setPadding(dp(10), dp(8), dp(12), dp(8));
+        campus.setBackground(roundRect(Color.WHITE, 16, 0, 0));
+
+        FrameLayout logoBox = new FrameLayout(this);
+        logoBox.setBackground(roundRect(Color.argb(245, 245, 250, 249), 11, C_BORDER, 0.6f));
+        if (schoolLogoBitmap != null && schoolIdNow.equals(schoolLogoForId)) {
+            ImageView logo = new ImageView(this);
+            logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            logo.setImageBitmap(schoolLogoBitmap);
+            logo.setPadding(dp(3), dp(3), dp(3), dp(3));
+            logoBox.addView(logo, new FrameLayout.LayoutParams(MATCH, MATCH));
+        } else {
+            logoBox.addView(icon(R.drawable.ic_brand, 22, C_PRIMARY),
+                    new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+        }
+        campus.addView(logoBox, new LinearLayout.LayoutParams(dp(46), dp(46)));
+
+        LinearLayout campusTxt = new LinearLayout(this);
+        campusTxt.setOrientation(LinearLayout.VERTICAL);
+        campusTxt.addView(tv("当前校园网", 10.5f, C_PRIMARY, true));
+        TextView schoolTv = tv(campusName.isEmpty() ? "未选择学校" : campusName, 14.5f, C_ON_SURFACE, true);
+        schoolTv.setSingleLine(true);
+        schoolTv.setEllipsize(TextUtils.TruncateAt.END);
+        campusTxt.addView(schoolTv);
+        if (!TextUtils.isEmpty(ssid)) {
+            TextView ssidTv = tv(ssid + (wifiOn ? " · 已连接" : " · 未连接"), 11f,
+                    wifiOn ? C_ON_SURFACE_VARIANT : C_ACCENT, false);
+            ssidTv.setSingleLine(true);
+            campusTxt.addView(ssidTv);
+        }
+        LinearLayout.LayoutParams ctxLp = new LinearLayout.LayoutParams(0, WRAP, 1f);
+        ctxLp.leftMargin = dp(10);
+        campus.addView(campusTxt, ctxLp);
+        if (!wifiOn) {
+            TextView badge = tv("未连接", 10.5f, C_ACCENT, true);
+            badge.setBackground(roundRect(C_ACCENT_SOFT, 8, 0, 0));
+            badge.setPadding(dp(8), dp(3), dp(8), dp(3));
+            campus.addView(badge, new LinearLayout.LayoutParams(WRAP, WRAP));
+        }
+        LinearLayout.LayoutParams campusLp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        campusLp.topMargin = dp(14);
+        hero.addView(campus, campusLp);
+
         // 指标行
         LinearLayout metrics = new LinearLayout(this);
         metrics.setOrientation(LinearLayout.HORIZONTAL);
@@ -717,10 +772,10 @@ public class MainActivity extends Activity {
         contentHost.addView(sectionTitle("守护", "后台守护进程"));
         LinearLayout guardList = new LinearLayout(this);
         guardList.setOrientation(LinearLayout.VERTICAL);
-        guardList.addView(switchRow(cfg, "enabled", R.drawable.ic_bolt, "自动探测与自愈", "断线或被门户拦截时自动重新登录"));
-        guardList.addView(switchRow(cfg, "keepalive", R.drawable.ic_shield, "会话保活", "定时刷新在线会话，防止被下线"));
-        guardList.addView(switchRow(cfg, "wifi_reconnect", R.drawable.ic_wifi, "Wi‑Fi 链路重连", "弱信号或网关切换时自动恢复"));
-        guardList.addView(switchRow(cfg, "notify", R.drawable.ic_bell, "系统通知", "认证结果与异常状态提醒"));
+        guardList.addView(switchRow(cfg, "enabled", R.drawable.ic_bolt, "自动探测与自愈", "关闭后停止周期探测与自动登录，仅保留手动探测"));
+        guardList.addView(switchRow(cfg, "keepalive", R.drawable.ic_shield, "会话保活", "关闭后不再定期刷新在线会话与账号信息"));
+        guardList.addView(switchRow(cfg, "wifi_reconnect", R.drawable.ic_wifi, "Wi‑Fi 链路重连", "关闭后链路断开不再尝试重连校园 Wi‑Fi"));
+        guardList.addView(switchRow(cfg, "notify", R.drawable.ic_bell, "系统通知", "关闭后不再推送自愈结果与异常提醒"));
         contentHost.addView(guardList, new LinearLayout.LayoutParams(MATCH, WRAP));
 
         // 账号
@@ -777,7 +832,8 @@ public class MainActivity extends Activity {
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(roundRect(C_SURFACE_LOW, 24, 0, 0));
         card.setPadding(dp(6), dp(2), dp(6), dp(10));
-        card.addView(sectionTitle("动态统计", "每 " + PROBE_INTERVAL_SEC + " 秒刷新"));
+        card.addView(sectionTitle("动态统计", guardEnabled()
+                ? "每 " + PROBE_INTERVAL_SEC + " 秒刷新" : "自动探测已暂停"));
 
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
@@ -905,33 +961,46 @@ public class MainActivity extends Activity {
         liveCountdownAnim = animateProgress(liveCountdownBar, liveCountdownAnim,
                 total > 0 ? (int) Math.round(left * 1000.0 / total) : 0);
 
-        long tickElapsed = overviewTickerStart > 0
-                ? (SystemClock.elapsedRealtime() - overviewTickerStart) / 1000 : 0;
-        int interval = s != null ? s.optInt("probe_interval_sec", PROBE_INTERVAL_SEC) : PROBE_INTERVAL_SEC;
-        if (interval <= 0) interval = PROBE_INTERVAL_SEC;
-        int remain = (int) (interval - (tickElapsed % interval));
-        liveProbeText.setText(remain + " 秒后自动探测 · 设备 " + deviceCount() + " 台");
-        liveProbeAnim = animateProgress(liveProbeBar, liveProbeAnim,
-                Math.round((interval - remain) * 1000f / interval));
+        if (!guardEnabled()) {
+            liveProbeText.setText("自动探测与自愈已关闭 · 仅手动探测");
+            liveProbeAnim = animateProgress(liveProbeBar, liveProbeAnim, 0);
+        } else {
+            long tickElapsed = overviewTickerStart > 0
+                    ? (SystemClock.elapsedRealtime() - overviewTickerStart) / 1000 : 0;
+            int interval = s != null ? s.optInt("probe_interval_sec", PROBE_INTERVAL_SEC) : PROBE_INTERVAL_SEC;
+            if (interval <= 0) interval = PROBE_INTERVAL_SEC;
+            int remain = (int) (interval - (tickElapsed % interval));
+            liveProbeText.setText(remain + " 秒后自动探测 · 设备 " + deviceCount() + " 台");
+            liveProbeAnim = animateProgress(liveProbeBar, liveProbeAnim,
+                    Math.round((interval - remain) * 1000f / interval));
+        }
 
         int portalCount = s != null ? s.optInt("portal_device_count", 0) : 0;
         liveStatsMeta.setText((portalCount > 0 ? "门户直连 " + portalCount + " 台" : "统计已同步")
                 + (lastDeviceSync.isEmpty() ? "" : " · " + lastDeviceSync));
     }
 
+    private boolean guardEnabled() {
+        return config().optBoolean("enabled", true);
+    }
+
     private void startOverviewTicker() {
         stopOverviewTicker();
         overviewTickerStart = SystemClock.elapsedRealtime();
         overviewTickCount = 0;
+        if (tab == TAB_OVERVIEW) updateLiveStats();
         overviewTicker = new Runnable() {
             @Override
             public void run() {
                 if (tab == TAB_OVERVIEW) updateLiveStats();
-                overviewTickCount++;
-                if (overviewTickCount % PROBE_INTERVAL_SEC == 0) {
-                    autoProbe();
-                } else if (overviewTickCount % (PROBE_INTERVAL_SEC * 2) == 0) {
-                    loadDevices(true);
+                // 关闭「自动探测与自愈」后：不再周期探测、不刷新设备、进度条静止
+                if (guardEnabled()) {
+                    overviewTickCount++;
+                    if (overviewTickCount % PROBE_INTERVAL_SEC == 0) {
+                        autoProbe();
+                    } else if (overviewTickCount % (PROBE_INTERVAL_SEC * 2) == 0) {
+                        loadDevices(true);
+                    }
                 }
                 overviewHandler.postDelayed(this, OVERVIEW_TICK_MS);
             }
@@ -2142,7 +2211,38 @@ public class MainActivity extends Activity {
             draftLoaded = true;
         }
         syncCountdownBase(data);
+        String sid = cfg != null ? cfg.optString("school_id", "") : "";
+        if (!TextUtils.isEmpty(sid) && !sid.equals(schoolLogoForId)) {
+            loadSchoolLogo(sid);
+        }
         updateLiveStats();
+    }
+
+    /** 向共享核心请求当前学校的高清 PNG 校徽（支持自定义学校校徽） */
+    private void loadSchoolLogo(String sid) {
+        schoolLogoForId = sid;
+        try {
+            JSONObject req = new JSONObject();
+            req.put("school_id", sid);
+            runAsync(p -> Core.call("school_logo", p), req.toString(), resp -> {
+                if (!resp.optBoolean("ok")) return;
+                JSONObject data = resp.optJSONObject("data");
+                if (data == null || !sid.equals(schoolLogoForId)) return;
+                String uri = data.optString("logo", "");
+                int comma = uri.indexOf(',');
+                if (comma < 0) return;
+                try {
+                    byte[] png = Base64.decode(uri.substring(comma + 1), Base64.DEFAULT);
+                    Bitmap bmp = BitmapFactory.decodeByteArray(png, 0, png.length);
+                    if (bmp != null) {
+                        schoolLogoBitmap = bmp;
+                        if (tab == TAB_OVERVIEW) renderContentOnly();
+                    }
+                } catch (Exception ignored) {
+                }
+            });
+        } catch (Exception ignored) {
+        }
     }
 
     private void refresh() {
@@ -2245,7 +2345,28 @@ public class MainActivity extends Activity {
             runAsync(p -> Core.call("save_config", p), next.toString(), resp -> {
                 if (resp.optBoolean("ok")) {
                     applySnapshot(resp.optJSONObject("data"));
-                    toast(label + "已" + (value ? "开启" : "关闭"));
+                    if ("notify".equals(key) && value
+                            && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                            && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                                != PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(
+                                new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1002);
+                    }
+                    if ("wifi_reconnect".equals(key) && value) {
+                        JSONObject c = config();
+                        String note = NetworkState.ensureWifi(this, true,
+                                c.optString("wifi_ssid", ""),
+                                c.optInt("wifi_reconnect_cooldown_sec", 60));
+                        toast(label + "已开启" + (note.isEmpty() ? "" : " · " + note));
+                    } else {
+                        toast(label + "已" + (value ? "开启" : "关闭"));
+                    }
+                    if ("enabled".equals(key)) {
+                        overviewTickerStart = SystemClock.elapsedRealtime();
+                        overviewTickCount = 0;
+                        if (value) autoProbe();
+                        updateLiveStats();
+                    }
                 } else {
                     toastError(resp);
                 }
@@ -2591,7 +2712,7 @@ public class MainActivity extends Activity {
         ebp.topMargin = dp(20);
         hero.addView(eyebrow, ebp);
 
-        TextView name = tv("校园网自愈守护", 26f, C_ON_PRIMARY, true);
+        TextView name = tv("CampusGuard", 26f, C_ON_PRIMARY, true);
         LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(MATCH, WRAP);
         np.topMargin = dp(6);
         hero.addView(name, np);
@@ -2610,7 +2731,7 @@ public class MainActivity extends Activity {
         LinearLayout verRow = new LinearLayout(this);
         verRow.setOrientation(LinearLayout.HORIZONTAL);
         verRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView verLabel = tv("Campus Guard", 12.5f, Color.argb(185, 156, 246, 246), false);
+        TextView verLabel = tv("SELF-HEALING CAMPUS NETWORK", 11.5f, Color.argb(185, 156, 246, 246), false);
         verRow.addView(verLabel, new LinearLayout.LayoutParams(0, WRAP, 1f));
         verRow.addView(statusPill("版本 " + (version.isEmpty() ? "—" : "v" + version),
                 Color.argb(44, 255, 255, 255), C_ON_PRIMARY));
@@ -2734,7 +2855,7 @@ public class MainActivity extends Activity {
             contentHost.addView(result, rlp);
         }
 
-        TextView footer = tv("© 2026 校园网自愈守护 · 为每一次稳定连接而作",
+        TextView footer = tv("© 2026 CampusGuard · 为每一次稳定连接而作",
                 11.5f, C_ON_SURFACE_VARIANT, false);
         footer.setGravity(Gravity.CENTER_HORIZONTAL);
         LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(MATCH, WRAP);
@@ -2909,7 +3030,7 @@ public class MainActivity extends Activity {
         String detail = snapshot != null ? snapshot.optString("detail", "") : "";
         String uptime = formatUptime(stateLong("uptime_sec"));
         boolean cookie = isCookieImported(config());
-        String summary = "校园网自愈守护 状态摘要\n"
+        String summary = "CampusGuard 状态摘要\n"
                 + "状态：" + statusTitle() + "（" + (detail.isEmpty() ? "暂无" : detail) + "）\n"
                 + "统计：探测 " + stateLong("checks") + " 次 · 自愈 " + stateLong("heals") + " 次\n"
                 + "在线设备数：" + (devicesSynced ? String.valueOf(deviceCount()) : "未同步") + "\n"

@@ -7,14 +7,18 @@ import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.net.wifi.WifiConfiguration;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
+import android.net.wifi.WifiNetworkSpecifier;
 import android.os.Build;
 import android.provider.Settings;
 import android.util.Log;
 
 import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.util.List;
 import java.util.Locale;
 
 import org.json.JSONObject;
@@ -24,6 +28,8 @@ final class NetworkState {
     private static final String TAG = "CampusGuard.Net";
     private static boolean bound = false;
     private static boolean vpnActive = false;
+    private static long lastReconnectAt = 0L;
+    private static ConnectivityManager.NetworkCallback activeCallback = null;
 
     private NetworkState() {}
 
@@ -148,6 +154,108 @@ final class NetworkState {
             Core.call("set_network", payload.toString());
         } catch (Exception ignored) {
         }
+    }
+
+    static boolean isWifiConnected(Context ctx) {
+        try {
+            ConnectivityManager cm =
+                    (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                for (Network n : cm.getAllNetworks()) {
+                    NetworkCapabilities caps = cm.getNetworkCapabilities(n);
+                    if (caps != null
+                            && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                            && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                            && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    /**
+     * 「Wi‑Fi 链路重连」开关的真实执行点：开关关闭时不作任何动作；
+     * 开启且当前无 Wi‑Fi 时，按冷却时间尝试恢复/重连已保存的校园网。
+     */
+    static String ensureWifi(Context ctx, boolean enabled, String expectedSsid, int cooldownSec) {
+        if (!enabled || isWifiConnected(ctx)) return "";
+        long now = System.currentTimeMillis();
+        long cooldownMs = Math.max(10, cooldownSec) * 1000L;
+        if (now - lastReconnectAt < cooldownMs) return "";
+        lastReconnectAt = now;
+        WifiManager wm = (WifiManager) ctx.getApplicationContext()
+                .getSystemService(Context.WIFI_SERVICE);
+        if (wm == null) return "Wi‑Fi 服务不可用";
+        try {
+            if (!wm.isWifiEnabled()) wm.setWifiEnabled(true);
+        } catch (Exception ignored) {
+        }
+        String target = expectedSsid == null ? "" : expectedSsid.trim().replace("\"", "");
+        int best = -1;
+        String bestSsid = "";
+        try {
+            List<WifiConfiguration> cfgs = wm.getConfiguredNetworks();
+            if (cfgs != null) {
+                for (WifiConfiguration c : cfgs) {
+                    if (c == null || c.SSID == null) continue;
+                    String ssid = c.SSID.replace("\"", "");
+                    boolean match = !target.isEmpty()
+                            ? ssid.equalsIgnoreCase(target)
+                            : (ssid.toLowerCase(Locale.ROOT).contains("hust")
+                                || ssid.toLowerCase(Locale.ROOT).contains("campus")
+                                || ssid.contains("校园"));
+                    if (match) {
+                        best = c.networkId;
+                        bestSsid = ssid;
+                        break;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        if (best >= 0 && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            try {
+                if (wm.enableNetwork(best, true)) {
+                    return "已重连校园 Wi‑Fi（" + bestSsid + "）";
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !bestSsid.isEmpty()) {
+            try {
+                ConnectivityManager cm = (ConnectivityManager)
+                        ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    if (activeCallback != null) {
+                        try { cm.unregisterNetworkCallback(activeCallback); } catch (Exception ignored) {}
+                        activeCallback = null;
+                    }
+                    final String targetSsid = bestSsid;
+                    WifiNetworkSpecifier spec = new WifiNetworkSpecifier.Builder()
+                            .setSsid(targetSsid).build();
+                    NetworkRequest req = new NetworkRequest.Builder()
+                            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                            .setNetworkSpecifier(spec).build();
+                    activeCallback = new ConnectivityManager.NetworkCallback() {
+                        @Override public void onAvailable(Network network) {
+                            Log.i(TAG, "campus wifi reconnected: " + targetSsid);
+                        }
+                    };
+                    cm.requestNetwork(req, activeCallback);
+                    return "已请求重连校园 Wi‑Fi（" + bestSsid + "）";
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "requestNetwork failed: " + e);
+            }
+        }
+        try {
+            if (wm.reconnect()) return "已尝试恢复 Wi‑Fi 链路";
+        } catch (Exception ignored) {
+        }
+        return "未找到可自动重连的校园 Wi‑Fi，请在系统设置中选择校园网";
     }
 
     /**

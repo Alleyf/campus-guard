@@ -351,6 +351,14 @@ impl MobileCore {
     }
 
     fn do_probe(&mut self, manual: bool) -> Value {
+        // 自动探测与自愈开关关闭时，周期任务不再发起任何网络探测，
+        // 统计数字与进度条保持静止；手动「立即探测」仍可查看当前状态，但不会自动登录。
+        if !manual && !self.cfg.enabled {
+            let mut out = self.snapshot_json();
+            out["action"] = Value::String("自动探测与自愈已关闭".into());
+            out["guard_paused"] = Value::Bool(true);
+            return out;
+        }
         let (net_status, qs, detail) = net::probe(&self.cfg);
         self.state.checks += 1;
         self.state.last_check = now_hms();
@@ -412,7 +420,9 @@ impl MobileCore {
             }
             NetStatus::Online => {
                 self.set_net(&NetStatus::Online, &detail);
-                if let Some(reason) = wifi_block.as_deref() {
+                if !self.cfg.keepalive {
+                    action = "会话保活已关闭".into();
+                } else if let Some(reason) = wifi_block.as_deref() {
                     action = format!("{reason}，已跳过保活");
                 } else {
                 let now = Instant::now();
@@ -854,6 +864,26 @@ impl MobileCore {
         };
         let result: Result<Value, String> = match method {
             "snapshot" => Ok(self.snapshot_json()),
+            "school_logo" => {
+                let id = value
+                    .get("school_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let all = schools::load_all();
+                let profile = schools::find(&all, id)
+                    .or_else(|| schools::find(&all, &self.cfg.school_id))
+                    .unwrap_or_else(|| &all[0]);
+                let logo = profile.logo_png_bytes().map(|b| {
+                    format!("data:image/png;base64,{}", base64_encode(&b))
+                });
+                Ok(json!({
+                    "school_id": profile.id,
+                    "name": profile.name,
+                    "short": profile.short,
+                    "logo": logo,
+                }))
+            }
             "probe" => {
                 let manual = value.get("manual").and_then(|v| v.as_bool()).unwrap_or(true);
                 Ok(self.do_probe(manual))
@@ -958,6 +988,32 @@ mod tests {
         assert!(!s.contains("ABC123"));
         assert!(s.contains("queryString=***"));
         assert!(s.contains("JSESSIONID=***"));
+    }
+
+    #[test]
+    fn auto_probe_respects_enabled_switch() {
+        let dir = std::env::temp_dir().join(format!("campusguard-toggle-test-{}", now_epoch()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut core = MobileCore::new(dir.to_str().unwrap());
+        core.cfg.enabled = false;
+        let resp: Value = serde_json::from_str(&core.call("auto_probe", "{}")).unwrap();
+        let data = resp["data"].as_object().unwrap();
+        assert_eq!(data["guard_paused"], true);
+        assert_eq!(data["state"]["checks"], 0);
+        assert!(data["action"].as_str().unwrap().contains("已关闭"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn school_logo_returns_png_data_uri() {
+        let dir = std::env::temp_dir().join(format!("campusguard-logo-test-{}", now_epoch()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut core = MobileCore::new(dir.to_str().unwrap());
+        let resp: Value = serde_json::from_str(&core.call("school_logo", r#"{"school_id":"hust"}"#)).unwrap();
+        let data = resp["data"].as_object().unwrap();
+        assert!(data["logo"].as_str().unwrap().starts_with("data:image/png;base64,"));
+        assert_eq!(data["school_id"], "hust");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

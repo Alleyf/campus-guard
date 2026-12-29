@@ -1,7 +1,7 @@
 //! 供用户复制给 AI Agent 的「学校校园网自动适配」提示词。
 //! 不同高校的认证地址、加密与会话接口差异很大，Agent 需先采集协议再生成配置/适配器。
 
-pub const AGENT_SETUP_PROMPT: &str = r#"# 任务：为校园网自愈守护应用适配一所新学校
+pub const AGENT_SETUP_PROMPT: &str = r#"# 任务：为CampusGuard应用适配一所新学校
 
 你是校园网认证协议分析与工程适配助手。当前应用位于：
 C:/Users/30355/WorkBuddy/2026-12-26-08-52-34/campus-autologin-rs

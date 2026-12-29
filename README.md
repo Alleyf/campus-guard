@@ -1,13 +1,13 @@
 <p align="center">
-  <img src="assets/brand/brand_mark.png" alt="Campus Guard" width="96">
+  <img src="assets/brand/brand_mark.png" alt="CampusGuard" width="96">
 </p>
 
-<h1 align="center">校园网自愈守护 · Campus Guard</h1>
+<h1 align="center">CampusGuard</h1>
 
 <p align="center"><strong>让连接，安静地一直在。</strong></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.3.24-0D7E74?style=flat-square" alt="version">
+  <img src="https://img.shields.io/badge/version-v1.3.25-0D7E74?style=flat-square" alt="version">
   <img src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20Android%20%C2%B7%20iOS-0A4E4B?style=flat-square" alt="platforms">
   <img src="https://img.shields.io/badge/core-Rust%20%2B%20single%20source-dea584?style=flat-square" alt="rust">
   <img src="https://img.shields.io/badge/privacy-local%20only-4FE0BD?style=flat-square" alt="privacy">
@@ -32,7 +32,7 @@
 
 它始于一个很朴素的念头：校园网应该像空气一样自然存在，而不是每天需要照料的一件小事。
 
-于是有了 Campus Guard —— 安静地守在后台，留意每一次连接，在断开的那一刻替你轻轻接好；登录、保活、重连、设备管理，都在你不经意间完成。不打扰，也不喧哗。你只管去上课、去开会、去听一首歌，剩下的交给它。
+于是有了 CampusGuard —— 安静地守在后台，留意每一次连接，在断开的那一刻替你轻轻接好；登录、保活、重连、设备管理，都在你不经意间完成。不打扰，也不喧哗。你只管去上课、去开会、去听一首歌，剩下的交给它。
 
 | 我们坚持的三件事 | |
 |---|---|
@@ -268,7 +268,8 @@ iOS 任务无需配置 Secrets，任一 macOS 构建池成功即可发布。
 | v1.3.0 – v1.3.7 | 设备管理与移动端起步 | 自助服务设备清单与写操作、Cookie 与 4 帧验证码登录、跨平台移动端与门户参数兜底 | 已交付 |
 | v1.3.8 – v1.3.19 | 移动端认证攻坚 | VPN 网卡绑定、物理 Wi‑Fi IPv4、会话 Cookie 链、已在线场景兜底、隐私清理、日志诊断 | 已交付 |
 | v1.3.20 – v1.3.22 | 产品体验升级 | 门户/自助配置分离、双端界面美化、关于页与作者信息、守护线程修复、设备分类（本机 / 无感 / 临时） | 已交付 |
-| v1.3.23 – **v1.3.24** | 打磨与统一品牌 | 设备页统计排版、无感开始时间、统一品牌标志与故事化文档 | **当前版本** |
+| v1.3.23 – v1.3.24 | 打磨与统一品牌 | 设备页统计排版、无感开始时间、统一品牌标志与故事化文档 | 已发布 |
+| **v1.3.25** | 开关真实生效与校徽身份 | 总览四项开关逐一落地、动态统计随开关暂停、总览展示当前学校高清校徽、品牌统一为 CampusGuard | **当前版本** |
 | v1.4.0 | 可观测性与舒适体验 | 健康度统计 / 日报、勿扰时段、一键脱敏诊断包、休眠唤醒即时补探 | 规划中 |
 | v2.0.0 | 平台与生态 | macOS / Linux、协议插件化、多账号配置、学校档案分享 | 远期 |
 

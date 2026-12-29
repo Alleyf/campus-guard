@@ -20,11 +20,14 @@ import org.json.JSONObject;
 /**
  * 前台守护服务：在独立后台线程按配置周期调用共享核心探测/自愈。
  * 注意：Core.call 是同步 JNI 网络调用，绝不能在主线程执行，否则会触发 ANR（卡退）。
+ * enabled / keepalive / wifi_reconnect / notify 四个总览开关均在此真实生效。
  */
 public class GuardService extends Service {
     private static final String TAG = "CampusGuard.Service";
     private static final String CHANNEL_ID = "campus_guard_channel";
+    private static final String RESULT_CHANNEL_ID = "campus_guard_result";
     private static final int NOTIFY_ID = 1001;
+    private static final int RESULT_NOTIFY_ID = 1002;
     private static final long TICK_INTERVAL_MS = 15_000L;
 
     private HandlerThread workerThread;
@@ -32,6 +35,8 @@ public class GuardService extends Service {
     private final Handler main = new Handler(Looper.getMainLooper());
     private volatile boolean stopped = false;
     private boolean initialized = false;
+    private long lastHeals = -1L;
+    private String lastStatus = "";
     private Runnable tick;
 
     /** 返回是否成功发起启动；系统前台服务限制等异常由调用方友好提示，不冒泡到界面导致闪退 */
@@ -63,8 +68,9 @@ public class GuardService extends Service {
         super.onCreate();
         stopped = false;
         try {
-            createChannel();
-            startForeground(NOTIFY_ID, buildNotification("校园网守护已启动", "正在周期探测网络状态"));
+            createChannels();
+            startForeground(NOTIFY_ID, buildNotification(
+                    "CampusGuard · 后台守护", "正在读取守护配置", false));
         } catch (Exception e) {
             Log.w(TAG, "startForeground failed", e);
         }
@@ -80,26 +86,75 @@ public class GuardService extends Service {
                         Core.init(GuardService.this);
                         initialized = true;
                     }
+                    JSONObject snap = Core.call("snapshot");
+                    JSONObject data = snap != null ? snap.optJSONObject("data") : null;
+                    JSONObject cfg = data != null ? data.optJSONObject("config") : null;
+                    JSONObject st = data != null ? data.optJSONObject("state") : null;
+                    boolean guardOn = cfg == null || cfg.optBoolean("enabled", true);
+                    boolean notifyOn = cfg == null || cfg.optBoolean("notify", true);
+                    boolean wifiReconnect = cfg == null || cfg.optBoolean("wifi_reconnect", true);
+                    String wifiSsid = cfg != null ? cfg.optString("wifi_ssid", "") : "";
+                    int wifiCooldown = cfg != null ? cfg.optInt("wifi_reconnect_cooldown_sec", 60) : 60;
+
                     NetworkState.sync(GuardService.this);
-                    JSONObject resp = Core.call("auto_probe");
-                    JSONObject data = resp != null ? resp.optJSONObject("data") : null;
-                    if (data != null) {
-                        String label = data.optString("status_label", "待探测");
-                        String action = data.optString("action", "");
-                        JSONObject st = data.optJSONObject("state");
-                        long checks = st != null ? st.optLong("checks") : 0;
-                        long heals = st != null ? st.optLong("heals") : 0;
-                        final String title = "校园网守护 · " + label;
-                        final String text = String.format("探测 %d 次 · 自愈 %d 次%s",
-                                checks, heals, action.isEmpty() ? "" : " · " + action);
-                        main.post(() -> {
-                            if (stopped) return;
-                            try {
-                                startForeground(NOTIFY_ID, buildNotification(title, text));
-                            } catch (Exception ignored) {
-                            }
-                        });
+                    String wifiNote = "";
+                    if (guardOn && wifiReconnect) {
+                        wifiNote = NetworkState.ensureWifi(
+                                GuardService.this, true, wifiSsid, wifiCooldown);
                     }
+
+                    JSONObject probe = null;
+                    if (guardOn) {
+                        probe = Core.call("auto_probe");
+                        data = probe != null ? probe.optJSONObject("data") : data;
+                        if (data != null) {
+                            cfg = data.optJSONObject("config");
+                            st = data.optJSONObject("state");
+                            notifyOn = cfg == null || cfg.optBoolean("notify", true);
+                        }
+                    }
+
+                    String label = data != null ? data.optString("status_label", "待探测") : "待探测";
+                    String status = data != null ? data.optString("status", "") : "";
+                    String action = data != null ? data.optString("action", "") : "";
+                    long checks = st != null ? st.optLong("checks") : 0;
+                    long heals = st != null ? st.optLong("heals") : 0;
+
+                    final String title = guardOn
+                            ? ("CampusGuard · " + label)
+                            : "CampusGuard · 守护已暂停";
+                    final String text = !guardOn
+                            ? "自动探测与自愈已关闭，可在总览页重新开启"
+                            : (notifyOn
+                                ? String.format("探测 %d 次 · 自愈 %d 次%s%s", checks, heals,
+                                    action.isEmpty() ? "" : " · " + action,
+                                    wifiNote.isEmpty() ? "" : " · " + wifiNote)
+                                : "系统通知已关闭，后台探测仍在运行");
+                    final boolean resultNotify = notifyOn;
+                    final boolean healed = notifyOn && lastHeals >= 0 && heals > lastHeals;
+                    final boolean linkLost = notifyOn && "linkdown".equals(status)
+                            && !"linkdown".equals(lastStatus);
+                    final String resultBody = action.isEmpty() ? "网络状态发生变化" : action;
+                    lastHeals = heals;
+                    lastStatus = status;
+
+                    main.post(() -> {
+                        if (stopped) return;
+                        try {
+                            startForeground(NOTIFY_ID, buildNotification(title, text, false));
+                            NotificationManager nm = getSystemService(NotificationManager.class);
+                            if (nm != null) {
+                                if (!resultNotify) {
+                                    nm.cancel(RESULT_NOTIFY_ID);
+                                } else if (healed || linkLost) {
+                                    nm.notify(RESULT_NOTIFY_ID, buildNotification(
+                                            healed ? "CampusGuard · 自愈完成" : "CampusGuard · 网络异常",
+                                            resultBody, true));
+                                }
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    });
                 } catch (Throwable t) {
                     Log.w(TAG, "probe tick failed", t);
                 }
@@ -109,28 +164,35 @@ public class GuardService extends Service {
         worker.postDelayed(tick, 1_000L);
     }
 
-    private void createChannel() {
+    private void createChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm == null) return;
             NotificationChannel ch = new NotificationChannel(
                     CHANNEL_ID, getString(R.string.channel_guard), NotificationManager.IMPORTANCE_LOW);
-            ch.setDescription("校园网后台探测与自愈状态");
-            NotificationManager nm = getSystemService(NotificationManager.class);
-            if (nm != null) nm.createNotificationChannel(ch);
+            ch.setDescription("CampusGuard 后台守护状态");
+            nm.createNotificationChannel(ch);
+            NotificationChannel result = new NotificationChannel(
+                    RESULT_CHANNEL_ID, "CampusGuard 自愈提醒", NotificationManager.IMPORTANCE_DEFAULT);
+            result.setDescription("自愈结果与网络异常提醒，可在总览页关闭");
+            nm.createNotificationChannel(result);
         }
     }
 
-    private Notification buildNotification(String title, String text) {
+    private Notification buildNotification(String title, String text, boolean alert) {
         Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? new Notification.Builder(this, CHANNEL_ID)
+                ? new Notification.Builder(this, alert ? RESULT_CHANNEL_ID : CHANNEL_ID)
                 : new Notification.Builder(this);
         Intent open = new Intent(this, MainActivity.class);
         PendingIntent pi = PendingIntent.getActivity(
                 this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         return b.setContentTitle(title)
                 .setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setSmallIcon(R.drawable.ic_stat_guard)
                 .setContentIntent(pi)
-                .setOngoing(true)
+                .setOngoing(!alert)
+                .setAutoCancel(alert)
                 .build();
     }
 

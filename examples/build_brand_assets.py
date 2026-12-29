@@ -1,4 +1,4 @@
-"""生成 Campus Guard 品牌栅格素材：ICO、横版组合、README 横幅与安装器页眉。
+"""生成 CampusGuard 品牌栅格素材：ICO、横版组合、README 横幅与安装器页眉。
 
 前置：先运行
   cargo run --release --example render_brand -- assets/brand/brand_mark.svg assets/brand/brand_mark.png 512
@@ -40,8 +40,8 @@ def build_lockup() -> None:
     draw = ImageDraw.Draw(canvas)
     mark = Image.open(BRAND / "brand_mark.png").convert("RGBA").resize((208, 208), Image.Resampling.LANCZOS)
     canvas.alpha_composite(mark, (16, 16))
-    draw.text((258, 48), "校园网自愈守护", font=font(FONT_CN, 68), fill=INK)
-    draw.text((262, 138), "CAMPUS GUARD", font=font(FONT_EN, 32), fill=TEAL)
+    draw.text((258, 48), "CampusGuard", font=font(FONT_CN, 68), fill=INK)
+    draw.text((262, 138), "SELF-HEALING CAMPUS NETWORK", font=font(FONT_EN, 22), fill=TEAL)
     draw.rounded_rectangle((262, 196, 382, 201), radius=2, fill=MINT)
     draw.text((396, 186), "让连接，安静地一直在。", font=font(FONT_CN_REG, 20), fill=MUTED)
     out = BRAND / "brand_lockup.png"
@@ -93,8 +93,8 @@ def build_banner() -> None:
     canvas.alpha_composite(mark, (48, 48))
     draw = ImageDraw.Draw(canvas)
 
-    draw.text((286, 68), "校园网自愈守护", font=font(FONT_CN, 58), fill=(255, 255, 255, 255))
-    draw.text((290, 146), "CAMPUS GUARD", font=font(FONT_EN, 27), fill=(167, 251, 224, 255))
+    draw.text((286, 68), "CampusGuard", font=font(FONT_CN, 58), fill=(255, 255, 255, 255))
+    draw.text((290, 146), "SELF-HEALING CAMPUS NETWORK", font=font(FONT_EN, 20), fill=(167, 251, 224, 255))
     draw.text((290, 202), "让连接，安静地一直在。 · Windows / Android / iOS 三端同源",
               font=font(FONT_CN_REG, 21), fill=(214, 246, 238, 255))
 
@@ -121,8 +121,8 @@ def build_installer_header() -> None:
     mark = Image.open(BRAND / "brand_mark.png").convert("RGBA").resize((40, 40), Image.Resampling.LANCZOS)
     canvas.alpha_composite(mark, (8, 8))
     draw = ImageDraw.Draw(canvas)
-    draw.text((56, 10), "校园网自愈守护", font=font(FONT_CN, 14), fill=(255, 255, 255, 255))
-    draw.text((56, 31), "CAMPUS GUARD", font=font(FONT_EN, 9), fill=(167, 251, 224, 255))
+    draw.text((56, 10), "CampusGuard", font=font(FONT_CN, 14), fill=(255, 255, 255, 255))
+    draw.text((56, 31), "CAMPUS NETWORK", font=font(FONT_EN, 8), fill=(167, 251, 224, 255))
     out = BRAND / "installer_header.bmp"
     canvas.convert("RGB").save(out)
     print("Installer header:", out)

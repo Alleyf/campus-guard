@@ -1,4 +1,4 @@
-; Campus Guard (校园网自愈守护) - per-user NSIS installer
+; CampusGuard (CampusGuard) - per-user NSIS installer
 ; Build: makensis /DPRODUCT_VERSION=1.1.0 /DDIST_DIR="..\dist" /DASSET_DIR="..\assets" CampusGuard.nsi
 
 Unicode true
@@ -17,9 +17,9 @@ RequestExecutionLevel user
   !define ASSET_DIR "..\assets"
 !endif
 
-!define APP_NAME "校园网自愈守护"
-!define APP_EN "Campus Guard"
-!define PUBLISHER "Campus Guard Contributors"
+!define APP_NAME "CampusGuard"
+!define APP_EN "CampusGuard"
+!define PUBLISHER "CampusGuard Contributors"
 
 Name "${APP_NAME} ${APP_EN} ${PRODUCT_VERSION}"
 OutFile "${DIST_DIR}\CampusGuard-${PRODUCT_VERSION}-Setup.exe"

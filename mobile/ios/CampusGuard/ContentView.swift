@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import Combine
 import Network
+import UserNotifications
 import Darwin
 
 // MARK: - Apple HIG Design Tokens
@@ -205,6 +206,9 @@ struct ContentView: View {
     @State private var countdownBase = Date()
     @State private var countdownTotal: TimeInterval = 0
     @State private var overviewTickerStart = Date()
+    @State private var schoolLogo: UIImage?
+    @State private var schoolLogoId = ""
+    @State private var lastNotifiedHeals = -1
     private let uiSecondTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -241,7 +245,7 @@ struct ContentView: View {
         .onChange(of: scenePhase) { phase in
             if phase == .active && didBootstrap {
                 refresh()
-                probe(silent: true)
+                if guardEnabled { probe(silent: true) }
             }
         }
         .sheet(item: $activeSheet) { sheet in
@@ -333,11 +337,15 @@ struct ContentView: View {
 
             bannerCard
 
+            if wifiReconnectNeeded {
+                wifiReconnectBanner
+            }
+
             liveStatsCard
 
             sectionTitle("守护")
             guardianCard
-            footNote("「自动探测」开启时，后台守护会按周期探测并自愈；关闭后仅手动探测。会话保活、链路重连与系统通知可独立开关。")
+            footNote("「自动探测」开启时，后台守护会按周期探测并自愈；关闭后周期探测与进度条即停止，仅保留手动探测。其余三项开关独立生效。")
 
             sectionTitle("账号")
             accountCard
@@ -367,6 +375,58 @@ struct ContentView: View {
                 Spacer(minLength: 0)
             }
             .padding(.bottom, 14)
+
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.white)
+                    if let logo = schoolLogo {
+                        Image(uiImage: logo)
+                            .resizable()
+                            .scaledToFit()
+                            .padding(4)
+                    } else {
+                        Image(systemName: "building.columns")
+                            .font(.system(size: 20, weight: .medium))
+                            .foregroundColor(HIG.brand)
+                    }
+                }
+                .frame(width: 48, height: 48)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(HIG.sep, lineWidth: 0.5)
+                )
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("当前校园网")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(HIG.brand)
+                    Text(currentSchoolName)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(HIG.label)
+                        .lineLimit(1)
+                    if !str(snapshot["wifi_ssid"]).isEmpty {
+                        Text(str(snapshot["wifi_ssid"]))
+                            .font(.system(size: 11.5))
+                            .foregroundColor(HIG.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+                if !boolValue(snapshot["wifi_connected"]) {
+                    Text("未连接 Wi‑Fi")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(HIG.orange)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(HIG.orange.opacity(0.12))
+                        .clipShape(Capsule())
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(HIG.barBg)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .padding(.bottom, 4)
 
             HStack(spacing: 0) {
                 metricCell("\(checks)", label: "探测次数")
@@ -420,6 +480,38 @@ struct ContentView: View {
         return v > 0 ? v : 15
     }
 
+    private var guardEnabled: Bool {
+        config.isEmpty ? true : boolValue(config["enabled"])
+    }
+
+    private var wifiReconnectNeeded: Bool {
+        boolValue(config["wifi_reconnect"]) && !boolValue(snapshot["wifi_connected"])
+    }
+
+    private var wifiReconnectBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "wifi.exclamationmark")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundColor(HIG.orange)
+            Text("Wi‑Fi 链路重连已开启，当前未连接校园网")
+                .font(.system(size: 13.5))
+                .foregroundColor(HIG.label)
+                .lineLimit(2)
+            Spacer(minLength: 4)
+            Button("去连接") {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            }
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundColor(HIG.blue)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .background(HIG.card)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
     private var probeRemainSec: Int {
         let interval = probeIntervalSec
         let elapsed = Int(max(0, now.timeIntervalSince(overviewTickerStart)))
@@ -427,7 +519,8 @@ struct ContentView: View {
     }
 
     private var probeProgress: Double {
-        Double(probeIntervalSec - probeRemainSec) / Double(probeIntervalSec)
+        guard guardEnabled else { return 0 }
+        return Double(probeIntervalSec - probeRemainSec) / Double(probeIntervalSec)
     }
 
     private func formatCountdown(_ sec: TimeInterval) -> String {
@@ -458,9 +551,9 @@ struct ContentView: View {
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundColor(HIG.label)
                 Spacer(minLength: 8)
-                Text("每 \(probeIntervalSec) 秒刷新")
+                Text(guardEnabled ? "每 \(probeIntervalSec) 秒刷新" : "自动探测已暂停")
                     .font(.system(size: 12))
-                    .foregroundColor(HIG.secondary)
+                    .foregroundColor(guardEnabled ? HIG.secondary : HIG.orange)
             }
             .padding(.horizontal, 16)
             .padding(.top, 14)
@@ -503,9 +596,9 @@ struct ContentView: View {
             .padding(.top, 10)
 
             HStack(spacing: 6) {
-                Text("\(probeRemainSec) 秒后自动探测")
+                Text(guardEnabled ? "\(probeRemainSec) 秒后自动探测" : "自动探测与自愈已关闭 · 仅手动探测")
                     .font(.system(size: 12.5))
-                    .foregroundColor(HIG.secondary)
+                    .foregroundColor(guardEnabled ? HIG.secondary : HIG.orange)
                     .monospacedDigit()
                 Text("·")
                     .font(.system(size: 12.5))
@@ -557,28 +650,47 @@ struct ContentView: View {
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
+    private func toggleHint(_ key: String, _ on: Bool) -> String {
+        switch key {
+        case "enabled": return on ? "周期探测与自动自愈运行中" : "已停止周期探测，仅保留手动探测"
+        case "keepalive": return on ? "定期刷新在线会话与账号信息" : "不再定期保活与刷新账号"
+        case "wifi_reconnect": return on ? "链路断开时提示并引导重连校园 Wi‑Fi" : "链路断开不主动重连"
+        case "notify": return on ? "自愈结果与异常会发送系统通知" : "不发送系统通知"
+        default: return ""
+        }
+    }
+
     private func toggleRow(icon: String, color: Color, title: String, key: String, first: Bool) -> some View {
-        HStack(spacing: 12) {
+        let on = boolValue(config[key])
+        return HStack(spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(color)
+                    .fill(on ? color : HIG.gray.opacity(0.45))
                     .frame(width: 30, height: 30)
                 Image(systemName: icon)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(.white)
             }
-            Text(title)
-                .font(.system(size: 17))
-                .foregroundColor(HIG.label)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundColor(HIG.label)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Text(toggleHint(key, on))
+                    .font(.system(size: 11.5))
+                    .foregroundColor(HIG.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
             Spacer(minLength: 8)
             Toggle("", isOn: configBoolBinding(key))
                 .labelsHidden()
                 .toggleStyle(SwitchToggleStyle(tint: HIG.green))
         }
         .padding(.horizontal, 16)
-        .frame(minHeight: 48)
+        .padding(.vertical, 8)
+        .frame(minHeight: 60)
         .overlay(alignment: .top) {
             if !first { rowDivider(inset: 58) }
         }
@@ -1618,7 +1730,7 @@ struct ContentView: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundColor(HIG.brandSoft.opacity(0.85))
                     .padding(.top, 20)
-                Text("校园网自愈守护")
+                Text("CampusGuard")
                     .font(.system(size: 26, weight: .bold))
                     .foregroundColor(.white)
                     .padding(.top, 6)
@@ -1631,8 +1743,8 @@ struct ContentView: View {
                     .frame(width: 32, height: 2)
                     .padding(.top, 22)
                 HStack {
-                    Text("Campus Guard")
-                        .font(.system(size: 12.5))
+                    Text("SELF-HEALING CAMPUS NETWORK")
+                        .font(.system(size: 11.5, weight: .medium))
                         .foregroundColor(HIG.brandSoft.opacity(0.8))
                     Spacer(minLength: 8)
                     Text("版本 v\(appVersion)")
@@ -1804,7 +1916,7 @@ struct ContentView: View {
                 .padding(.top, 10)
             }
 
-            Text("© 2026 校园网自愈守护 · 为每一次稳定连接而作")
+            Text("© 2026 CampusGuard · 为每一次稳定连接而作")
                 .font(.system(size: 11.5))
                 .foregroundColor(HIG.secondary)
                 .frame(maxWidth: .infinity)
@@ -2293,12 +2405,32 @@ struct ContentView: View {
     }
 
     private func autoProbeTick() {
-        guard scenePhase == .active, didBootstrap, !busy else { return }
+        guard scenePhase == .active, didBootstrap, !busy, guardEnabled else { return }
         tickCount += 1
         probe(silent: true)
-        refresh()
         if tickCount % 2 == 0 {
             loadDevices(announce: false)
+        }
+    }
+
+    private func requestNotifyPermission() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    private func postGuardNotification(title: String, body: String) {
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { settings in
+            guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            content.sound = .default
+            let req = UNNotificationRequest(
+                identifier: "CampusGuard.\(Int(Date().timeIntervalSince1970))",
+                content: content,
+                trigger: nil
+            )
+            center.add(req, withCompletionHandler: nil)
         }
     }
 
@@ -2331,9 +2463,38 @@ struct ContentView: View {
             countdownTotal = total
             countdownBase = Date()
         }
+        let sid = str((data["config"] as? [String: Any])?["school_id"])
+        if !sid.isEmpty && sid != schoolLogoId {
+            schoolLogoId = sid
+            loadSchoolLogo(sid)
+        }
         if fillForm {
             fillFormIfNeeded(from: data)
         }
+    }
+
+    private func loadSchoolLogo(_ sid: String) {
+        runInBackground {
+            let resp = Core.shared.call("school_logo", ["school_id": sid])
+            guard resp["ok"] as? Bool == true,
+                  let data = resp["data"] as? [String: Any],
+                  let uri = data["logo"] as? String,
+                  let comma = uri.firstIndex(of: ","),
+                  let raw = Data(base64Encoded: String(uri[uri.index(after: comma)...])),
+                  let img = UIImage(data: raw) else { return }
+            DispatchQueue.main.async {
+                if schoolLogoId == sid { schoolLogo = img }
+            }
+        }
+    }
+
+    private var currentSchoolName: String {
+        let sid = str(config["school_id"])
+        for s in schools where str(s["id"]) == sid {
+            let name = str(s["name"])
+            if !name.isEmpty { return name }
+        }
+        return "未选择学校"
     }
 
     private func autoLoadDevicesIfNeeded() {
@@ -2365,8 +2526,17 @@ struct ContentView: View {
             DispatchQueue.main.async {
                 if resp["ok"] as? Bool == true, let data = resp["data"] as? [String: Any] {
                     applySnapshot(data, fillForm: snapshot.isEmpty)
+                    let action = str(data["action"])
+                    let heals = intValue((data["state"] as? [String: Any])?["heals"])
+                    let notifyOn = boolValue((data["config"] as? [String: Any])?["notify"])
+                    if silent && notifyOn && lastNotifiedHeals >= 0 && heals > lastNotifiedHeals {
+                        postGuardNotification(
+                            title: "CampusGuard · 自愈完成",
+                            body: action.isEmpty ? "网络已自动恢复连接" : action
+                        )
+                    }
+                    lastNotifiedHeals = heals
                     if !silent {
-                        let action = str(data["action"])
                         showToast(action.isEmpty ? "探测完成" : action)
                     }
                     autoLoadDevicesIfNeeded()
@@ -2393,6 +2563,13 @@ struct ContentView: View {
             DispatchQueue.main.async {
                 if resp["ok"] as? Bool == true, let data = resp["data"] as? [String: Any] {
                     applySnapshot(data, fillForm: false)
+                    if key == "notify" && boolValue(cfg["notify"]) {
+                        requestNotifyPermission()
+                    }
+                    if key == "enabled" && boolValue(cfg["enabled"]) {
+                        overviewTickerStart = Date()
+                        probe(silent: true)
+                    }
                     showToast(label)
                 } else {
                     let err = str(resp["error"])
@@ -2613,7 +2790,7 @@ struct ContentView: View {
         let detail = str(snapshot["detail"])
         let cookieState = isCookieImported(config) ? "已导入" : "未导入"
         shareText = """
-        校园网自愈守护 状态摘要
+        CampusGuard 状态摘要
         状态：\(statusTitle)（\(detail.isEmpty ? "暂无" : detail)）
         统计：探测 \(checks) 次 · 自愈 \(heals) 次
         在线设备数：\(devicesSynced ? "\(devices.count)" : "未同步")

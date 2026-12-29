@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 pub const HUST_SVG: &[u8] = include_bytes!("../../../assets/hust_logo.svg");
+/// 内置学校高清校徽（透明底 PNG，640px 长边），供移动端总览页展示当前校园网身份
+pub const HUST_LOGO_PNG: &[u8] = include_bytes!("../../../assets/school_logo_hust.png");
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SchoolProfile {
@@ -46,6 +48,40 @@ impl SchoolProfile {
             return None;
         }
         std::fs::read(resolve_logo_path(path)).ok()
+    }
+
+    /// 返回可直接用于 Android Bitmap / iOS UIImage 的高清 PNG 校徽。
+    /// 自定义学校的 SVG 校徽会按 512px 光栅化；内置学校直接使用预渲染高清 PNG。
+    pub fn logo_png_bytes(&self) -> Option<Vec<u8>> {
+        if !self.custom {
+            return Some(HUST_LOGO_PNG.to_vec());
+        }
+        let bytes = self.logo_bytes()?;
+        if bytes.starts_with(b"\x89PNG") || bytes.starts_with(b"\xff\xd8\xff") {
+            return Some(bytes);
+        }
+        let opts = resvg::usvg::Options::default();
+        let tree = resvg::usvg::Tree::from_data(
+            &bytes,
+            &opts,
+            &resvg::usvg::Resolvers::default(),
+        )
+        .ok()?;
+        let size = tree.size();
+        let max_side = size.width().max(size.height());
+        if max_side <= 0.0 {
+            return None;
+        }
+        let scale = 512.0 / max_side;
+        let w = (size.width() * scale).ceil() as u32;
+        let h = (size.height() * scale).ceil() as u32;
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)?;
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::from_scale(scale, scale),
+            &mut pixmap.as_mut(),
+        );
+        pixmap.encode_png().ok()
     }
 }
 

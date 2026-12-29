@@ -236,7 +236,7 @@ impl GuardApp {
     }
 
     fn options(&self) -> Options {
-        Options::new(format!("校园网自愈守护 · {}", self.school().name))
+        Options::new(format!("CampusGuard · {}", self.school().name))
             .size(780, 620)
             .min_size(620, 480)
             .centered()
@@ -443,7 +443,7 @@ impl App for GuardApp {
                 &icons::tray_bitmap(self.school(), [100, 116, 139, 255]),
             ) {
                 Ok(tray) => {
-                    let brand = format!("校园网自愈守护 · {}", self.school().short);
+                    let brand = format!("CampusGuard · {}", self.school().short);
                     tray.wake_with(app.waker());
                     tray.set_tooltip(&brand);
                     tray.set_menu(
@@ -615,7 +615,7 @@ impl App for GuardApp {
         ui.row().w_fill().px(20).py(14).gap(12).items_center().children(|ui| {
             ui.image(&self.logo).size(36.0, 36.0);
             ui.column().gap(2).children(|ui| {
-                ui.heading(format!("校园网自愈守护 · {}", s.short));
+                ui.heading(format!("CampusGuard · {}", s.short));
                 ui.text(s.en).muted().text_sm();
             });
             ui.spacer();
@@ -679,7 +679,7 @@ impl GuardApp {
 
         ui.scroll().w_fill().h_fill().px(28).py(22).children(|ui| {
             ui.column().gap(4).children(|ui| {
-                ui.text("欢迎使用 · 校园网自愈守护").muted().text_sm();
+                ui.text("欢迎使用 · CampusGuard").muted().text_sm();
                 ui.heading("选择你的学校");
                 ui.text("当前学校决定应用窗口、托盘与进程图标；不同高校的认证地址与规则不同，可手动新增学校或交给 Agent 自动适配。")
                     .muted()
@@ -1761,13 +1761,13 @@ impl GuardApp {
             });
 
             ui.card().w_fill().mt(10).children(|ui| {
-                ui.text(format_args!("品牌与学校档案 · 校园网自愈守护 v{}", env!("CARGO_PKG_VERSION")))
+                ui.text(format_args!("品牌与学校档案 · CampusGuard v{}", env!("CARGO_PKG_VERSION")))
                     .font_semibold();
                 ui.row().w_fill().gap(12).items_center().mt(6).children(|ui| {
                     ui.image(&self.brand_logo).size(40.0, 40.0);
                     ui.image(&self.logo).size(40.0, 40.0);
                     ui.column().gap(2).children(|ui| {
-                        ui.text(format_args!("Campus Guard · {}", s.name)).font_semibold();
+                        ui.text(format_args!("CampusGuard · {}", s.name)).font_semibold();
                         ui.text(&s.en).muted().text_sm();
                         ui.text(format_args!("认证协议 {} · 校徽来源 {}", s.auth_mode, s.logo_source))
                             .muted()
@@ -2356,7 +2356,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(|s| s.short.as_str())
             .unwrap_or("校园网");
         let ok = notify::toast(
-            &format!("{brand} · 校园网自愈守护"),
+            &format!("{brand} · CampusGuard"),
             "通知自检：断线与自动自愈提醒已启用",
         );
         println!("系统通知自检：{}", if ok { "成功" } else { "失败" });

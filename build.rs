@@ -66,12 +66,12 @@ fn main() {
            BEGIN\n\
              BLOCK \"040904b0\"\n\
              BEGIN\n\
-               VALUE \"CompanyName\", \"校园网自愈守护 Campus Guard\"\n\
-               VALUE \"FileDescription\", \"校园网自愈守护 · 多高校认证自愈助手\"\n\
+               VALUE \"CompanyName\", \"CampusGuard\"\n\
+               VALUE \"FileDescription\", \"CampusGuard · 多高校认证自愈助手\"\n\
                VALUE \"FileVersion\", \"1.3.7.0\"\n\
                VALUE \"InternalName\", \"campus_guard\"\n\
                VALUE \"OriginalFilename\", \"campus_guard.exe\"\n\
-               VALUE \"ProductName\", \"校园网自愈守护 Campus Guard\"\n\
+               VALUE \"ProductName\", \"CampusGuard\"\n\
                VALUE \"ProductVersion\", \"1.3.7\"\n\
              END\n\
            END\n\

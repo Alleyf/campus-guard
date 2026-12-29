@@ -2,7 +2,7 @@
 name = "campus-mobile"
 version = "1.3.7"
 edition = "2021"
-description = "C ABI and Android JNI bridge for Campus Guard core"
+description = "C ABI and Android JNI bridge for CampusGuard core"
 
 [lib]
 name = "campus_mobile"

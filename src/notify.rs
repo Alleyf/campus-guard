@@ -3,7 +3,7 @@
 //! 同时在开始菜单创建带 AUMID 的快捷方式，使非商店桌面应用也能正常弹出通知。
 
 pub const APP_ID: &str = "CampusGuard.App";
-pub const BRAND: &str = "校园网自愈守护 · Campus Guard";
+pub const BRAND: &str = "CampusGuard";
 
 /// 当前学校简称：用于系统通知与快捷方式描述，保持品牌与学校一致
 fn school_short() -> String {
