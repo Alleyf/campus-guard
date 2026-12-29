@@ -177,9 +177,15 @@ impl Config {
                         let _ = cfg.save();
                     }
                 }
-                // 启动时丢弃上次持久化的 queryString（含与具体设备绑定的 wlanuserip/mac），
-                // 等待探测写入当前设备参数，避免把旧设备会话参数带到新环境
-                if cfg.portal_url.contains("wlanuserip=") {
+                // 保留本机运行时探测到的 queryString：设备已在线时网关不再强制门户重定向，
+                // 若启动时清空会导致手动认证、保活与 getOnlineUserInfo 回退全部拿不到参数。
+                // 切换学校/门户地址时由 apply_school / apply_portal_base 清理；探测拿到新参数时覆写。
+                if !cfg.portal_url.trim().is_empty()
+                    && !cfg
+                        .portal_url
+                        .to_ascii_lowercase()
+                        .starts_with(&cfg.portal_base.to_ascii_lowercase())
+                {
                     cfg.clear_portal_query();
                     let _ = cfg.save();
                 }

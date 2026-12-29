@@ -193,7 +193,8 @@ fn self_url_cooling() -> bool {
 
 /// 使用门户 `getOnlineUserInfo` 下发的 selfUrl 免密换取自助服务会话
 fn login_portal_sso(cfg: &Config) -> Result<String, String> {
-    let (_, acc) = net::get_online_info_with_retry(cfg, 1)?;
+    // 门户在会话刚建立时常先返回 result:"wait" 且不携带 selfUrl，需多次轻量重试
+    let (_, acc) = net::get_online_info_with_retry(cfg, 4)?;
     if acc.self_url.is_empty() {
         return Err("门户未下发自助服务单点登录地址".into());
     }
@@ -212,6 +213,15 @@ fn login_portal_sso(cfg: &Config) -> Result<String, String> {
 fn decode_gbk(bytes: &[u8]) -> String {
     let (s, _, _) = GBK.decode(bytes);
     s.into_owned()
+}
+
+/// 统一身份认证（pass.hust.edu.cn）页面为 UTF-8，自助服务页面为 GBK；
+/// 按 UTF-8 优先解码，避免把 CAS 的真实失败原因解成乱码后被吞掉
+fn decode_cas_html(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => decode_gbk(bytes),
+    }
 }
 
 fn base64_decode(input: &str) -> Option<Vec<u8>> {
@@ -551,9 +561,13 @@ fn cas_form_fields(html: &str) -> (String, String, String) {
 }
 
 fn cas_error_text(html: &str) -> String {
+    if html.contains("authorise_title") && html.contains("请求出错") {
+        return "统一身份认证请求异常，请重新获取验证码后重试".into();
+    }
+    let mut counter = String::new();
     for marker in [
-        "id=\"errormsghide\"",
         "id=\"errormsg\"",
+        "id=\"errormsghide\"",
         "class=\"error-msg-box\"",
         "id=\"errorMsg\"",
         "id=\"error\"",
@@ -563,9 +577,17 @@ fn cas_error_text(html: &str) -> String {
             let inner = inner.split("</div>").next().unwrap_or(inner);
             let text = strip_tags(inner).trim().to_string();
             if !text.is_empty() && text.len() < 120 {
+                // 隐藏字段里常只有「连续登录失败5次…剩余次数4」的计数，不是失败原因本身
+                if text.contains("连续登录失败") || text.contains("剩余次数") {
+                    counter = text;
+                    continue;
+                }
                 return text;
             }
         }
+    }
+    if !counter.is_empty() {
+        return format!("验证码或密码未通过统一身份认证（{counter}）");
     }
     "统一身份认证未通过（若验证码无误，请确认填写的是智慧华中大统一身份认证密码，而非校园网 ePortal 密码）".into()
 }
@@ -594,7 +616,7 @@ pub fn cas_challenge(cfg: &Config) -> Result<CasChallenge, String> {
         return Err("该校未启用 CAS 统一身份认证".into());
     }
     let login_page = req(&cas_url, "GET", &[], &[("Accept", "text/html")])?;
-    let html = String::from_utf8_lossy(&login_page.body);
+    let html = decode_cas_html(&login_page.body);
     let (lt, execution, action) = cas_form_fields(&html);
     if lt.is_empty() {
         return Err("统一身份认证未返回表单令牌".into());
@@ -788,6 +810,7 @@ pub fn login_cas_with_code_and_pwd(
     let pwd = cas_login_password(cfg, pwd_override)?;
     let rsa_url = join_url(&ch.cas_url, "rsa");
     let key_resp = req(&rsa_url, "POST", &[], &[("Referer", &ch.cas_url), ("Cookie", &ch.cookie)])?;
+    let cookie = merge_cookie(&ch.cookie, &decode_cookie(&key_resp));
     let key_json: serde_json::Value =
         serde_json::from_slice(&key_resp.body).map_err(|_| "CAS 公钥响应解析失败".to_string())?;
     let pk = key_json
@@ -814,20 +837,25 @@ pub fn login_cas_with_code_and_pwd(
         &[
             ("Content-Type", "application/x-www-form-urlencoded"),
             ("Referer", &ch.cas_url),
-            ("Cookie", &ch.cookie),
+            ("Cookie", &cookie),
         ],
     )?;
     if resp.location.is_empty() || resp.location.contains("/cas/login") {
-        return Err(cas_error_text(&decode_gbk(&resp.body)));
+        let mut err = cas_error_text(&decode_cas_html(&resp.body));
+        if pwd_override.is_none() && cfg.self_service_password.trim().is_empty() {
+            err.push_str("；本次使用的是校园网门户密码，若统一身份认证密码不同，请在验证码卡片中直接输入后重试（连续失败 5 次会锁定 1 分钟）");
+        }
+        return Err(err);
     }
     // CAS 回调 sso.jsf 后才由自助服务系统下发最终 JSESSIONID
     let sso_callback = join_url(&ch.cas_url, &resp.location);
+    let callback_cookie = merge_cookie(&cookie, &decode_cookie(&resp));
     let mut ck = String::new();
-    if let Ok(r) = req(&sso_callback, "GET", &[], &[("Cookie", &ch.cookie)]) {
+    if let Ok(r) = req(&sso_callback, "GET", &[], &[("Cookie", &callback_cookie)]) {
         ck = decode_cookie(&r);
         if ck.is_empty() && !r.location.is_empty() {
             let target = join_url(&sso_callback, &r.location);
-            if let Ok(r2) = req(&target, "GET", &[], &[("Cookie", &ch.cookie)]) {
+            if let Ok(r2) = req(&target, "GET", &[], &[("Cookie", &callback_cookie)]) {
                 ck = decode_cookie(&r2);
             }
         }
@@ -1398,6 +1426,12 @@ mod tests {
         let html = "<div id=\"errormsg\" class=\"error-msg-box\"></div><div id=\"errormsghide\" style=\"display:none\">用户名或密码输入有误</div>";
         assert_eq!(cas_error_text(html), "用户名或密码输入有误");
         assert!(cas_error_text("<html>no message</html>").contains("统一身份认证未通过"));
+        // 学校 CAS 失败页常只回填「连续登录失败…剩余次数」计数，需解释清楚而不是只显示计数
+        let counter = "<span id=\"errormsghide\">连续登录失败5次，账号将被锁定1分钟，剩余次数4<br/></span>";
+        let text = cas_error_text(counter);
+        assert!(text.contains("验证码或密码未通过"), "{text}");
+        assert!(text.contains("剩余次数4"), "{text}");
+        assert!(cas_error_text("<span class=\"authorise_title\">请求出错</span>").contains("请求异常"));
     }
 
     #[test]

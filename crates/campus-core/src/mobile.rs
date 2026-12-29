@@ -483,7 +483,7 @@ impl MobileCore {
         }
         // 已在线且当前会话就是本账号：直接刷新账号信息，无需重复认证
         if net_status == NetStatus::Online {
-            if let Ok((_, acc)) = net::get_online_info(&self.cfg) {
+            if let Ok((_, acc)) = net::get_online_info_with_retry(&self.cfg, 3) {
                 let matches = acc.user_id.eq_ignore_ascii_case(user)
                     || acc.user_name.eq_ignore_ascii_case(user)
                     || (acc.user_id.is_empty() && acc.user_name.is_empty());
@@ -498,12 +498,6 @@ impl MobileCore {
                 }
             }
         }
-        if let Err(reason) = self.auth_gate() {
-            let reason = self.gate_blocked(reason);
-            self.save();
-            return Ok(self.no_change_snapshot(reason, false));
-        }
-        self.auth_record();
         let qs = if qs.is_empty() {
             let fetched = net::fetch_portal_query(&self.cfg);
             if !fetched.is_empty() {
@@ -513,6 +507,19 @@ impl MobileCore {
         } else {
             qs
         };
+        // 已在线时网关不会重定向并下发新的 queryString；若也没有历史参数，不应报「获取认证参数失败」
+        if net_status == NetStatus::Online && qs.is_empty() {
+            let msg = "当前已连接校园网且外网正常，但门户未返回在线会话信息；请稍后重试或断开重连校园网 Wi‑Fi 后再认证".to_string();
+            self.log(msg.clone());
+            self.save();
+            return Ok(self.no_change_snapshot(msg, false));
+        }
+        if let Err(reason) = self.auth_gate() {
+            let reason = self.gate_blocked(reason);
+            self.save();
+            return Ok(self.no_change_snapshot(reason, false));
+        }
+        self.auth_record();
         match net::login(&self.cfg, &qs) {
             Ok(msg) => {
                 let action = self.refresh_after_login(&msg);
@@ -651,9 +658,21 @@ impl MobileCore {
 
     fn do_captcha_login(&mut self, code: &str, password: Option<&str>) -> Result<Value, String> {
         let ch = self.cas.clone().ok_or_else(|| "请先获取验证码".to_string())?;
-        let count = selfservice::login_cas_with_code_and_pwd(&mut self.cfg, &ch, code, password)?;
-        let _ = self.cfg.save();
+        // 即使失败，CAS 也会消费本次 lt / 验证码，必须丢弃挑战以免下次用旧令牌重试
         self.cas = None;
+        let count = match selfservice::login_cas_with_code_and_pwd(&mut self.cfg, &ch, code, password) {
+            Ok(c) => c,
+            Err(e) => {
+                let text = if e.contains("重新获取验证码") {
+                    e
+                } else {
+                    format!("{e}；请重新获取验证码后重试")
+                };
+                self.log(text.clone());
+                return Err(text);
+            }
+        };
+        let _ = self.cfg.save();
         self.log(format_args!("统一身份认证登录成功，写入 {} 条会话", count));
         Ok(json!({ "imported": count, "config": self.cfg }))
     }

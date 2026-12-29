@@ -164,7 +164,9 @@ fn http_req_inner(
         .and_then(|s| s.parse::<u16>().ok())
         .unwrap_or(0);
     let mut location = String::new();
-    let mut cookie = String::new();
+    // 保留全部 Set-Cookie（含 BIGipServerpool-icdc-cas2 等负载均衡粘滞 Cookie）：
+    // 统一身份认证验证码与 lt 绑定到后端节点，只发 JSESSIONID 可能被调度到另一节点而校验失败
+    let mut cookies: Vec<(String, String)> = Vec::new();
     let mut chunked = false;
     let mut content_length: Option<usize> = None;
     for line in lines {
@@ -173,8 +175,11 @@ fn http_req_inner(
             location = line[10..].trim().to_string();
         } else if lower.starts_with("set-cookie:") {
             if let Some(v) = line[11..].split(';').next() {
-                if v.starts_with("JSESSIONID=") {
-                    cookie = v.trim().to_string();
+                let kv = v.trim();
+                if let Some((k, _)) = kv.split_once('=') {
+                    let k = k.trim().to_string();
+                    cookies.retain(|(key, _)| !key.eq_ignore_ascii_case(&k));
+                    cookies.push((k, kv.to_string()));
                 }
             }
         } else if lower.contains("transfer-encoding: chunked") {
@@ -231,6 +236,11 @@ fn http_req_inner(
             data.truncate(max_body);
         }
     }
+    let cookie = cookies
+        .into_iter()
+        .map(|(_, v)| v)
+        .collect::<Vec<_>>()
+        .join("; ");
     Ok(HttpResp { status, location, cookie, body: data })
 }
 
@@ -1482,5 +1492,32 @@ mod tests {
         assert_eq!(devs[1].mac, "112233445566");
         assert_eq!(devs[1].nosense_uuid, "uuid-1");
         assert_eq!(devs[1].name, "Android 设备");
+    }
+
+    #[test]
+    fn http_req_retains_all_set_cookies() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let resp = "HTTP/1.1 200 OK\r\nSet-Cookie: BIGipServerpool-icdc-cas2=nodeA; path=/; HttpOnly\r\nSet-Cookie: JSESSIONID=sess123; path=/; HttpOnly\r\nContent-Length: 2\r\n\r\nok";
+            stream.write_all(resp.as_bytes()).unwrap();
+        });
+        let resp = http_req(
+            &format!("http://127.0.0.1:{port}/"),
+            "GET",
+            &[],
+            &[],
+            Duration::from_secs(3),
+            256,
+        )
+        .unwrap();
+        handle.join().unwrap();
+        assert!(resp.cookie.contains("BIGipServerpool-icdc-cas2=nodeA"), "{}", resp.cookie);
+        assert!(resp.cookie.contains("JSESSIONID=sess123"), "{}", resp.cookie);
     }
 }
