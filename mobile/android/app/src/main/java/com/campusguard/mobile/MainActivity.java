@@ -4,6 +4,7 @@ import android.Manifest;
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
@@ -30,6 +31,7 @@ import android.util.Base64;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.WindowManager;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
@@ -178,6 +180,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Core.init(this);
+        serviceRunning = queryServiceRunning();
         lastDeviceSync = prefs().getString(KEY_LAST_DEVICE_SYNC, "");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -329,9 +332,9 @@ public class MainActivity extends Activity {
         searchBar.setOrientation(LinearLayout.HORIZONTAL);
         searchBar.setGravity(Gravity.CENTER_VERTICAL);
         searchBar.setPadding(dp(16), 0, dp(8), 0);
-        searchBar.setLayoutParams(new LinearLayout.LayoutParams(MATCH, dp(52)));
+        searchBar.setLayoutParams(new LinearLayout.LayoutParams(MATCH, dp(50)));
 
-        ImageView searchIcon = icon(R.drawable.ic_search, 22, C_ON_SURFACE_VARIANT);
+        ImageView searchIcon = icon(R.drawable.ic_search, 20, C_PRIMARY);
         searchBar.addView(searchIcon, new LinearLayout.LayoutParams(dp(22), dp(22)));
 
         searchInput = new EditText(this);
@@ -339,9 +342,9 @@ public class MainActivity extends Activity {
         searchInput.setSingleLine(true);
         searchInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         searchInput.setInputType(InputType.TYPE_CLASS_TEXT);
-        searchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        searchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         searchInput.setTextColor(C_ON_SURFACE);
-        searchInput.setHintTextColor(C_ON_SURFACE_VARIANT);
+        searchInput.setHintTextColor(Color.argb(150, 90, 107, 105));
         searchInput.setPadding(dp(10), 0, 0, 0);
         searchInput.setIncludeFontPadding(false);
         LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(0, MATCH, 1f);
@@ -380,8 +383,9 @@ public class MainActivity extends Activity {
 
     private void updateSearchStyle() {
         if (searchBar == null) return;
-        searchBar.setBackground(roundRect(searchFocused ? C_SURFACE_LOW : C_SURFACE_HIGH, 26,
-                searchFocused ? C_PRIMARY : 0, searchFocused ? 1.5f : 0f));
+        searchBar.setBackground(roundRect(C_CARD, 18,
+                searchFocused ? C_PRIMARY : C_OUTLINE_VARIANT, searchFocused ? 1.6f : 1f));
+        searchBar.setElevation(dp(searchFocused ? 3 : 1));
         if (searchClear != null) searchClear.setVisibility(searchQuery.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
@@ -1332,7 +1336,9 @@ public class MainActivity extends Activity {
         boolean isCurrent = d.optBoolean("is_current", false);
 
         LinearLayout row = card(18, 0);
-        row.setPadding(dp(6), dp(10), dp(6), dp(10));
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(10), dp(12), dp(10), dp(12));
         row.setBackground(ripple(roundRect(picked ? C_TINT_SOFT() : C_CARD, 18,
                 picked ? C_PRIMARY : C_BORDER, picked ? 1.5f : 1f), Color.argb(20, 0, 106, 106)));
         row.setElevation(dp(picked ? 1 : 2));
@@ -1345,7 +1351,7 @@ public class MainActivity extends Activity {
         avatar.addView(icon(isCurrent ? R.drawable.ic_home : (mab ? R.drawable.ic_shield : R.drawable.ic_devices),
                 20, isCurrent ? C_ON_PRIMARY : (mab ? C_ACCENT : C_PRIMARY)),
                 new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
-        row.addView(avatar, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        row.addView(avatar, new LinearLayout.LayoutParams(dp(44), dp(44)));
 
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -1355,7 +1361,7 @@ public class MainActivity extends Activity {
         TextView n = tv(name.isEmpty() ? "未命名设备" : name, 15.5f, C_ON_SURFACE, true);
         n.setSingleLine(true);
         n.setEllipsize(TextUtils.TruncateAt.END);
-        nameLine.addView(n, new LinearLayout.LayoutParams(WRAP, WRAP));
+        nameLine.addView(n, new LinearLayout.LayoutParams(0, WRAP, 1f));
         if (isCurrent) {
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(WRAP, WRAP);
             blp.leftMargin = dp(8);
@@ -1396,7 +1402,7 @@ public class MainActivity extends Activity {
 
         LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(0, WRAP, 1f);
         bodyLp.leftMargin = dp(12);
-        bodyLp.rightMargin = dp(6);
+        bodyLp.rightMargin = dp(8);
         row.addView(body, bodyLp);
 
         // 右侧状态：选中勾选或更多箭头
@@ -1608,30 +1614,31 @@ public class MainActivity extends Activity {
         void set(String value);
     }
 
-    /** 表单输入框：13sp 标签 + 52dp 圆角 14 描边框，密码可见性可切换，只读样式用于下拉选择。 */
+    /** 表单输入框：12.5sp 品牌色标签 + 54dp 白底圆角输入框，聚焦主色描边，密码显隐与下拉选择器统一。 */
     private View textField(String label, int inputType, String hint, String value, boolean picker, TextSetter setter) {
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setPadding(0, dp(10), 0, dp(2));
+        wrap.setPadding(0, dp(12), 0, dp(2));
 
-        TextView lab = tv(label, 12.5f, C_ON_SURFACE_VARIANT, true);
-        lab.setPadding(dp(4), 0, dp(4), dp(6));
+        TextView lab = tv(label, 12.5f, C_PRIMARY, true);
+        lab.setPadding(dp(4), 0, dp(4), dp(7));
         wrap.addView(lab);
 
         boolean password = (inputType & InputType.TYPE_TEXT_VARIATION_PASSWORD) != 0;
         FrameLayout box = new FrameLayout(this);
-        box.setBackground(roundRect(C_SURFACE_LOW, 14, C_BORDER, 1f));
+        box.setBackground(roundRect(C_CARD, 16, C_OUTLINE_VARIANT, 1f));
+        box.setElevation(dp(1));
 
         EditText input = new EditText(this);
         input.setBackground(null);
         input.setSingleLine(true);
         input.setInputType(inputType);
-        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         input.setTextColor(C_ON_SURFACE);
-        input.setHintTextColor(Color.argb(150, 90, 107, 105));
+        input.setHintTextColor(Color.argb(140, 90, 107, 105));
         input.setHint(hint);
         input.setText(value == null ? "" : value);
-        input.setPadding(dp(14), 0, dp(password ? 46 : 14), 0);
+        input.setPadding(dp(16), 0, dp(password || picker ? 54 : 16), 0);
         input.setIncludeFontPadding(false);
         input.setFocusable(!picker);
         input.setCursorVisible(!picker);
@@ -1644,13 +1651,21 @@ public class MainActivity extends Activity {
         box.addView(input, new FrameLayout.LayoutParams(MATCH, MATCH));
 
         if (picker) {
-            ImageView chev = icon(R.drawable.ic_back, 18, C_ON_SURFACE_VARIANT);
-            chev.setRotation(270f);
-            box.addView(chev, new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER_VERTICAL | Gravity.END));
+            FrameLayout chev = new FrameLayout(this);
+            chev.setBackground(circle(C_PRIMARY_CONTAINER));
+            ImageView arrow = icon(R.drawable.ic_back, 17, C_PRIMARY);
+            arrow.setRotation(270f);
+            chev.addView(arrow, new FrameLayout.LayoutParams(dp(17), dp(17), Gravity.CENTER));
+            chev.setContentDescription("展开学校列表");
+            FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(dp(32), dp(32),
+                    Gravity.CENTER_VERTICAL | Gravity.END);
+            clp.rightMargin = dp(11);
+            box.addView(chev, clp);
         } else if (password) {
             FrameLayout eye = new FrameLayout(this);
-            ImageView iv = icon(R.drawable.ic_eye, 20, C_ON_SURFACE_VARIANT);
-            eye.addView(iv, new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
+            eye.setBackground(circle(C_SURFACE_LOW));
+            ImageView iv = icon(R.drawable.ic_eye, 19, C_ON_SURFACE_VARIANT);
+            eye.addView(iv, new FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER));
             eye.setContentDescription("切换密码可见性");
             eye.setOnClickListener(v -> {
                 boolean hidden = (input.getInputType() & InputType.TYPE_TEXT_VARIATION_PASSWORD) != 0;
@@ -1661,13 +1676,16 @@ public class MainActivity extends Activity {
                 iv.setImageResource(hidden ? R.drawable.ic_eye_off : R.drawable.ic_eye);
                 try { input.setSelection(selection); } catch (Exception ignored) {}
             });
-            box.addView(eye, new FrameLayout.LayoutParams(dp(44), MATCH, Gravity.END));
+            FrameLayout.LayoutParams elp = new FrameLayout.LayoutParams(dp(40), dp(40), Gravity.CENTER_VERTICAL | Gravity.END);
+            elp.rightMargin = dp(7);
+            box.addView(eye, elp);
         }
 
         input.setOnFocusChangeListener((v, hasFocus) -> {
             if (picker) return;
-            box.setBackground(roundRect(hasFocus ? C_CARD : C_SURFACE_LOW, 14,
-                    hasFocus ? C_PRIMARY : C_BORDER, hasFocus ? 1.5f : 1f));
+            box.setBackground(roundRect(C_CARD, 16,
+                    hasFocus ? C_PRIMARY : C_OUTLINE_VARIANT, hasFocus ? 1.8f : 1f));
+            box.setElevation(dp(hasFocus ? 3 : 1));
         });
         if (!picker) {
             input.addTextChangedListener(new TextWatcher() {
@@ -1682,10 +1700,81 @@ public class MainActivity extends Activity {
             input.setOnClickListener(v -> pickSchool());
             input.setCursorVisible(false);
         }
-        wrap.addView(box, new LinearLayout.LayoutParams(MATCH, dp(52)));
+        wrap.addView(box, new LinearLayout.LayoutParams(MATCH, dp(54)));
         return wrap;
     }
 
+    /** 统一圆角弹窗容器，宽度自适应屏幕 */
+    private Dialog styledDialog() {
+        Dialog d = new Dialog(this, R.style.CampusDialog);
+        d.setCanceledOnTouchOutside(true);
+        if (d.getWindow() != null) {
+            WindowManager.LayoutParams lp = d.getWindow().getAttributes();
+            lp.width = Math.max(dp(280), getResources().getDisplayMetrics().widthPixels - dp(48));
+            lp.gravity = Gravity.CENTER;
+            d.getWindow().setAttributes(lp);
+        }
+        return d;
+    }
+
+    private View dialogPrimaryButton(String label, Runnable onClick) {
+        TextView b = tv(label, 14.5f, C_ON_PRIMARY, true);
+        b.setGravity(Gravity.CENTER);
+        b.setMinimumHeight(dp(46));
+        b.setBackground(ripple(roundRect(C_PRIMARY, 14, 0, 0), Color.argb(36, 255, 255, 255)));
+        b.setOnClickListener(v -> onClick.run());
+        return b;
+    }
+
+    /** 统一的输入弹窗：圆角白底 + 圆角输入框 + 取消/确认按钮 */
+    private void inputDialog(String title, String desc, String initial, String hint,
+                             boolean multiline, String confirmLabel, java.util.function.Consumer<String> onConfirm) {
+        Dialog d = styledDialog();
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(20), dp(20), dp(20), dp(16));
+        root.addView(tv(title, 17f, C_ON_SURFACE, true));
+        TextView s = hintText(desc);
+        s.setPadding(dp(0), dp(5), dp(0), dp(14));
+        root.addView(s);
+
+        EditText e = new EditText(this);
+        e.setBackground(roundRect(C_SURFACE_LOW, 14, C_OUTLINE_VARIANT, 1f));
+        e.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        e.setTextColor(C_ON_SURFACE);
+        e.setHintTextColor(Color.argb(140, 90, 107, 105));
+        e.setHint(hint);
+        e.setText(initial == null ? "" : initial);
+        e.setSingleLine(!multiline);
+        if (multiline) {
+            e.setMinLines(4);
+            e.setGravity(Gravity.TOP);
+            e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        }
+        e.setPadding(dp(14), dp(12), dp(14), dp(12));
+        e.setOnFocusChangeListener((v, hasFocus) -> e.setBackground(roundRect(C_SURFACE_LOW, 14,
+                hasFocus ? C_PRIMARY : C_OUTLINE_VARIANT, hasFocus ? 1.6f : 1f)));
+        root.addView(e, new LinearLayout.LayoutParams(MATCH, multiline ? dp(120) : dp(50)));
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        actions.addView(outlinedButton("取消", v -> d.dismiss()), new LinearLayout.LayoutParams(0, dp(46), 1f));
+        LinearLayout.LayoutParams okLp = new LinearLayout.LayoutParams(0, dp(46), 1.3f);
+        okLp.leftMargin = dp(10);
+        actions.addView(dialogPrimaryButton(confirmLabel, () -> {
+            onConfirm.accept(e.getText().toString());
+            d.dismiss();
+        }), okLp);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        alp.topMargin = dp(14);
+        root.addView(actions, alp);
+        d.setContentView(root);
+        d.show();
+    }
+
+    /** 自定义学校选择器：柔和列表 + 选中高亮，替代系统单选项弹窗 */
     private void pickSchool() {
         JSONArray schools = snapshot != null ? snapshot.optJSONArray("schools") : null;
         if (schools == null || schools.length() == 0) {
@@ -1701,17 +1790,53 @@ public class MainActivity extends Activity {
             names[i] = s != null ? s.optString("name") : "学校";
             if (ids[i].equals(dSchoolId)) checked = i;
         }
-        AlertDialog.Builder b = new AlertDialog.Builder(this)
-                .setTitle("选择学校")
-                .setSingleChoiceItems(names, checked, (d, which) -> {
-                    dSchoolId = ids[which];
-                    String portal = schoolPortal(ids[which]);
-                    if (!TextUtils.isEmpty(portal)) dPortal = portal;
-                    d.dismiss();
-                    renderContentOnly();
-                })
-                .setNegativeButton("取消", null);
-        b.show();
+        Dialog d = styledDialog();
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(20), dp(20), dp(20), dp(16));
+        root.addView(tv("选择学校", 17f, C_ON_SURFACE, true));
+        TextView sub = hintText("选择后将自动填入对应的认证入口");
+        sub.setPadding(dp(0), dp(4), dp(0), dp(12));
+        root.addView(sub);
+
+        ScrollView scroller = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        for (int i = 0; i < schools.length(); i++) {
+            final String id = ids[i];
+            final boolean active = i == checked;
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.HORIZONTAL);
+            item.setGravity(Gravity.CENTER_VERTICAL);
+            item.setPadding(dp(14), dp(12), dp(12), dp(12));
+            item.setBackground(ripple(roundRect(active ? C_PRIMARY_CONTAINER : C_SURFACE_LOW, 13,
+                    active ? C_PRIMARY : 0, active ? 1f : 0f), Color.argb(20, 0, 106, 106)));
+            TextView label = tv(names[i], 14.5f, active ? C_ON_PRIMARY_CONTAINER : C_ON_SURFACE, active);
+            label.setSingleLine(true);
+            label.setEllipsize(TextUtils.TruncateAt.END);
+            item.addView(label, new LinearLayout.LayoutParams(0, WRAP, 1f));
+            if (active) {
+                item.addView(icon(R.drawable.ic_check, 18, C_PRIMARY),
+                        new LinearLayout.LayoutParams(dp(18), dp(18)));
+            }
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(MATCH, WRAP);
+            ilp.topMargin = i == 0 ? 0 : dp(8);
+            list.addView(item, ilp);
+            item.setOnClickListener(v -> {
+                dSchoolId = id;
+                String portal = schoolPortal(id);
+                if (!TextUtils.isEmpty(portal)) dPortal = portal;
+                d.dismiss();
+                renderContentOnly();
+            });
+        }
+        scroller.addView(list);
+        root.addView(scroller, new LinearLayout.LayoutParams(MATCH, dp(240)));
+        LinearLayout.LayoutParams cbp = new LinearLayout.LayoutParams(MATCH, dp(44));
+        cbp.topMargin = dp(14);
+        root.addView(outlinedButton("取消", v -> d.dismiss()), cbp);
+        d.setContentView(root);
+        d.show();
     }
 
     private View filledButton(String label, int iconRes, boolean tonal, View.OnClickListener l) {
@@ -2062,15 +2187,31 @@ public class MainActivity extends Activity {
         }
     }
 
+    private boolean queryServiceRunning() {
+        try {
+            android.app.ActivityManager am =
+                    (android.app.ActivityManager) getSystemService(android.content.Context.ACTIVITY_SERVICE);
+            if (am == null) return false;
+            for (android.app.ActivityManager.RunningServiceInfo info : am.getRunningServices(64)) {
+                if (info.service != null && GuardService.class.getName().equals(info.service.getClassName())) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
     private void toggleService() {
+        serviceRunning = queryServiceRunning();
         if (serviceRunning) {
             GuardService.stop(this);
             serviceRunning = false;
             toast("已停止后台守护");
         } else {
-            GuardService.start(this);
-            serviceRunning = true;
-            toast("已启动后台守护");
+            boolean started = GuardService.start(this);
+            serviceRunning = started && queryServiceRunning();
+            toast(started ? "已启动后台守护" : "系统暂不允许启动后台服务，请检查自启动与通知权限");
         }
         renderAll();
     }
@@ -2082,7 +2223,7 @@ public class MainActivity extends Activity {
 
     private void confirmBatch(String action) {
         String label = "kick".equals(action) ? "强制下线" : "取消无感认证";
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, R.style.CampusDialog)
                 .setTitle("确认批量操作")
                 .setMessage("确定要对已选中的 " + selectedIds.size() + " 台设备执行「" + label + "」吗？")
                 .setNegativeButton("取消", null)
@@ -2119,7 +2260,7 @@ public class MainActivity extends Activity {
         String id = d.optString("identifier", "");
         String name = d.optString("name", "");
         String[] items = {"设备改名", "取消无感认证", "强制下线"};
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, R.style.CampusDialog)
                 .setTitle(name.isEmpty() ? "设备操作" : name)
                 .setItems(items, (dialog, which) -> {
                     if (which == 0) renameDevice(id, name);
@@ -2150,17 +2291,9 @@ public class MainActivity extends Activity {
     }
 
     private void renameDevice(String id, String current) {
-        EditText e = new EditText(this);
-        e.setText(current);
-        e.setSingleLine(true);
-        e.setHint("输入新的设备名称");
-        e.setPadding(dp(20), dp(12), dp(20), dp(12));
-        new AlertDialog.Builder(this)
-                .setTitle("设备改名")
-                .setView(e)
-                .setNegativeButton("取消", null)
-                .setPositiveButton("保存", (d, w) -> deviceAction("rename", id, e.getText().toString().trim()))
-                .show();
+        inputDialog("设备改名", "为这台设备取一个容易辨认的名字",
+                current, "输入新的设备名称", false, "保存",
+                s -> deviceAction("rename", id, s.trim()));
     }
 
     // ---------- 登录 / Cookie / 验证码 ----------
@@ -2191,7 +2324,7 @@ public class MainActivity extends Activity {
                 if (authOk) {
                     toast(action.isEmpty() ? "认证成功" : action);
                 } else {
-                    new AlertDialog.Builder(this)
+                    new AlertDialog.Builder(this, R.style.CampusDialog)
                             .setTitle("认证失败")
                             .setMessage(action.isEmpty() ? "请检查账号、密码与门户地址" : action)
                             .setPositiveButton("确定", null)
@@ -2233,20 +2366,9 @@ public class MainActivity extends Activity {
     }
 
     private void showImportDialog() {
-        EditText e = new EditText(this);
-        e.setHint("粘贴 JSESSIONID=...");
-        e.setText(dCookie);
-        e.setSingleLine(false);
-        e.setMinLines(3);
-        e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        e.setPadding(dp(20), dp(12), dp(20), dp(12));
-        new AlertDialog.Builder(this)
-                .setTitle("导入浏览器 Cookie")
-                .setMessage("登录自助服务后，从浏览器开发者工具复制 Cookie（含 JSESSIONID）")
-                .setView(e)
-                .setNegativeButton("取消", null)
-                .setPositiveButton("导入", (d, w) -> importCookieFrom(e.getText().toString()))
-                .show();
+        inputDialog("导入浏览器 Cookie",
+                "登录自助服务后，从浏览器开发者工具复制 Cookie（含 JSESSIONID）",
+                dCookie, "粘贴 JSESSIONID=...", true, "导入", this::importCookieFrom);
     }
 
     private void fetchCaptcha() {
@@ -2444,6 +2566,38 @@ public class MainActivity extends Activity {
                 "在线设备与守护动态清晰呈现，随时可查可管"));
         contentHost.addView(promise, new LinearLayout.LayoutParams(MATCH, WRAP));
 
+        // 关于作者
+        contentHost.addView(sectionTitle("关于作者", "独立作品"));
+        LinearLayout author = card(22, 0);
+        LinearLayout authorHead = new LinearLayout(this);
+        authorHead.setOrientation(LinearLayout.HORIZONTAL);
+        authorHead.setGravity(Gravity.CENTER_VERTICAL);
+        authorHead.setPadding(dp(18), dp(16), dp(18), dp(8));
+        FrameLayout authorAvatar = new FrameLayout(this);
+        authorAvatar.setBackground(circle(C_PRIMARY_CONTAINER));
+        authorAvatar.addView(icon(R.drawable.ic_shield, 22, C_PRIMARY),
+                new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+        authorHead.addView(authorAvatar, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        LinearLayout authorInfo = new LinearLayout(this);
+        authorInfo.setOrientation(LinearLayout.VERTICAL);
+        authorInfo.addView(tv("Alleyf", 16f, C_ON_SURFACE, true));
+        TextView role = hintText("独立设计、开发与维护");
+        LinearLayout.LayoutParams rolp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        rolp.topMargin = dp(3);
+        authorInfo.addView(role, rolp);
+        LinearLayout.LayoutParams ailp = new LinearLayout.LayoutParams(0, WRAP, 1f);
+        ailp.leftMargin = dp(12);
+        authorHead.addView(authorInfo, ailp);
+        author.addView(authorHead);
+        TextView quote = hintText("把复杂的连接留给程序，把简单的日常留给你。");
+        quote.setPadding(dp(18), 0, dp(18), dp(14));
+        author.addView(quote);
+        author.addView(dividerRow());
+        author.addView(actionRow(R.drawable.ic_info, C_PRIMARY, "访问作者主页",
+                "github.com/Alleyf", icon(R.drawable.ic_more, 16, C_ON_SURFACE_VARIANT),
+                () -> openUrl("https://github.com/Alleyf")), new LinearLayout.LayoutParams(MATCH, WRAP));
+        contentHost.addView(author, new LinearLayout.LayoutParams(MATCH, WRAP));
+
         // 版本与更新
         contentHost.addView(sectionTitle("版本与更新", "保持更好的体验"));
         LinearLayout upd = card(22, 18);
@@ -2605,7 +2759,7 @@ public class MainActivity extends Activity {
                 "刷新本地快照",
                 "清空运行日志"
         };
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, R.style.CampusDialog)
                 .setTitle("更多操作")
                 .setItems(items, (d, which) -> {
                     if (which == 0) toggleService();
@@ -2621,7 +2775,7 @@ public class MainActivity extends Activity {
     }
 
     private void confirmKickCurrent() {
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, R.style.CampusDialog)
                 .setTitle("主动下线当前设备")
                 .setMessage("将通过自助服务把本机强制下线，用于验证后台守护的自动重连与自愈效果。确定继续吗？")
                 .setNegativeButton("取消", null)
@@ -2638,7 +2792,7 @@ public class MainActivity extends Activity {
     }
 
     private void confirmForgetWifi() {
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, R.style.CampusDialog)
                 .setTitle("断开并忘记校园 Wi‑Fi")
                 .setMessage("将断开当前校园 Wi‑Fi；Android 10+ 禁止 App 直接删除系统已保存的网络，会打开系统 Wi‑Fi 设置供你点「忘记网络」。忘记后请重新选择校园 Wi‑Fi 以验证自愈。")
                 .setNegativeButton("取消", null)
@@ -2651,7 +2805,7 @@ public class MainActivity extends Activity {
     }
 
     private void confirmClearLogs() {
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, R.style.CampusDialog)
                 .setTitle("清空运行日志")
                 .setMessage("确定要清空全部运行日志吗？此操作不可撤销。")
                 .setNegativeButton("取消", null)

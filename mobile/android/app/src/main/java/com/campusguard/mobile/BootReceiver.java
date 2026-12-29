@@ -9,7 +9,10 @@ public class BootReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
         if (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
-            Core.init(context.getApplicationContext());
+            try {
+                Core.init(context.getApplicationContext());
+            } catch (Throwable ignored) {
+            }
             GuardService.start(context.getApplicationContext());
         }
     }

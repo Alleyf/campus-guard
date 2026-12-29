@@ -1649,6 +1649,67 @@ struct ContentView: View {
             .background(HIG.card)
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
+            sectionTitle("关于作者")
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    ZStack {
+                        Circle().fill(HIG.brandSoft)
+                            .frame(width: 46, height: 46)
+                        Image(systemName: "shield.checkered")
+                            .font(.system(size: 21, weight: .semibold))
+                            .foregroundColor(HIG.brand)
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Alleyf")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundColor(HIG.label)
+                        Text("独立设计、开发与维护")
+                            .font(.system(size: 12.5))
+                            .foregroundColor(HIG.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 16)
+                Text("把复杂的连接留给程序，把简单的日常留给你。")
+                    .font(.system(size: 12.5))
+                    .foregroundColor(HIG.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 8)
+                    .padding(.bottom, 14)
+                rowDivider(inset: 18)
+                Button(action: { openLink("https://github.com/Alleyf") }) {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            Circle().fill(HIG.brand.opacity(0.12))
+                                .frame(width: 38, height: 38)
+                            Image(systemName: "person.crop.circle")
+                                .font(.system(size: 18, weight: .medium))
+                                .foregroundColor(HIG.brand)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("访问作者主页")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(HIG.label)
+                            Text("github.com/Alleyf")
+                                .font(.system(size: 12.5))
+                                .foregroundColor(HIG.secondary)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(HIG.tertiary)
+                    }
+                    .padding(.horizontal, 18)
+                    .frame(minHeight: 66)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .background(HIG.card)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
             sectionTitle("版本与更新")
             VStack(spacing: 16) {
                 HStack {
