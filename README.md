@@ -258,24 +258,6 @@ iOS 任务无需配置 Secrets，任一 macOS 构建池成功即可发布。
 
 ---
 
-## 品牌与视觉素材
-
-产品标志以**深墨青 → 青瓷**为基调，由「守护盾 + 双弧连接信号 + 自愈勾」构成；桌面窗口与托盘、Windows 安装器、Android 启动图标、iOS AppIcon、双端关于页与本 README 使用同一套图形。
-
-| 素材 | 用途 |
-|---|---|
-| `assets/brand/brand_mark.svg` / `.png` | 主标志，嵌入通用 exe、设置页与 README |
-| `assets/brand/brand_lockup.svg` / `.png` | 横版组合标志（标志 + 中英文名称 + 标语） |
-| `assets/brand/brand_banner.svg` / `.png` | 仓库展示横幅 |
-| `assets/brand/brand_about.svg` / `.png` | 透明底品牌图形，用于双端关于页 |
-| `assets/brand/brand_icon.ico`、`assets/app.ico` | 通用 exe、安装器与卸载器图标（16~256） |
-| `assets/brand/installer_header.bmp` | NSIS 安装向导品牌页眉 |
-| `assets/screenshots/*.png` | 产品效果图 |
-
-产品品牌与学校品牌分层：产品标志用于通用 exe、安装器与文档；学校校徽用于窗口顶栏、托盘、每校专属进程 exe 与通知。默认内置一所示例学校的高清校徽，新增学校可指定自己的 SVG / PNG / JPG 校徽（SVG 自动光栅化），每所学校生成独立的 `schools/<id>/campus_guard_<id>.exe`。素材可用 `cargo run --release --example render_brand` 与 `python examples/build_brand_assets.py` 重新生成。
-
----
-
 ## 路线图
 
 | 版本 | 主题 | 关键交付 | 状态 |
