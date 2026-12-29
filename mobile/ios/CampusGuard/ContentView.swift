@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import Combine
 import Network
+import Darwin
 
 // MARK: - Apple HIG Design Tokens
 
@@ -576,6 +577,9 @@ struct ContentView: View {
                 if !pkg.isEmpty { kvRow("套餐", pkg, first: false) }
                 let ip = str(acc["user_ip"]).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !ip.isEmpty { kvRow("IP 地址", ip, first: false, mono: true) }
+                if str(acc["welcome_tip"]) == "来自自助服务会话" {
+                    kvRow("信息来源", "自助服务会话", first: false)
+                }
             }
             kvRow("学校", schoolDisplayName, first: false)
             kvRow("会话", sessionText, first: false, valueColor: sessionColor, weight: .medium)
@@ -615,7 +619,9 @@ struct ContentView: View {
 
             sortBar
 
-            Text((searchText.isEmpty ? "在线与无感认证设备" : "搜索结果") + " · \(filteredDevices.count) 台")
+            let localIp = str(lastDevicesData["local_ip"])
+            Text((searchText.isEmpty ? "在线与无感认证设备" : "搜索结果") + " · \(filteredDevices.count) 台"
+                 + (localIp.isEmpty ? "" : " · 本机 \(localIp)"))
                 .font(.system(size: 13))
                 .foregroundColor(HIG.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -717,6 +723,7 @@ struct ContentView: View {
         let name = deviceName(d)
         let category = deviceCategory(d)
         let isMab = category == "无感认证"
+        let isCurrent = d["is_current"] as? Bool == true
         return Button(action: {
             if editing {
                 withAnimation(.easeInOut(duration: 0.12)) {
@@ -752,10 +759,21 @@ struct ContentView: View {
                         .foregroundColor(HIG.avatarFg)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(name)
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundColor(HIG.label)
-                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        Text(name)
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundColor(HIG.label)
+                            .lineLimit(1)
+                        if isCurrent {
+                            Text("本机")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(HIG.blue)
+                                .clipShape(Capsule())
+                        }
+                    }
                     Text(id)
                         .font(.system(size: 12.5, design: .monospaced))
                         .foregroundColor(HIG.secondary)
@@ -848,6 +866,104 @@ struct ContentView: View {
 
             sectionTitle("后台刷新")
             backgroundCard
+
+            sectionTitle("自愈验证")
+            selfHealTestCard
+        }
+    }
+
+    private var selfHealTestCard: some View {
+        VStack(spacing: 0) {
+            Button(action: { confirmKickCurrent() }) {
+                HStack(spacing: 12) {
+                    Image(systemName: "bolt.horizontal.circle")
+                        .font(.system(size: 20))
+                        .foregroundColor(HIG.orange)
+                        .frame(width: 26)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("主动下线本机")
+                            .font(.system(size: 16))
+                            .foregroundColor(HIG.label)
+                        Text("通过自助服务强制下线当前设备，用于验证自动重连")
+                            .font(.system(size: 12))
+                            .foregroundColor(HIG.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(HIG.tertiary)
+                }
+                .padding(.horizontal, 16)
+                .frame(minHeight: 56)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            rowDivider(inset: 16)
+            Button(action: { confirmForgetWifi() }) {
+                HStack(spacing: 12) {
+                    Image(systemName: "wifi.slash")
+                        .font(.system(size: 20))
+                        .foregroundColor(HIG.red)
+                        .frame(width: 26)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("断开并忘记校园 Wi‑Fi")
+                            .font(.system(size: 16))
+                            .foregroundColor(HIG.label)
+                        Text("跳转系统 Wi‑Fi 设置忽略当前网络，验证链路自愈")
+                            .font(.system(size: 12))
+                            .foregroundColor(HIG.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(HIG.tertiary)
+                }
+                .padding(.horizontal, 16)
+                .frame(minHeight: 56)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .background(HIG.card)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func confirmKickCurrent() {
+        alertItem = AlertItem(
+            title: "主动下线当前设备",
+            message: "将通过自助服务把本机强制下线，用于验证后台守护的自动重连与自愈效果。确定继续吗？",
+            confirmTitle: "下线本机",
+            destructive: true
+        ) {
+            self.runInBackground {
+                let resp = Core.shared.call("kick_current", "{}")
+                DispatchQueue.main.async {
+                    if resp["ok"] as? Bool == true {
+                        let msg = str(((resp["data"] as? [String: Any])?["message"]))
+                        self.showToast(msg.isEmpty ? "已下线本机" : "已下线：" + msg)
+                        self.loadDevices(announce: false)
+                    } else {
+                        let err = str(resp["error"])
+                        self.showToast(err.isEmpty ? "下线失败" : err)
+                    }
+                    self.refresh()
+                }
+            }
+        }
+    }
+
+    private func confirmForgetWifi() {
+        alertItem = AlertItem(
+            title: "断开并忘记校园 Wi‑Fi",
+            message: "iOS 不允许 App 直接删除系统保存的 Wi‑Fi 网络，将打开「设置 → 无线局域网」，请点当前校园网右侧的 (i) 选择「忽略此网络」，重新连接即可验证自愈。",
+            confirmTitle: "打开 Wi‑Fi 设置",
+            destructive: false
+        ) {
+            _ = Core.shared.call("set_network", ["wifi": false, "ssid": "", "local_ip": "", "ifindex": 0])
+            if let url = URL(string: UIApplication.openSettingsURLString) {
+                UIApplication.shared.open(url, options: [:], completionHandler: nil)
+            }
+            self.showToast("请在系统设置中忽略校园 Wi‑Fi 后重新连接")
         }
     }
 
@@ -1706,6 +1822,31 @@ struct ContentView: View {
         probe(silent: true)
     }
 
+    /// 取物理 Wi‑Fi BSD 接口的 IPv4，用于在自助服务设备列表中标识当前设备
+    private func wifiIPv4(for interfaceName: String) -> String {
+        guard !interfaceName.isEmpty else { return "" }
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return "" }
+        defer { freeifaddrs(ifaddr) }
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let cur = ptr {
+            let name = String(cString: cur.pointee.ifa_name)
+            if name == interfaceName, let sa = cur.pointee.ifa_addr,
+               Int32(sa.pointee.sa_family) == AF_INET {
+                let addr = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+                var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                let ok = withUnsafePointer(to: addr) {
+                    inet_ntop(AF_INET, $0, &buf, socklen_t(INET_ADDRSTRLEN))
+                }
+                if ok != nil {
+                    return String(cString: buf)
+                }
+            }
+            ptr = cur.pointee.ifa_next
+        }
+        return ""
+    }
+
     private func applyNetworkPath(_ path: NWPath) {
         let wifi = path.usesInterfaceType(.wifi)
         // 全局 VPN（Clash / Stash / Shadowrocket 等 utun 隧道）在 NWPath 中表现为 .other。
@@ -1713,11 +1854,14 @@ struct ContentView: View {
         // 绑定 socket 与直连 DNS，避免门户 302 被 VPN 劫持导致拿不到认证参数 queryString；
         // 不影响其它 App 使用 VPN。vpn_bypass 仅在检测到 VPN 时置位用于日志提示。
         let vpnActive = path.usesInterfaceType(.other)
-        let wifiIndex = path.availableInterfaces.first { $0.type == .wifi }?.index ?? 0
+        let wifiIf = path.availableInterfaces.first { $0.type == .wifi }
+        let wifiIndex = wifiIf?.index ?? 0
         let bound = wifi && wifiIndex > 0 && path.status == .satisfied
+        let localIp = bound ? wifiIPv4(for: wifiIf?.name ?? "") : ""
         let payload: [String: Any] = [
             "wifi": wifi,
             "ssid": "",
+            "local_ip": localIp,
             "vpn_bypass": bound && vpnActive,
             "ifindex": bound ? UInt32(wifiIndex) : 0
         ]

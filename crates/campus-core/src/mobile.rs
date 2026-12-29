@@ -69,6 +69,8 @@ pub struct MobileCore {
     last_gate_reason: String,
     network_wifi: Option<bool>,
     network_ssid: String,
+    /// 原生层上报的物理 Wi‑Fi IPv4，用于标记当前设备并从自助服务补全在线会话
+    local_ip: String,
     last_vpn_bypass: bool,
     started_at: Instant,
 }
@@ -140,6 +142,7 @@ impl MobileCore {
             last_gate_reason: String::new(),
             network_wifi: None,
             network_ssid: String::new(),
+            local_ip: String::new(),
             last_vpn_bypass: false,
             started_at: Instant::now(),
         }
@@ -225,6 +228,33 @@ impl MobileCore {
         reason
     }
 
+    /// 刷新在线账号：优先门户 getOnlineUserInfo，已在线无门户会话时回退到自助服务会话
+    fn refresh_online_account(&mut self, attempts: u32) -> Result<String, String> {
+        let portal = net::get_online_info_with_retry(&self.cfg, attempts);
+        let (account, from_selfservice) = match portal {
+            Ok((_, acc)) => (acc, false),
+            Err(e) => match selfservice::online_account_from_selfservice(&self.cfg, &self.local_ip) {
+                Ok(acc) => (acc, true),
+                Err(_) => return Err(e),
+            },
+        };
+        let user = account.user_name.clone();
+        let ip = account.user_ip.clone();
+        let devices = account.portal_devices.len();
+        self.state.account = Some(account);
+        self.state.account_at = now_hms();
+        self.last_account = Some(Instant::now());
+        self.last_account_retry_at = None;
+        Ok(if from_selfservice {
+            format!(
+                "已从自助服务补全在线用户信息（账号 {user}{}，{devices} 台设备）",
+                if ip.is_empty() { String::new() } else { format!("，IP {ip}") }
+            )
+        } else {
+            "已刷新账号信息".into()
+        })
+    }
+
     fn refresh_after_login(&mut self, msg: &str) -> String {
         self.state.heals += 1;
         self.state.last_auth = now_hms();
@@ -242,12 +272,9 @@ impl MobileCore {
             self.log(format!("认证后复核状态：{d2}"));
             return format!("认证返回成功：{msg}，但复核状态：{d2}");
         }
-        match net::get_online_info(&self.cfg) {
-            Ok((_, account)) => {
-                self.state.account = Some(account);
-                self.state.account_at = now_hms();
-                self.last_account = Some(Instant::now());
-                self.log("已获取在线账号信息");
+        match self.refresh_online_account(3) {
+            Ok(note) => {
+                self.log(note);
                 format!("认证成功：{msg}")
             }
             Err(e) => {
@@ -298,6 +325,7 @@ impl MobileCore {
             "paused": auto_paused,
             "wifi_connected": self.network_wifi,
             "wifi_ssid": self.network_ssid,
+            "local_ip": self.local_ip,
             "config": self.cfg,
             "state": {
                 "checks": self.state.checks,
@@ -420,18 +448,40 @@ impl MobileCore {
                                 .min(self.cfg.keepalive_interval_sec.max(60));
                             self.last_keepalive_retry_at =
                                 Some(now + Duration::from_secs(sec));
-                            // 门户暂时查不到会话时保留上次已确认的账号信息，避免总览页空白；
-                            // 只有明确下线信号才清空
-                            if e.contains("已下线") || e.contains("强制下线") {
-                                self.state.account = None;
+                            // 门户暂时查不到会话时，先用已登录的自助服务会话补全在线账号；
+                            // 只有明确下线信号才清空，避免总览页空白
+                            let mut recovered = false;
+                            if !(e.contains("已下线") || e.contains("强制下线")) {
+                                if let Ok(acc) =
+                                    selfservice::online_account_from_selfservice(&self.cfg, &self.local_ip)
+                                {
+                                    let user = acc.user_name.clone();
+                                    let count = acc.portal_devices.len();
+                                    self.state.account = Some(acc);
+                                    self.state.account_at = now_hms();
+                                    self.last_account = Some(now);
+                                    self.last_keepalive = Some(now);
+                                    self.keepalive_failures = 0;
+                                    self.last_keepalive_retry_at = None;
+                                    action = format!("保活成功（自助服务补全，{count} 台设备）");
+                                    self.log(format!(
+                                        "门户保活失败，已从自助服务补全在线账号信息（账号 {user}，{count} 台设备）"
+                                    ));
+                                    recovered = true;
+                                }
                             }
-                            let stale = if self.state.account.is_some() {
-                                "（仍显示上次获取的信息）"
-                            } else {
-                                ""
-                            };
-                            action = format!("保活失败{stale}：{e}");
-                            self.log(format!("保活失败：{e}（{sec} 秒后重试）"));
+                            if !recovered {
+                                if e.contains("已下线") || e.contains("强制下线") {
+                                    self.state.account = None;
+                                }
+                                let stale = if self.state.account.is_some() {
+                                    "（仍显示上次获取的信息）"
+                                } else {
+                                    ""
+                                };
+                                action = format!("保活失败{stale}：{e}");
+                                self.log(format!("保活失败：{e}（{sec} 秒后重试）"));
+                            }
                         }
                     }
                 } else if self
@@ -443,13 +493,10 @@ impl MobileCore {
                         .map(|t| t.elapsed() >= Duration::from_secs(60))
                         .unwrap_or(true)
                 {
-                    match net::get_online_info(&self.cfg) {
-                        Ok((_, account)) => {
-                            self.state.account = Some(account);
-                            self.state.account_at = now_hms();
-                            self.last_account = Some(now);
-                            self.last_account_retry_at = None;
-                            action = "已刷新账号信息".into();
+                    match self.refresh_online_account(3) {
+                        Ok(note) => {
+                            action = note.clone();
+                            self.log(note);
                         }
                         Err(e) => {
                             // 刷新失败时退避 30 秒，避免每轮探测都打门户导致日志刷屏/会话抖动
@@ -586,10 +633,20 @@ impl MobileCore {
     }
 
     fn do_set_network(&mut self, payload: &Value) -> Result<Value, String> {
-        let prev = (self.network_wifi, self.network_ssid.clone());
+        let prev = (
+            self.network_wifi,
+            self.network_ssid.clone(),
+            self.local_ip.clone(),
+        );
         self.network_wifi = payload.get("wifi").and_then(|v| v.as_bool());
         self.network_ssid = payload
             .get("ssid")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        self.local_ip = payload
+            .get("local_ip")
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .trim()
@@ -609,7 +666,11 @@ impl MobileCore {
                 self.log("全局 VPN 直连绕过已结束");
             }
             self.save();
-        } else if prev != (self.network_wifi, self.network_ssid.clone()) {
+        } else if prev != (
+            self.network_wifi,
+            self.network_ssid.clone(),
+            self.local_ip.clone(),
+        ) {
             self.save();
         }
         Ok(self.snapshot_json())
@@ -632,6 +693,28 @@ impl MobileCore {
         Ok(self.snapshot_json())
     }
 
+    /// 给设备列表附加 `is_current` 标记，并找出本机 IP 对应的设备
+    fn annotate_devices(&self, list: Vec<OnlineDevice>) -> (Vec<Value>, String) {
+        let mut out = Vec::with_capacity(list.len());
+        let mut current = String::new();
+        for dev in list {
+            let is_current = selfservice::device_matches_ip(&dev, &self.local_ip);
+            if is_current && current.is_empty() {
+                current = if !dev.user_ip.trim().is_empty() {
+                    dev.user_ip.clone()
+                } else {
+                    dev.identifier.clone()
+                };
+            }
+            let mut val = serde_json::to_value(&dev).unwrap_or(Value::Null);
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("is_current".into(), is_current.into());
+            }
+            out.push(val);
+        }
+        (out, current)
+    }
+
     fn do_devices(&mut self) -> Result<Value, String> {
         // 门户 getOnlineUserInfo 会随着会话直接下发当前设备 + mabInfo 无感认证设备清单，
         // 因此即使未登录自助服务也能立即展示真实设备，绝不伪造数据。
@@ -651,7 +734,14 @@ impl MobileCore {
                         merged.push(d);
                     }
                 }
-                Ok(json!({ "devices": merged, "source": "selfservice+portal", "hint": "" }))
+                let (devices, current_device) = self.annotate_devices(merged);
+                Ok(json!({
+                    "devices": devices,
+                    "source": "selfservice+portal",
+                    "hint": "",
+                    "local_ip": self.local_ip,
+                    "current_device": current_device,
+                }))
             }
             Err(e) => {
                 if portal.is_empty() {
@@ -660,10 +750,13 @@ impl MobileCore {
                     ));
                 }
                 let count = portal.len();
+                let (devices, current_device) = self.annotate_devices(portal);
                 Ok(json!({
-                    "devices": portal,
+                    "devices": devices,
                     "source": "portal",
-                    "hint": format!("免登录读取门户已登记 {count} 台设备；改名、强制下线与关闭无感认证需自助服务会话（{e}）")
+                    "hint": format!("免登录读取门户已登记 {count} 台设备；改名、强制下线与关闭无感认证需自助服务会话（{e}）"),
+                    "local_ip": self.local_ip,
+                    "current_device": current_device,
                 }))
             }
         }
@@ -687,6 +780,24 @@ impl MobileCore {
         let msg = selfservice::device_action(&self.cfg, &act)?;
         self.log(format_args!("设备操作成功：{msg}"));
         Ok(json!({ "message": msg }))
+    }
+
+    /// 通过自助服务主动把本机设备下线，方便验证守护进程的自动重连/自愈
+    fn do_kick_current(&mut self) -> Result<Value, String> {
+        let list = selfservice::fetch_devices(&self.cfg)?;
+        let dev = list
+            .iter()
+            .find(|d| selfservice::device_matches_ip(d, &self.local_ip))
+            .ok_or_else(|| {
+                if self.local_ip.trim().is_empty() {
+                    "尚未获取本机 Wi‑Fi IP，无法定位当前设备，请确认已连接校园 Wi‑Fi".to_string()
+                } else {
+                    format!("自助服务设备列表中未找到本机（{}）", self.local_ip)
+                }
+            })?;
+        let msg = selfservice::device_action(&self.cfg, &DeviceAction::Kick(dev.clone()))?;
+        self.log(format!("已主动下线当前设备：{msg}"));
+        Ok(json!({ "message": msg, "device": dev.identifier }))
     }
 
     fn do_captcha_challenge(&mut self) -> Result<Value, String> {
@@ -764,6 +875,7 @@ impl MobileCore {
             }
             "devices" => self.do_devices(),
             "device_action" => self.do_device_action(&value),
+            "kick_current" => self.do_kick_current(),
             "import_cookie" => {
                 let cookie = value.get("cookie").and_then(|v| v.as_str()).unwrap_or("");
                 match selfservice::import_cookie(&mut self.cfg, cookie) {

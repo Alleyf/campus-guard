@@ -1386,6 +1386,53 @@ pub fn fetch_devices(cfg: &Config) -> Result<Vec<OnlineDevice>, String> {
     Ok(parse_devices(&html))
 }
 
+/// 设备记录是否与本机上报的 Wi‑Fi IPv4 一致
+pub fn device_matches_ip(dev: &OnlineDevice, local_ip: &str) -> bool {
+    let ip = local_ip.trim();
+    if ip.is_empty() {
+        return false;
+    }
+    dev.user_ip.trim() == ip
+        || dev.identifier.trim() == ip
+        || dev
+            .identifier
+            .split(|c: char| c == ' ' || c == ',' || c == '/' || c == ';')
+            .any(|part| part.trim() == ip)
+}
+
+/// 门户 getOnlineUserInfo 在已在线无 queryString / MAB 场景拿不到会话时，
+/// 用已登录的自助服务会话（userId + 在线设备表）补全当前在线账号元信息。
+pub fn online_account_from_selfservice(
+    cfg: &Config,
+    local_ip: &str,
+) -> Result<net::AccountInfo, String> {
+    let session = ensure_session(cfg)?;
+    let html = device_page(cfg, &session)?;
+    clear_failure();
+    let devices = parse_devices(&html);
+    let current = devices.iter().find(|d| device_matches_ip(d, local_ip));
+    let fallback = devices.first();
+    let chosen = current.or(fallback);
+    Ok(net::AccountInfo {
+        user_name: session.user_id.clone(),
+        user_id: session.user_id.clone(),
+        user_ip: chosen
+            .map(|d| {
+                if !d.user_ip.trim().is_empty() {
+                    d.user_ip.clone()
+                } else {
+                    d.identifier.clone()
+                }
+            })
+            .unwrap_or_default(),
+        user_mac: chosen.map(|d| d.mac.clone()).unwrap_or_default(),
+        portal_devices: devices,
+        welcome_tip: "来自自助服务会话".into(),
+        synced: false,
+        ..Default::default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1561,6 +1608,29 @@ mod tests {
         let (n, e) = parse_spki(b64).unwrap();
         assert_eq!(n.bits(), 512);
         assert_eq!(e, BigUint::from(65537u32));
+    }
+
+    #[test]
+    fn device_matches_local_ip() {
+        let dev = OnlineDevice {
+            name: "手机".into(),
+            identifier: "192.0.2.10".into(),
+            mac: "AA:BB:CC:DD:EE:FF".into(),
+            user_ip: "192.0.2.10".into(),
+            category: "终端".into(),
+            time: "12:00".into(),
+            kind: DeviceKind::Session,
+            uuid: String::new(),
+            kick_uuid: String::new(),
+            nosense_uuid: String::new(),
+            devicenameuuid: String::new(),
+            devicetype: String::new(),
+            systemtype: String::new(),
+            rename_mac: String::new(),
+        };
+        assert!(device_matches_ip(&dev, "192.0.2.10"));
+        assert!(!device_matches_ip(&dev, "192.0.2.11"));
+        assert!(!device_matches_ip(&dev, ""));
     }
 
     #[test]

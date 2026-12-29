@@ -710,6 +710,9 @@ public class MainActivity extends Activity {
         if (!ip.isEmpty()) addKv(card, "IP 地址", ip, C_ON_SURFACE, false);
         String pkg = accountValue("user_package");
         if (!pkg.isEmpty()) addKv(card, "套餐", pkg, C_ON_SURFACE, false);
+        if ("来自自助服务会话".equals(accountValue("welcome_tip"))) {
+            addKv(card, "信息来源", "自助服务会话", C_ON_SURFACE_VARIANT, false);
+        }
         contentHost.addView(card, new LinearLayout.LayoutParams(MATCH, WRAP));
 
         // 最近动态（真实日志尾部）
@@ -1038,7 +1041,10 @@ public class MainActivity extends Activity {
     private void buildDevices() {
         List<JSONObject> rows = sortedDevices();
 
-        contentHost.addView(sectionTitle(searchQuery.isEmpty() ? "在线与无感设备" : "搜索结果", rows.size() + " 台"));
+        String localIp = devices != null ? devices.optString("local_ip", "") : "";
+        String subtitle = rows.size() + " 台"
+                + (localIp.isEmpty() ? "" : " · 本机 " + localIp);
+        contentHost.addView(sectionTitle(searchQuery.isEmpty() ? "在线与无感设备" : "搜索结果", subtitle));
         contentHost.addView(sortSeg());
 
         if (rows.isEmpty()) {
@@ -1134,6 +1140,7 @@ public class MainActivity extends Activity {
         String time = d.optString("time", "");
         boolean picked = selectedIds.contains(id);
         boolean mab = category.contains("无感");
+        boolean isCurrent = d.optBoolean("is_current", false);
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -1155,15 +1162,29 @@ public class MainActivity extends Activity {
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(0, dp(8), 0, dp(8));
+        LinearLayout nameLine = new LinearLayout(this);
+        nameLine.setOrientation(LinearLayout.HORIZONTAL);
+        nameLine.setGravity(Gravity.CENTER_VERTICAL);
         TextView n = tv(name.isEmpty() ? "未命名设备" : name, 15.5f, C_ON_SURFACE, true);
         n.setSingleLine(true);
         n.setEllipsize(TextUtils.TruncateAt.END);
+        nameLine.addView(n, new LinearLayout.LayoutParams(WRAP, WRAP));
+        if (isCurrent) {
+            TextView badge = tv("本机", 10.5f, C_ON_PRIMARY, true);
+            badge.setSingleLine(true);
+            badge.setGravity(Gravity.CENTER);
+            badge.setBackground(roundRect(C_PRIMARY, 6, 0, 0));
+            badge.setPadding(dp(6), dp(1), dp(6), dp(1));
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(WRAP, WRAP);
+            blp.leftMargin = dp(6);
+            nameLine.addView(badge, blp);
+        }
         TextView sub = mono(id, 12.5f, C_ON_SURFACE_VARIANT);
         sub.setSingleLine(true);
         sub.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(MATCH, WRAP);
         subLp.topMargin = dp(2);
-        body.addView(n);
+        body.addView(nameLine);
         body.addView(sub, subLp);
         LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(0, WRAP, 1f);
         bodyLp.leftMargin = dp(6);
@@ -1999,6 +2020,8 @@ public class MainActivity extends Activity {
     private void showMoreMenu() {
         String[] items = {
                 serviceRunning ? "停止后台守护" : "启动后台守护",
+                "主动下线本机（验证自愈）",
+                "断开并忘记校园 Wi‑Fi",
                 "分享状态摘要",
                 "刷新本地快照",
                 "清空运行日志"
@@ -2007,11 +2030,43 @@ public class MainActivity extends Activity {
                 .setTitle("更多操作")
                 .setItems(items, (d, which) -> {
                     if (which == 0) toggleService();
-                    else if (which == 1) shareSummary();
-                    else if (which == 2) {
+                    else if (which == 1) confirmKickCurrent();
+                    else if (which == 2) confirmForgetWifi();
+                    else if (which == 3) shareSummary();
+                    else if (which == 4) {
                         refresh();
                         toast("已刷新本地快照");
                     } else confirmClearLogs();
+                })
+                .show();
+    }
+
+    private void confirmKickCurrent() {
+        new AlertDialog.Builder(this)
+                .setTitle("主动下线当前设备")
+                .setMessage("将通过自助服务把本机强制下线，用于验证后台守护的自动重连与自愈效果。确定继续吗？")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("下线本机", (d, w) -> runAsync(p -> Core.call("kick_current"), "{}", resp -> {
+                    if (resp.optBoolean("ok")) {
+                        JSONObject data = resp.optJSONObject("data");
+                        toast("已下线：" + (data != null ? data.optString("message", "本机") : "本机"));
+                        loadDevices(true);
+                    } else {
+                        toastError(resp);
+                    }
+                }))
+                .show();
+    }
+
+    private void confirmForgetWifi() {
+        new AlertDialog.Builder(this)
+                .setTitle("断开并忘记校园 Wi‑Fi")
+                .setMessage("将断开当前校园 Wi‑Fi；Android 10+ 禁止 App 直接删除系统已保存的网络，会打开系统 Wi‑Fi 设置供你点「忘记网络」。忘记后请重新选择校园 Wi‑Fi 以验证自愈。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("断开并忘记", (d, w) -> {
+                    String note = NetworkState.forgetWifi(this);
+                    toast(note);
+                    new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(this::refresh, 1200);
                 })
                 .show();
     }

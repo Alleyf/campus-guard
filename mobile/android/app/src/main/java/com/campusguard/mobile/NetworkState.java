@@ -1,12 +1,21 @@
 package com.campusguard.mobile;
 
 import android.content.Context;
+import android.content.Intent;
 import android.net.ConnectivityManager;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
+import android.os.Build;
+import android.provider.Settings;
 import android.util.Log;
+
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.util.Locale;
 
 import org.json.JSONObject;
 
@@ -53,10 +62,52 @@ final class NetworkState {
         }
     }
 
+    /** 物理 Wi‑Fi 的 IPv4，用于在自助服务设备列表中标识当前设备 */
+    private static String wifiIpv4(Context ctx) {
+        try {
+            ConnectivityManager cm =
+                    (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                for (Network n : cm.getAllNetworks()) {
+                    NetworkCapabilities caps = cm.getNetworkCapabilities(n);
+                    if (caps == null
+                            || !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                            || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue;
+                    LinkProperties lp = cm.getLinkProperties(n);
+                    if (lp == null) continue;
+                    for (LinkAddress a : lp.getLinkAddresses()) {
+                        InetAddress addr = a.getAddress();
+                        if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
+                            return addr.getHostAddress();
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            WifiManager wm = (WifiManager) ctx.getApplicationContext()
+                    .getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                WifiInfo info = wm.getConnectionInfo();
+                if (info != null) {
+                    int v = info.getIpAddress();
+                    if (v != 0) {
+                        return String.format(Locale.ROOT, "%d.%d.%d.%d",
+                                v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
+    }
+
     static void sync(Context ctx) {
         bindWifi(ctx);
         boolean wifi = false;
         String ssid = "";
+        String ip = "";
         try {
             ConnectivityManager cm =
                     (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
@@ -84,6 +135,7 @@ final class NetworkState {
                         ssid = raw;
                     }
                 }
+                ip = wifiIpv4(ctx);
             }
         } catch (Exception ignored) {
         }
@@ -91,9 +143,58 @@ final class NetworkState {
             JSONObject payload = new JSONObject();
             payload.put("wifi", wifi);
             payload.put("ssid", ssid);
+            payload.put("local_ip", ip);
             payload.put("vpn_bypass", bound && vpnActive);
             Core.call("set_network", payload.toString());
         } catch (Exception ignored) {
         }
+    }
+
+    /**
+     * 主动断开并尽力忘记当前 Wi‑Fi，方便验证后台自愈。
+     * Android 10+ 禁止 App 删除用户保存的网络配置，此时打开系统 Wi‑Fi 设置引导手动「忘记」。
+     */
+    static String forgetWifi(Context ctx) {
+        String ssid = "";
+        boolean removed = false;
+        try {
+            WifiManager wm = (WifiManager) ctx.getApplicationContext()
+                    .getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                WifiInfo info = wm.getConnectionInfo();
+                String raw = info != null ? info.getSSID() : "";
+                if (raw != null && !raw.startsWith("<")) {
+                    if (raw.length() >= 2 && raw.startsWith("\"") && raw.endsWith("\"")) {
+                        raw = raw.substring(1, raw.length() - 1);
+                    }
+                    ssid = raw;
+                }
+                if (info != null && info.getNetworkId() >= 0) {
+                    try {
+                        removed = wm.removeNetwork(info.getNetworkId());
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (!removed && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                    try {
+                        wm.disconnect();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        String name = ssid.isEmpty() ? "" : "（" + ssid + "）";
+        if (removed) {
+            return "已断开并忘记 Wi‑Fi 网络" + name;
+        }
+        try {
+            Intent i = new Intent(Settings.ACTION_WIFI_SETTINGS);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(i);
+        } catch (Exception ignored) {
+        }
+        return "已请求断开校园网" + name
+                + "；Android 10+ 不允许 App 直接删除已保存网络，已打开系统 Wi‑Fi 设置，请点该网络选「忘记网络」";
     }
 }
