@@ -2580,8 +2580,10 @@ public class MainActivity extends Activity {
 
         FrameLayout emblem = new FrameLayout(this);
         emblem.setBackground(circle(Color.argb(38, 255, 255, 255)));
-        emblem.addView(icon(R.drawable.ic_shield, 28, C_ON_PRIMARY),
-                new FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER));
+        ImageView brandMark = new ImageView(this);
+        brandMark.setImageResource(R.drawable.ic_brand);
+        brandMark.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        emblem.addView(brandMark, new FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER));
         hero.addView(emblem, new LinearLayout.LayoutParams(dp(56), dp(56)));
 
         TextView eyebrow = tv("A QUIET GUARDIAN · 安静的守护", 11.5f, Color.argb(200, 156, 246, 246), true);

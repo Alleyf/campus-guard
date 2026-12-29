@@ -1609,9 +1609,10 @@ struct ContentView: View {
                 ZStack {
                     Circle().fill(Color.white.opacity(0.18))
                         .frame(width: 56, height: 56)
-                    Image(systemName: "shield.checkered")
-                        .font(.system(size: 27, weight: .semibold))
-                        .foregroundColor(.white)
+                    Image("BrandAbout")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 32, height: 32)
                 }
                 Text("A QUIET GUARDIAN · 安静的守护")
                     .font(.system(size: 11.5, weight: .semibold))
