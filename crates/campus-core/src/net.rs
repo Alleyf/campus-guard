@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 pub const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) CampusGuard/1.0";
@@ -19,6 +20,68 @@ pub fn set_wifi_ifindex(index: u32) {
 
 pub fn wifi_ifindex() -> u32 {
     WIFI_IFINDEX.load(Ordering::Relaxed)
+}
+
+/// 当前设备在校园网内的 IPv4（由移动端 set_network 上报）。
+/// 用于校验门户返回的在线会话确实属于本机，避免误用同账号其它设备的会话。
+static LOCAL_IP: Mutex<String> = Mutex::new(String::new());
+
+pub fn set_local_ip(ip: &str) {
+    if let Ok(mut g) = LOCAL_IP.lock() {
+        *g = ip.trim().to_string();
+    }
+}
+
+pub fn local_ip() -> String {
+    LOCAL_IP.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+/// 最近一次从门户拿到的 userIndex（登录响应 / 成功页跳转 / getOnlineUserInfo 返回）。
+/// 门户 getOnlineUserInfo 的 userIndex 形如 hex("<token>_<ip>_<账号>")，
+/// 带真实 userIndex 查询不依赖“按来源 IP 反查会话”，是已认证状态下取回会话的稳定通道。
+static LAST_USER_INDEX: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+pub fn remember_user_index(ui: &str) {
+    let ui = ui.trim();
+    if ui.is_empty() {
+        return;
+    }
+    let ip = user_index_ip(ui);
+    if let Ok(mut g) = LAST_USER_INDEX.lock() {
+        *g = Some((ui.to_string(), ip));
+    }
+}
+
+/// 解析 userIndex 中编码的设备 IP（hex 解码后为 `<token>_<ip>_<账号>`），解析失败返回空串
+pub fn user_index_ip(ui: &str) -> String {
+    let hex = ui.trim();
+    if hex.is_empty() || hex.len() % 2 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return String::new();
+    }
+    let mut bytes = Vec::with_capacity(hex.len() / 2);
+    for i in (0..hex.len()).step_by(2) {
+        match u8::from_str_radix(&hex[i..i + 2], 16) {
+            Ok(b) => bytes.push(b),
+            Err(_) => return String::new(),
+        }
+    }
+    let decoded = String::from_utf8_lossy(&bytes);
+    let parts: Vec<&str> = decoded.split('_').collect();
+    if parts.len() >= 3 && parts[1].parse::<std::net::Ipv4Addr>().is_ok() {
+        parts[1].to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn cached_user_index_for_here() -> Option<String> {
+    let cur = local_ip();
+    let g = LAST_USER_INDEX.lock().ok()?;
+    let (ui, ip) = g.clone()?;
+    if !ip.is_empty() && !cur.is_empty() && ip != cur {
+        return None;
+    }
+    Some(ui)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -893,6 +956,11 @@ pub fn login(cfg: &Config, query_string: &str) -> Result<String, String> {
     )?;
     let res = parse_json_body(&resp, "登录响应")?;
     if json_str(&res, "result").eq_ignore_ascii_case("success") {
+        // 登录成功响应会带回本次认证的 userIndex，记住它用于后续免重登刷新会话信息
+        let ui = json_str(&res, "userIndex");
+        if !ui.is_empty() {
+            remember_user_index(&ui);
+        }
         let msg = json_str(&res, "message");
         Ok(if msg.is_empty() { "认证成功".into() } else { msg })
     } else {
@@ -1180,12 +1248,82 @@ pub fn disconnect_evidence(cfg: &Config, query_string: &str) -> (EvictionSignal,
     (EvictionSignal::None, String::new())
 }
 
-/// 查询当前在线会话，返回 (userIndex, 账号元信息)
-/// 门户在会话刚建立/恢复时可能短暂返回空 userIndex，内置多次轻量重试与 queryString 回退
+/// 已在线时走门户官方成功页跳转：GET /eportal/redirectortosuccess.jsp → 302
+/// success.jsp?userIndex=<hex>。这是门户网页在“已认证”状态下获取当前会话的正式入口，
+/// 返回 (userIndex, 本次门户会话的 Cookie)。
+fn portal_success_user_index(base: &str, timeout: Duration) -> Option<(String, String)> {
+    let resp = http_req_lenient(
+        &format!("{base}redirectortosuccess.jsp"),
+        "GET",
+        &[],
+        &[],
+        timeout,
+        512,
+    )
+    .ok()?;
+    let mut ui = String::new();
+    let body_text = String::from_utf8_lossy(&resp.body).to_string();
+    for source in [resp.location.as_str(), body_text.as_str()] {
+        let v = extract_portal_user_index(source);
+        if !v.is_empty() {
+            ui = v;
+            break;
+        }
+    }
+    if ui.is_empty() {
+        return None;
+    }
+    Some((ui, resp.cookie))
+}
+
+/// 从门户 302 Location / 正文中提取 `userIndex=` 参数值（如 `success.jsp?userIndex=<hex>`）
+fn extract_portal_user_index(source: &str) -> String {
+    let mut s = source;
+    while let Some(pos) = s.find("userIndex=") {
+        let tail = &s[pos + "userIndex=".len()..];
+        let end = tail
+            .find(|c: char| {
+                c == '&' || c == '#' || c == '"' || c == '\'' || c == '<' || c == '>' || c.is_whitespace()
+            })
+            .unwrap_or(tail.len());
+        let v = &tail[..end];
+        if !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'%') {
+            return v.to_string();
+        }
+        s = tail;
+    }
+    String::new()
+}
+
+fn post_online_info(
+    url: &str,
+    body: &str,
+    referer: &str,
+    cookie: &str,
+    timeout: Duration,
+) -> Result<serde_json::Value, String> {
+    let mut extra: Vec<(&str, &str)> = vec![
+        ("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8"),
+        ("Referer", referer),
+    ];
+    if !cookie.is_empty() {
+        extra.push(("Cookie", cookie));
+    }
+    match http_req(url, "POST", body.as_bytes(), &extra, timeout, 16384) {
+        Ok(r) => parse_json_body(&r, "getOnlineUserInfo"),
+        Err(e) => Err(format!("getOnlineUserInfo 请求失败：{e}")),
+    }
+}
+
 pub fn get_online_info(cfg: &Config) -> Result<(String, AccountInfo), String> {
     get_online_info_with_retry(cfg, 4)
 }
 
+/// 查询当前在线会话，返回 (userIndex, 账号元信息)
+/// 门户在会话刚建立/恢复时可能短暂返回空 userIndex，内置多次轻量重试与多候选通道：
+/// 1. 门户官方成功页 `redirectortosuccess.jsp` 下发当前设备 userIndex（不再依赖空 userIndex 按来源 IP 反查）；
+/// 2. 最近一次登录响应 / 历史查询记住的 userIndex（自动校验编码 IP 与本机一致）；
+/// 3. 旧通道 `userIndex=` + index.jsp Cookie / 历史 queryString 兜底。
 pub fn get_online_info_with_retry(
     cfg: &Config,
     attempts: u32,
@@ -1194,23 +1332,41 @@ pub fn get_online_info_with_retry(
     let url = format!("{base}InterFace.do?method=getOnlineUserInfo");
     let qs = query_from_url(&cfg.portal_url);
     let timeout = Duration::from_secs(cfg.timeout_sec);
+    let here = local_ip();
     let mut last = "getOnlineUserInfo 无响应".to_string();
     let mut best: Option<(String, AccountInfo)> = None;
-
+    let mut success_page: Option<(String, String)> = None;
+    let mut success_page_tried = false;
     let qs_ip = query_param(&qs, "wlanuserip");
+
     for i in 0..attempts.max(1) {
-        // 首次用最轻的 userIndex=；仅当历史 queryString 仍指向当前在线 IP 时才携带它重试，
+        // 每次尝试都可能伴随门户会话刚建立，成功页跳转与候选 userIndex 都重新组装
+        if !success_page_tried {
+            success_page_tried = true;
+            if let Some((ui, ck)) = portal_success_user_index(&base, timeout) {
+                remember_user_index(&ui);
+                success_page = Some((ui, ck));
+            }
+        }
+        // 候选通道：(userIndex 标识, POST body, Cookie, Referer)
+        let mut candidates: Vec<(String, String, String, String)> = Vec::new();
+        if let Some((ui, ck)) = &success_page {
+            let referer = format!("{base}success.jsp?userIndex={ui}");
+            candidates.push((ui.clone(), format!("userIndex={}", dq(ui)), ck.clone(), referer));
+        }
+        if let Some(ui) = cached_user_index_for_here() {
+            if !candidates.iter().any(|(u, _, _, _)| u == &ui) {
+                let referer = format!("{base}success.jsp?userIndex={ui}");
+                candidates.push((ui.clone(), format!("userIndex={}", dq(&ui)), String::new(), referer));
+            }
+        }
+        // 旧路径：仅当历史 queryString 仍指向当前在线 IP 时才携带它重试，
         // 避免手机重连 Wi-Fi 换 IP 后用旧设备参数查询到错误会话
         let ip_matches = best
             .as_ref()
             .map(|(_, a)| a.user_ip.is_empty() || qs_ip.is_empty() || a.user_ip == qs_ip)
             .unwrap_or(true);
         let use_query = i > 0 && !qs.is_empty() && ip_matches;
-        let body = if use_query {
-            format!("queryString={}", dq(&qs))
-        } else {
-            "userIndex=".to_string()
-        };
         // 模拟浏览器顺序：先 GET 门户入口建立会话，再带 Referer / Cookie 调 InterFace.do。
         // 已在线、无 queryString 时同样要带门户会话凭证，否则部分终端会被判为「设备未注册」
         let entry = if use_query {
@@ -1218,54 +1374,57 @@ pub fn get_online_info_with_retry(
         } else {
             format!("{base}index.jsp")
         };
-        let cookie = http_req(&entry, "GET", &[], &[], timeout, 256)
+        let legacy_cookie = http_req(&entry, "GET", &[], &[], timeout, 256)
             .map(|r| r.cookie)
             .unwrap_or_default();
-        let mut extra: Vec<(&str, &str)> = vec![
-            ("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8"),
-            ("Referer", &entry),
-        ];
-        if !cookie.is_empty() {
-            extra.push(("Cookie", &cookie));
-        }
-        let info = match http_req(&url, "POST", body.as_bytes(), &extra, timeout, 16384) {
-            Ok(r) => parse_json_body(&r, "getOnlineUserInfo"),
-            Err(e) => Err(format!("getOnlineUserInfo 请求失败：{e}")),
+        let legacy_body = if use_query {
+            format!("queryString={}", dq(&qs))
+        } else {
+            "userIndex=".to_string()
         };
-        let info = match info {
-            Ok(v) => v,
-            Err(e) => {
-                last = e;
-                if i + 1 < attempts.max(1) {
-                    std::thread::sleep(Duration::from_millis(700 * (i as u64 + 1)));
+        candidates.push((String::new(), legacy_body, legacy_cookie, entry));
+
+        let mut attempt_err: Option<String> = None;
+        for (cand_ui, body, cookie, referer) in candidates {
+            let info = match post_online_info(&url, &body, &referer, &cookie, timeout) {
+                Ok(v) => v,
+                Err(e) => {
+                    attempt_err = Some(e);
+                    continue;
                 }
+            };
+            let user_index = json_str(&info, "userIndex");
+            if user_index.is_empty() {
+                let msg = json_str(&info, "message");
+                attempt_err = Some(if msg.is_empty() {
+                    "未获取到在线会话".to_string()
+                } else {
+                    format!("未获取到在线会话（{msg}）")
+                });
                 continue;
             }
-        };
-        let user_index = json_str(&info, "userIndex");
-        if user_index.is_empty() {
-            let msg = json_str(&info, "message");
-            last = if msg.is_empty() {
-                "未获取到在线会话".to_string()
-            } else {
-                format!("未获取到在线会话（{msg}）")
-            };
-            if i + 1 < attempts.max(1) {
-                std::thread::sleep(Duration::from_millis(700 * (i as u64 + 1)));
+            let acc = parse_account(&info);
+            // 本机 IP 已知时拒绝同账号其它设备的会话，防止换 Wi-Fi / 多设备导致误判在线
+            if !here.is_empty() && !acc.user_ip.is_empty() && acc.user_ip != here {
+                attempt_err = Some("门户返回的在线会话属于同账号其它设备，已忽略".to_string());
+                continue;
             }
-            continue;
+            let _ = cand_ui;
+            remember_user_index(&user_index);
+            // 顺手记住门户下发的自助服务内网入口（selfUrl），供自助服务模块绕过不可达的公网域名
+            crate::selfservice::note_portal_self_url(&acc.self_url);
+            // 门户刚认证时常先返回 `result:"wait"` 且计费字段为空；多试几次拿完整元信息
+            if acc.synced {
+                return Ok((user_index, acc));
+            }
+            if best.is_none() {
+                best = Some((user_index, acc));
+            }
+            attempt_err = Some(format!("未获取到在线会话（{}）", json_str(&info, "message")));
         }
-        let acc = parse_account(&info);
-        // 顺手记住门户下发的自助服务内网入口（selfUrl），供自助服务模块绕过不可达的公网域名
-        crate::selfservice::note_portal_self_url(&acc.self_url);
-        // 门户刚认证时常先返回 `result:"wait"` 且计费字段为空；多试几次拿完整元信息
-        if acc.synced {
-            return Ok((user_index, acc));
+        if let Some(e) = attempt_err {
+            last = e;
         }
-        if best.is_none() {
-            best = Some((user_index, acc));
-        }
-        last = format!("未获取到在线会话（{}）", json_str(&info, "message"));
         if i + 1 < attempts.max(1) {
             std::thread::sleep(Duration::from_millis(700 * (i as u64 + 1)));
         }
@@ -1381,6 +1540,21 @@ mod tests {
         let text = auth_failure_text("设备未注册,请联系管理员");
         assert!(text.contains("已在线"));
         assert!(text.contains("网关不再下发门户认证参数"));
+    }
+
+    #[test]
+    fn extract_user_index_from_success_redirect() {
+        let hex: String = b"token0123456789abcdef0123456789ab_10.1.2.3_M0001"
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let loc = format!("http://172.18.18.61:8080/eportal/./success.jsp?userIndex={hex}");
+        assert_eq!(extract_portal_user_index(&loc), hex);
+        let html = format!("<script>location.href='success.jsp?userIndex={hex}&x=1'</script>");
+        assert_eq!(extract_portal_user_index(&html), hex);
+        assert_eq!(extract_portal_user_index("http://172.18.18.61:8080/eportal/index.jsp"), "");
+        assert_eq!(user_index_ip(&hex), "10.1.2.3");
+        assert_eq!(user_index_ip("deadbeef"), "");
     }
 
     #[test]

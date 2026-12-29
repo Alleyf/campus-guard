@@ -238,31 +238,14 @@ impl MobileCore {
         reason
     }
 
-    /// 刷新在线账号：优先门户 getOnlineUserInfo，已在线无门户会话时回退到自助服务会话
+    /// 刷新在线账号：直接走门户 getOnlineUserInfo（成功后页面 userIndex / 缓存 userIndex / 旧通道兜底）
     fn refresh_online_account(&mut self, attempts: u32) -> Result<String, String> {
-        let portal = net::get_online_info_with_retry(&self.cfg, attempts);
-        let (account, from_selfservice) = match portal {
-            Ok((_, acc)) => (acc, false),
-            Err(e) => match selfservice::online_account_from_selfservice(&self.cfg, &self.local_ip) {
-                Ok(acc) => (acc, true),
-                Err(_) => return Err(e),
-            },
-        };
-        let user = account.user_name.clone();
-        let ip = account.user_ip.clone();
-        let devices = account.portal_devices.len();
+        let (_, account) = net::get_online_info_with_retry(&self.cfg, attempts)?;
         self.state.account = Some(account);
         self.state.account_at = now_hms();
         self.last_account = Some(Instant::now());
         self.last_account_retry_at = None;
-        Ok(if from_selfservice {
-            format!(
-                "已从自助服务补全在线用户信息（账号 {user}{}，{devices} 台设备）",
-                if ip.is_empty() { String::new() } else { format!("，IP {ip}") }
-            )
-        } else {
-            "已刷新账号信息".into()
-        })
+        Ok("已刷新账号信息".into())
     }
 
     fn refresh_after_login(&mut self, msg: &str) -> String {
@@ -485,40 +468,17 @@ impl MobileCore {
                                 .min(self.cfg.keepalive_interval_sec.max(60));
                             self.last_keepalive_retry_at =
                                 Some(now + Duration::from_secs(sec));
-                            // 门户暂时查不到会话时，先用已登录的自助服务会话补全在线账号；
-                            // 只有明确下线信号才清空，避免总览页空白
-                            let mut recovered = false;
-                            if !(e.contains("已下线") || e.contains("强制下线")) {
-                                if let Ok(acc) =
-                                    selfservice::online_account_from_selfservice(&self.cfg, &self.local_ip)
-                                {
-                                    let user = acc.user_name.clone();
-                                    let count = acc.portal_devices.len();
-                                    self.state.account = Some(acc);
-                                    self.state.account_at = now_hms();
-                                    self.last_account = Some(now);
-                                    self.last_keepalive = Some(now);
-                                    self.keepalive_failures = 0;
-                                    self.last_keepalive_retry_at = None;
-                                    action = format!("保活成功（自助服务补全，{count} 台设备）");
-                                    self.log(format!(
-                                        "门户保活失败，已从自助服务补全在线账号信息（账号 {user}，{count} 台设备）"
-                                    ));
-                                    recovered = true;
-                                }
+                            // 门户暂时查不到会话时保留上次信息，只有明确下线信号才清空
+                            if e.contains("已下线") || e.contains("强制下线") {
+                                self.state.account = None;
                             }
-                            if !recovered {
-                                if e.contains("已下线") || e.contains("强制下线") {
-                                    self.state.account = None;
-                                }
-                                let stale = if self.state.account.is_some() {
-                                    "（仍显示上次获取的信息）"
-                                } else {
-                                    ""
-                                };
-                                action = format!("保活失败{stale}：{e}");
-                                self.log(format!("保活失败：{e}（{sec} 秒后重试）"));
-                            }
+                            let stale = if self.state.account.is_some() {
+                                "（仍显示上次获取的信息）"
+                            } else {
+                                ""
+                            };
+                            action = format!("保活失败{stale}：{e}");
+                            self.log(format!("保活失败：{e}（{sec} 秒后重试）"));
                         }
                     }
                 } else if self
@@ -631,36 +591,11 @@ impl MobileCore {
                 }
                 Err(e) => portal_err = e,
             }
-            // 门户未返回在线会话（如全局 VPN 劫持了门户方向、门户侧会话漂移）时，
-            // 若本账号的自助服务会话已登录且在线设备非空，据此确认「当前确实在线」，
-            // 避免已认证在线却报“门户未返回在线会话信息”。
-            match selfservice::online_account_from_selfservice(&self.cfg, &self.local_ip) {
-                Ok(acc) if !account_matches_user(&acc, user) => {
-                    self.log(format!("门户未返回在线会话（{portal_err}）；自助服务会话账号与当前认证账号不一致"));
-                }
-                Ok(acc) if acc.portal_devices.is_empty() => {
-                    self.log(format!("门户未返回在线会话（{portal_err}）；自助服务在线设备为空，无法确认在线"));
-                }
-                Ok(acc) => {
-                    let n = acc.portal_devices.len();
-                    self.state.account = Some(acc);
-                    self.state.account_at = now_hms();
-                    self.last_account = Some(Instant::now());
-                    self.state.failures = 0;
-                    self.log(format!(
-                        "门户未返回在线会话（{portal_err}），已通过自助服务会话确认当前在线（在线设备 {n} 台）"
-                    ));
-                    self.save();
-                    return Ok(self.no_change_snapshot(
-                        "当前已在线（已通过自助服务确认），已刷新账号信息".into(),
-                        true,
-                    ));
-                }
-                Err(e) => {
-                    self.log(format!("门户未返回在线会话（{portal_err}）；自助服务确认也失败：{e}"));
-                }
-            }
-            let action = "当前已连接校园网且外网正常，但门户未返回在线会话信息；请稍后重试或断开重连校园网 Wi‑Fi 后再认证".to_string();
+            // 门户官方成功页 userIndex / 已记住的 userIndex / 旧通道都没拿到本账号的在线会话：
+            // 明确报出门户返回的原因，不再用自助服务代替门户会话
+            let action = format!(
+                "当前已连接校园网且外网正常，但门户未返回当前账号的在线会话（{portal_err}）；请稍后重试或断开重连校园网 Wi‑Fi 后再认证"
+            );
             self.log(action.clone());
             self.save();
             return Ok(self.no_change_snapshot(action, false));
@@ -724,6 +659,8 @@ impl MobileCore {
             .trim()
             .to_string();
         let vpn_bypass = payload.get("vpn_bypass").and_then(|v| v.as_bool()).unwrap_or(false);
+        // 记录本机在校园网内的 IPv4，用于校验门户返回的在线会话确实属于本机
+        net::set_local_ip(&self.local_ip);
         // iOS 上报物理 Wi-Fi 的 BSD 接口索引，Shared core 通过 IP_BOUND_IF 直连校园网
         let ifindex = payload.get("ifindex").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
         #[cfg(target_os = "ios")]

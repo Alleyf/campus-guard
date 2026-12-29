@@ -5,7 +5,7 @@
 <h1 align="center">CampusGuard</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.4.2-0D7E74?style=flat-square" alt="version">
+  <img src="https://img.shields.io/badge/version-v1.4.3-0D7E74?style=flat-square" alt="version">
   <img src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20Android%20%C2%B7%20iOS-0A4E4B?style=flat-square" alt="platforms">
   <img src="https://img.shields.io/badge/core-Rust%20%2B%20single%20source-dea584?style=flat-square" alt="rust">
   <img src="https://img.shields.io/badge/privacy-local%20only-4FE0BD?style=flat-square" alt="privacy">
@@ -281,7 +281,8 @@ iOS 任务无需配置 Secrets，任一 macOS 构建池成功即可发布。
 | v1.3.25 | 开关真实生效与校徽身份 | 总览四项开关逐一落地、动态统计随开关暂停、总览展示当前学校高清校徽、品牌统一为 CampusGuard | 已交付 |
 | v1.4.0 | 可观测性与舒适体验 | 健康度统计 / 日报与周报卡片分享、勿扰时段、一键脱敏诊断包、休眠唤醒即时补探、自助服务会话过期检测与导入反馈修复 | 已交付 |
 | v1.4.1 | 连接与会话修复 | 门户 selfUrl 学习自助服务内网入口、绑定 Wi‑Fi 时并入校园 DNS 解析、iOS VPN 下物理 Wi‑Fi 识别、验证码登录统一身份认证密码本机保存 | 已发布 |
-| **v1.4.2** | 已在线重新登录兜底 | 已在线但门户未返回会话时改用已登录的自助服务会话确认本账号在线并刷新账号信息；日志记录门户失败原因便于排查 | **当前版本** |
+| v1.4.2 | 已在线重新登录兜底 | 已在线但门户未返回会话时改用已登录的自助服务会话确认本账号在线并刷新账号信息；日志记录门户失败原因便于排查 | 已发布 |
+| **v1.4.3** | 门户会话原生获取 | 走门户官方成功页 `redirectortosuccess.jsp` 获取当前设备 userIndex 再查在线会话、登录响应/历史 userIndex 复用并校验归属本机 IP；移除自助服务替代门户会话的兜底 | **当前版本** |
 | v2.0.0 | 平台与生态 | macOS / Linux、协议插件化、多账号配置、学校档案分享 | 远期 |
 
 ---
