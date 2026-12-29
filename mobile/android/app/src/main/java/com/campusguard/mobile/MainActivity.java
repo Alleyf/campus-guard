@@ -1221,16 +1221,32 @@ public class MainActivity extends Activity {
         LinearLayout summary = card(18, 0);
         LinearLayout metrics = new LinearLayout(this);
         metrics.setOrientation(LinearLayout.HORIZONTAL);
-        metrics.setPadding(dp(4), dp(14), dp(4), dp(14));
-        addSummaryMetric(metrics, devicesSynced ? String.valueOf(deviceCount()) : "—", "已登记设备", false);
-        addSummaryMetric(metrics, localIp.isEmpty() ? "未识别" : localIp, "本机 IP", true);
-        addSummaryMetric(metrics, lastDeviceSync.isEmpty() ? "—" : lastDeviceSync, "上次同步", true);
+        metrics.setGravity(Gravity.CENTER_VERTICAL);
+        metrics.setPadding(dp(6), dp(14), dp(6), dp(14));
+        addSummaryMetric(metrics, devicesSynced ? String.valueOf(deviceCount()) : "—", "已登记设备", false, 17f);
+        addSummaryMetric(metrics, localIp.isEmpty() ? "未识别" : localIp, "本机 IP", true,
+                localIp.length() > 12 ? 13f : 15f);
+        addSummaryMetric(metrics, lastDeviceSync.isEmpty() ? "—" : lastDeviceSync, "上次同步", true, 15f);
         summary.addView(metrics, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        View divider = new View(this);
+        divider.setBackgroundColor(C_BORDER);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(MATCH, Math.max(1, dp(1)));
+        dlp.leftMargin = dp(14);
+        dlp.rightMargin = dp(14);
+        summary.addView(divider, dlp);
+
         int[] kinds = deviceKindCounts();
-        TextView kindStat = hintText("无感认证 " + kinds[0] + " 台  ·  临时设备 " + kinds[1] + " 台");
-        kindStat.setGravity(Gravity.CENTER_HORIZONTAL);
-        kindStat.setPadding(dp(4), 0, dp(4), dp(12));
-        summary.addView(kindStat, new LinearLayout.LayoutParams(MATCH, WRAP));
+        LinearLayout kindsRow = new LinearLayout(this);
+        kindsRow.setOrientation(LinearLayout.HORIZONTAL);
+        kindsRow.setGravity(Gravity.CENTER_VERTICAL);
+        kindsRow.setPadding(dp(14), dp(10), dp(14), dp(10));
+        kindsRow.addView(kindStatItem(C_ACCENT, "无感认证", kinds[0]),
+                new LinearLayout.LayoutParams(0, WRAP, 1f));
+        kindsRow.addView(kindStatItem(C_PRIMARY, "临时设备", kinds[1]),
+                new LinearLayout.LayoutParams(0, WRAP, 1f));
+        summary.addView(kindsRow, new LinearLayout.LayoutParams(MATCH, WRAP));
+
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(MATCH, WRAP);
         slp.topMargin = dp(12);
         contentHost.addView(summary, slp);
@@ -1314,28 +1330,44 @@ public class MainActivity extends Activity {
         return new int[]{nosense, total - nosense};
     }
 
-    private void addSummaryMetric(LinearLayout parent, String value, String label, boolean divider) {
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setGravity(Gravity.CENTER_HORIZONTAL);
-        if (divider) col.setPadding(dp(10), 0, dp(8), 0);
-        TextView v = tv(value, 16f, C_ON_SURFACE, true);
-        v.setSingleLine(true);
-        v.setEllipsize(TextUtils.TruncateAt.END);
-        col.addView(v);
-        TextView l = tv(label, 11.5f, C_ON_SURFACE_VARIANT, false);
-        l.setSingleLine(true);
-        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(WRAP, WRAP);
-        llp.topMargin = dp(3);
-        col.addView(l, llp);
-        FrameLayout wrap = new FrameLayout(this);
-        wrap.addView(col, new FrameLayout.LayoutParams(MATCH, WRAP));
+    private void addSummaryMetric(LinearLayout parent, String value, String label, boolean divider, float valueSp) {
         if (divider) {
             View line = new View(this);
             line.setBackgroundColor(C_BORDER);
-            wrap.addView(line, new FrameLayout.LayoutParams(Math.max(1, dp(1)), MATCH, Gravity.START));
+            parent.addView(line, new LinearLayout.LayoutParams(Math.max(1, dp(1)), dp(38)));
         }
-        parent.addView(wrap, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setGravity(Gravity.CENTER_HORIZONTAL);
+        col.setPadding(dp(4), 0, dp(4), 0);
+        TextView v = tv(value, valueSp, C_ON_SURFACE, true);
+        v.setGravity(Gravity.CENTER_HORIZONTAL);
+        v.setSingleLine(true);
+        v.setEllipsize(TextUtils.TruncateAt.END);
+        col.addView(v, new LinearLayout.LayoutParams(MATCH, WRAP));
+        TextView l = tv(label, 11.5f, C_ON_SURFACE_VARIANT, false);
+        l.setGravity(Gravity.CENTER_HORIZONTAL);
+        l.setSingleLine(true);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        llp.topMargin = dp(5);
+        col.addView(l, llp);
+        parent.addView(col, new LinearLayout.LayoutParams(0, WRAP, 1f));
+    }
+
+    private View kindStatItem(int dotColor, String label, int count) {
+        LinearLayout line = new LinearLayout(this);
+        line.setOrientation(LinearLayout.HORIZONTAL);
+        line.setGravity(Gravity.CENTER_VERTICAL);
+        View dot = new View(this);
+        dot.setBackground(circle(dotColor));
+        line.addView(dot, new LinearLayout.LayoutParams(dp(7), dp(7)));
+        TextView t = tv(label + " ", 12f, C_ON_SURFACE_VARIANT, false);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        tlp.leftMargin = dp(6);
+        line.addView(t, tlp);
+        TextView n = tv(count + " 台", 12.5f, C_ON_SURFACE, true);
+        line.addView(n, new LinearLayout.LayoutParams(WRAP, WRAP));
+        return line;
     }
 
     private View sortSeg() {
@@ -1430,12 +1462,22 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(0, WRAP, 1f);
         dlp.leftMargin = dp(8);
         meta.addView(ml, dlp);
-        TextView tm = tv(time.isEmpty() ? "—" : time, 11.5f, C_ON_SURFACE_VARIANT, false);
-        tm.setSingleLine(true);
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(WRAP, WRAP);
-        tlp.leftMargin = dp(6);
-        meta.addView(tm, tlp);
         body.addView(meta, mlp);
+
+        LinearLayout timeLine = new LinearLayout(this);
+        timeLine.setOrientation(LinearLayout.HORIZONTAL);
+        timeLine.setGravity(Gravity.CENTER_VERTICAL);
+        TextView tl = tv(mab ? "无感开始" : "上线时间", 11f, mab ? C_ACCENT : C_ON_SURFACE_VARIANT, mab);
+        timeLine.addView(tl, new LinearLayout.LayoutParams(WRAP, WRAP));
+        TextView tm = mono(time.isEmpty() ? "—" : time, 11.5f, C_ON_SURFACE_VARIANT);
+        tm.setSingleLine(true);
+        tm.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, WRAP, 1f);
+        tlp.leftMargin = dp(8);
+        timeLine.addView(tm, tlp);
+        LinearLayout.LayoutParams tmlp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        tmlp.topMargin = dp(6);
+        body.addView(timeLine, tmlp);
 
         LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(0, WRAP, 1f);
         bodyLp.leftMargin = dp(12);
