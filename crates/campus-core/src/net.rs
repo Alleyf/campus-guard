@@ -1194,22 +1194,22 @@ pub fn get_online_info_with_retry(
         } else {
             "userIndex=".to_string()
         };
-        // Referer 固定为门户自身的 index.jsp，不能用 index.jsp 302 跳向外网的 Location
-        let cookie = if use_query {
-            http_req(&format!("{base}index.jsp?{qs}"), "GET", &[], &[], timeout, 256)
-                .map(|r| r.cookie)
-                .unwrap_or_default()
+        // 模拟浏览器顺序：先 GET 门户入口建立会话，再带 Referer / Cookie 调 InterFace.do。
+        // 已在线、无 queryString 时同样要带门户会话凭证，否则部分终端会被判为「设备未注册」
+        let entry = if use_query {
+            format!("{base}index.jsp?{qs}")
         } else {
-            String::new()
+            format!("{base}index.jsp")
         };
-        let referer = format!("{base}index.jsp?{qs}");
-        let mut extra: Vec<(&str, &str)> =
-            vec![("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")];
-        if use_query {
-            extra.push(("Referer", &referer));
-            if !cookie.is_empty() {
-                extra.push(("Cookie", &cookie));
-            }
+        let cookie = http_req(&entry, "GET", &[], &[], timeout, 256)
+            .map(|r| r.cookie)
+            .unwrap_or_default();
+        let mut extra: Vec<(&str, &str)> = vec![
+            ("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8"),
+            ("Referer", &entry),
+        ];
+        if !cookie.is_empty() {
+            extra.push(("Cookie", &cookie));
         }
         let info = match http_req(&url, "POST", body.as_bytes(), &extra, timeout, 16384) {
             Ok(r) => parse_json_body(&r, "getOnlineUserInfo"),
@@ -1220,7 +1220,7 @@ pub fn get_online_info_with_retry(
             Err(e) => {
                 last = e;
                 if i + 1 < attempts.max(1) {
-                    std::thread::sleep(Duration::from_millis(400 * (i as u64 + 1)));
+                    std::thread::sleep(Duration::from_millis(700 * (i as u64 + 1)));
                 }
                 continue;
             }
@@ -1234,7 +1234,7 @@ pub fn get_online_info_with_retry(
                 format!("未获取到在线会话（{msg}）")
             };
             if i + 1 < attempts.max(1) {
-                std::thread::sleep(Duration::from_millis(400 * (i as u64 + 1)));
+                std::thread::sleep(Duration::from_millis(700 * (i as u64 + 1)));
             }
             continue;
         }
@@ -1248,7 +1248,7 @@ pub fn get_online_info_with_retry(
         }
         last = format!("未获取到在线会话（{}）", json_str(&info, "message"));
         if i + 1 < attempts.max(1) {
-            std::thread::sleep(Duration::from_millis(400 * (i as u64 + 1)));
+            std::thread::sleep(Duration::from_millis(700 * (i as u64 + 1)));
         }
     }
     best.ok_or(last)

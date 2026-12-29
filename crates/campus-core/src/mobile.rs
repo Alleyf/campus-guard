@@ -378,13 +378,17 @@ impl MobileCore {
                                 .min(self.cfg.keepalive_interval_sec.max(60));
                             self.last_keepalive_retry_at =
                                 Some(now + Duration::from_secs(sec));
-                            if e.contains("未获取到在线会话")
-                                || e.contains("获取用户信息失败")
-                                || e.contains("下线")
-                            {
+                            // 门户暂时查不到会话时保留上次已确认的账号信息，避免总览页空白；
+                            // 只有明确下线信号才清空
+                            if e.contains("已下线") || e.contains("强制下线") {
                                 self.state.account = None;
                             }
-                            action = format!("保活失败：{e}");
+                            let stale = if self.state.account.is_some() {
+                                "（仍显示上次获取的信息）"
+                            } else {
+                                ""
+                            };
+                            action = format!("保活失败{stale}：{e}");
                             self.log(format!("保活失败：{e}（{sec} 秒后重试）"));
                         }
                     }
@@ -408,13 +412,15 @@ impl MobileCore {
                         Err(e) => {
                             // 刷新失败时退避 30 秒，避免每轮探测都打门户导致日志刷屏/会话抖动
                             self.last_account_retry_at = Some(now + Duration::from_secs(30));
-                            if e.contains("未获取到在线会话")
-                                || e.contains("获取用户信息失败")
-                                || e.contains("下线")
-                            {
+                            if e.contains("已下线") || e.contains("强制下线") {
                                 self.state.account = None;
                             }
-                            action = format!("刷新账号信息失败：{e}");
+                            let stale = if self.state.account.is_some() {
+                                "（仍显示上次获取的信息）"
+                            } else {
+                                ""
+                            };
+                            action = format!("刷新账号信息失败{stale}：{e}");
                             self.log(format!("刷新账号信息失败：{e}"));
                         }
                     }
