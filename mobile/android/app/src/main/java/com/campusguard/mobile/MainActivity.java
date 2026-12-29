@@ -34,6 +34,7 @@ import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -1856,6 +1857,8 @@ public class MainActivity extends Activity {
                 new LinearLayout.LayoutParams(MATCH, WRAP));
 
         String[] fLabels = {"全部", "正常", "成功", "提醒", "异常"};
+        HorizontalScrollView chipScroll = new HorizontalScrollView(this);
+        chipScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout filters = new LinearLayout(this);
         filters.setOrientation(LinearLayout.HORIZONTAL);
         filters.setGravity(Gravity.CENTER_VERTICAL);
@@ -1869,10 +1872,11 @@ public class MainActivity extends Activity {
             if (i > 0) clp.leftMargin = dp(6);
             filters.addView(chip, clp);
         }
+        chipScroll.addView(filters, new HorizontalScrollView.LayoutParams(WRAP, WRAP));
         LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(MATCH, WRAP);
         flp.topMargin = dp(14);
         flp.bottomMargin = dp(4);
-        contentHost.addView(filters, flp);
+        contentHost.addView(chipScroll, flp);
 
         List<LogEntry> entries = new ArrayList<>();
         for (LogEntry e : all) {
