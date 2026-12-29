@@ -31,6 +31,13 @@ pub(crate) fn base64_encode(data: &[u8]) -> String {
 
 const AUTH_WINDOW_SECS: u64 = 300;
 
+/// 在线账号信息是否属于当前认证账号（门户有时只回 user_name 或只回 user_id）
+fn account_matches_user(acc: &net::AccountInfo, user: &str) -> bool {
+    acc.user_id.eq_ignore_ascii_case(user)
+        || acc.user_name.eq_ignore_ascii_case(user)
+        || (acc.user_id.is_empty() && acc.user_name.is_empty())
+}
+
 fn wifi_block_reason(wifi: Option<bool>, current_ssid: &str, expected_ssid: &str) -> Option<String> {
     if wifi == Some(false) {
         return Some("当前未连接 Wi‑Fi".into());
@@ -609,20 +616,54 @@ impl MobileCore {
         }
         // 已在线且当前会话就是本账号：直接刷新账号信息，无需重复认证
         if net_status == NetStatus::Online {
-            if let Ok((_, acc)) = net::get_online_info_with_retry(&self.cfg, 3) {
-                let matches = acc.user_id.eq_ignore_ascii_case(user)
-                    || acc.user_name.eq_ignore_ascii_case(user)
-                    || (acc.user_id.is_empty() && acc.user_name.is_empty());
-                if matches {
+            let mut portal_err = String::from("门户返回的在线账号与当前账号不一致");
+            match net::get_online_info_with_retry(&self.cfg, 3) {
+                Ok((_, acc)) => {
+                    if account_matches_user(&acc, user) {
+                        self.state.account = Some(acc);
+                        self.state.account_at = now_hms();
+                        self.last_account = Some(Instant::now());
+                        self.state.failures = 0;
+                        self.log("当前已在线，已刷新账号信息");
+                        self.save();
+                        return Ok(self.no_change_snapshot("当前已在线，已刷新账号信息".into(), true));
+                    }
+                }
+                Err(e) => portal_err = e,
+            }
+            // 门户未返回在线会话（如全局 VPN 劫持了门户方向、门户侧会话漂移）时，
+            // 若本账号的自助服务会话已登录且在线设备非空，据此确认「当前确实在线」，
+            // 避免已认证在线却报“门户未返回在线会话信息”。
+            match selfservice::online_account_from_selfservice(&self.cfg, &self.local_ip) {
+                Ok(acc) if !account_matches_user(&acc, user) => {
+                    self.log(format!("门户未返回在线会话（{portal_err}）；自助服务会话账号与当前认证账号不一致"));
+                }
+                Ok(acc) if acc.portal_devices.is_empty() => {
+                    self.log(format!("门户未返回在线会话（{portal_err}）；自助服务在线设备为空，无法确认在线"));
+                }
+                Ok(acc) => {
+                    let n = acc.portal_devices.len();
                     self.state.account = Some(acc);
                     self.state.account_at = now_hms();
                     self.last_account = Some(Instant::now());
                     self.state.failures = 0;
-                    self.log("当前已在线，已刷新账号信息");
+                    self.log(format!(
+                        "门户未返回在线会话（{portal_err}），已通过自助服务会话确认当前在线（在线设备 {n} 台）"
+                    ));
                     self.save();
-                    return Ok(self.no_change_snapshot("当前已在线，已刷新账号信息".into(), true));
+                    return Ok(self.no_change_snapshot(
+                        "当前已在线（已通过自助服务确认），已刷新账号信息".into(),
+                        true,
+                    ));
+                }
+                Err(e) => {
+                    self.log(format!("门户未返回在线会话（{portal_err}）；自助服务确认也失败：{e}"));
                 }
             }
+            let action = "当前已连接校园网且外网正常，但门户未返回在线会话信息；请稍后重试或断开重连校园网 Wi‑Fi 后再认证".to_string();
+            self.log(action.clone());
+            self.save();
+            return Ok(self.no_change_snapshot(action, false));
         }
         let qs = if qs.is_empty() {
             let fetched = net::fetch_portal_query(&self.cfg);
@@ -1029,6 +1070,19 @@ mod tests {
         assert!(wifi_block_reason(Some(true), "Campus-5G", "HUST-WLAN").is_some());
         assert!(wifi_block_reason(Some(true), "HUST-WLAN", "hust-wlan").is_none());
         assert!(wifi_block_reason(None, "", "").is_none());
+    }
+
+    #[test]
+    fn account_matches_by_uid_name_or_empty() {
+        let mk = |uid: &str, name: &str| net::AccountInfo {
+            user_id: uid.into(),
+            user_name: name.into(),
+            ..Default::default()
+        };
+        assert!(account_matches_user(&mk("m202473257", ""), "M202473257"));
+        assert!(account_matches_user(&mk("", "M202473257"), "M202473257"));
+        assert!(account_matches_user(&mk("", ""), "M202473257"));
+        assert!(!account_matches_user(&mk("M000000001", "别人"), "M202473257"));
     }
 
     #[test]
