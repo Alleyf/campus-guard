@@ -5,7 +5,7 @@
 <h1 align="center">CampusGuard</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.6.10-0D7E74?style=flat-square" alt="version">
+  <img src="https://img.shields.io/badge/version-v1.6.11-0D7E74?style=flat-square" alt="version">
   <img src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20Android%20%C2%B7%20iOS-0A4E4B?style=flat-square" alt="platforms">
   <img src="https://img.shields.io/badge/core-Rust%20%2B%20single%20source-dea584?style=flat-square" alt="rust">
   <img src="https://img.shields.io/badge/privacy-local%20only-4FE0BD?style=flat-square" alt="privacy">
@@ -290,7 +290,8 @@ iOS 任务无需配置 Secrets，任一 macOS 构建池成功即可发布。
 | **v1.6.7** | iOS 已认证场景重连兜底 | iOS 在 VPN 接管 DNS 时外网域名探针失败、只测到门户 IP，会被误判为 Portal 且拿不到 queryString，随后用空参数登录失败；现于重连与自动探测的 Portal 分支先通过门户成功页/已保存 userIndex 刷新现有会话，已认证状态直接返回成功，不再依赖域名 DNS | 历史版本 |
 | **v1.6.8** | 桌面关于页补充作者信息 | 「关于与更新」页新增「关于作者」卡片，展示作者 Alleyf、独立开发者身份、理念文案、GitHub 主页地址与访问按钮，与移动端作者信息保持一致 | 历史版本 |
 | **v1.6.9** | 桌面切换学校可返回与切换账号替换在线用户 | 「切换学校」改为应用内可取消流程：选校页与登录页均提供「返回工作台」，取消时还原原学校配置；已登录状态下重新登录其他账号遇到「当前已存在在线用户」时，自动调用门户 logout 注销当前会话、刷新 queryString 后重试登录完成替换 | 历史版本 |
-| **v1.6.10** | iOS 已认证无会话时重新触发门户认证 | 立即重连在刷新会话失败时自动重新触发门户认证（必要时取消本机无感认证绑定、重新获取 queryString 并登录），无需自动忘记 Wi‑Fi 即可取回会话；iOS 系统限制下仍保留跳转 Wi‑Fi 设置的手动忽略入口 | **当前版本** |
+| **v1.6.10** | iOS 已认证无会话时重新触发门户认证 | 立即重连在刷新会话失败时自动重新触发门户认证（必要时取消本机无感认证绑定、重新获取 queryString 并登录），无需自动忘记 Wi‑Fi 即可取回会话；iOS 系统限制下仍保留跳转 Wi‑Fi 设置的手动忽略入口 | 历史版本 |
+| **v1.6.11** | 按钮非阻塞加载反馈 | 桌面端任意操作按钮点击后在窗口右下角显示不阻塞操作的旋转加载胶囊（普通操作 0.7 秒、网络/保存/更新等长操作 1.4 秒，检查/下载更新期间持续显示），Android 端在底部导航上方增加不拦截触摸的加载提示胶囊与旋转进度动画 | **当前版本** |
 
 
 

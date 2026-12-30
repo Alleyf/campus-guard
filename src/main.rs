@@ -227,6 +227,43 @@ fn page_heading(ui: &mut Ui<'_>, p: &Palette, title: &str, subtitle: &str) {
     });
 }
 
+/// 最近一次桌面按钮点击反馈：任意按钮点击后至少在浮层显示旋转加载动画，
+/// 避免网络/更新等非阻塞操作点击后看起来没有响应。
+static LAST_UI_CLICK: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+
+fn is_long_ui_action(label: &str) -> bool {
+    label.contains("检测")
+        || label.contains("重连")
+        || label.contains("刷新")
+        || label.contains("保存")
+        || label.contains("登录")
+        || label.contains("验证")
+        || label.contains("同步")
+        || label.contains("重启")
+        || label.contains("升级")
+        || label.contains("下线")
+        || label.contains("无感")
+        || label.contains("更新")
+        || label.contains("导入")
+        || label.contains("获取")
+        || label.contains("改名")
+        || label.contains("切换")
+        || label.contains("清空")
+}
+
+fn note_ui_click(label: &str) {
+    let label: String = label
+        .trim()
+        .trim_end_matches('…')
+        .chars()
+        .take(16)
+        .collect();
+    let label = if label.is_empty() { "操作".to_string() } else { label };
+    if let Ok(mut g) = LAST_UI_CLICK.lock() {
+        *g = Some((Instant::now(), label));
+    }
+}
+
 fn action_button(
     ui: &mut Ui<'_>,
     p: &Palette,
@@ -269,7 +306,11 @@ fn action_button(
     if resp.hovered() {
         ui.set_cursor(CursorIcon::Pointer);
     }
-    resp.clicked()
+    let clicked = resp.clicked();
+    if clicked {
+        note_ui_click(label);
+    }
+    clicked
 }
 
 fn status_pill(
@@ -388,7 +429,11 @@ fn side_link(ui: &mut Ui<'_>, p: &Palette, icon: IconName, label: &str) -> bool 
     if resp.hovered() {
         ui.set_cursor(CursorIcon::Pointer);
     }
-    resp.clicked()
+    let clicked = resp.clicked();
+    if clicked {
+        note_ui_click(label);
+    }
+    clicked
 }
 
 fn kpi_card(
@@ -572,7 +617,11 @@ fn soft_button(ui: &mut Ui<'_>, p: &Palette, label: &str, danger: bool) -> bool 
     if resp.hovered() {
         ui.set_cursor(CursorIcon::Pointer);
     }
-    resp.clicked()
+    let clicked = resp.clicked();
+    if clicked {
+        note_ui_click(label);
+    }
+    clicked
 }
 
 /// 统一的激活态筛选/主操作胶囊按钮。
@@ -601,7 +650,11 @@ fn solid_pill(ui: &mut Ui<'_>, p: &Palette, label: &str, active: bool) -> bool {
     if resp.hovered() {
         ui.set_cursor(CursorIcon::Pointer);
     }
-    resp.clicked()
+    let clicked = resp.clicked();
+    if clicked {
+        note_ui_click(label);
+    }
+    clicked
 }
 
 /// 小指标瓷砖：用于账号/设备/报告等页面的信息格。
@@ -700,6 +753,10 @@ struct GuardApp {
     /// 深层调试入口：连续点击版本号 5 次开启 / 关闭调试模式
     debug_taps: u32,
     debug_tap_at: Option<Instant>,
+    /// 按钮点击反馈：记录最近一次点击来源时间与文案，在窗口右下角显示非阻塞加载动画
+    seen_click_at: Option<Instant>,
+    click_started: Option<Instant>,
+    click_label: String,
 }
 
 impl GuardApp {
@@ -786,6 +843,9 @@ impl GuardApp {
             update_downloaded: None,
             debug_taps: 0,
             debug_tap_at: None,
+            seen_click_at: None,
+            click_started: None,
+            click_label: String::new(),
         }
     }
 
@@ -1582,6 +1642,7 @@ impl App for GuardApp {
 
         if !self.cfg.school_onboarded || self.school_picker_open {
             self.school_picker(ui);
+            self.click_feedback_overlay(ui);
             return;
         }
 
@@ -1608,6 +1669,7 @@ impl App for GuardApp {
                     Tab::About => self.about(ui, &snap),
                 }
             });
+            self.click_feedback_overlay(ui);
         });
 
         if let Some(msg) = self.toast.take() {
@@ -1617,6 +1679,67 @@ impl App for GuardApp {
 }
 
 impl GuardApp {
+    /// 点击按钮后的非阻塞加载动画：浮在窗口右下角，不遮挡操作、不阻塞点击。
+    /// 普通按钮动画持续 0.7 秒；网络/保存/更新等长动作持续 1.4 秒；
+    /// 检查或下载更新期间持续显示，直到后台任务结束。
+    fn click_feedback_overlay(&mut self, ui: &mut Ui<'_>) {
+        if let Ok(g) = LAST_UI_CLICK.lock() {
+            if let Some((at, label)) = g.as_ref() {
+                if self.seen_click_at != Some(*at) {
+                    self.seen_click_at = Some(*at);
+                    self.click_started = Some(*at);
+                    self.click_label = label.clone();
+                }
+            }
+        }
+        let now = Instant::now();
+        let click_active = self
+            .click_started
+            .map(|t| {
+                let ms = if is_long_ui_action(&self.click_label) { 1400 } else { 700 };
+                now.duration_since(t) < Duration::from_millis(ms)
+            })
+            .unwrap_or(false);
+        let updating = self.update_busy;
+        if !click_active && !updating {
+            return;
+        }
+        let label = if updating {
+            if self.update_progress.is_some() {
+                "正在下载更新…".to_string()
+            } else {
+                "正在检查更新…".to_string()
+            }
+        } else {
+            format!("正在处理：{}…", self.click_label)
+        };
+        let p = Palette::of(&ui.theme());
+        ui.container(
+            Style::row()
+                .absolute()
+                .right(24.0)
+                .bottom(22.0)
+                .px(14)
+                .py(10)
+                .gap(9)
+                .items_center()
+                .rounded(14)
+                .bg(p.card)
+                .border(1, p.line2)
+                .shadow(18, 6, p.shadow),
+        )
+        .text_color(p.action)
+        .children(|ui| {
+            ui.spinner().size(16.0);
+            ui.text(label)
+                .text_size(12.0)
+                .font_semibold()
+                .text_color(p.fg);
+        });
+        // 动画期间保持连续重绘；即使已到结束时间，也再画一帧让浮层自然消失
+        ui.request_repaint();
+    }
+
     fn sidebar(&mut self, ui: &mut Ui<'_>, snap: &Snapshot, s: &SchoolProfile, p: &Palette) {
         let probe_cd = fmt_countdown(snap.next_probe_at);
         let uptime = fmt_duration(snap.uptime_sec.saturating_add(snap.started_at.elapsed().as_secs()));
@@ -1872,9 +1995,11 @@ impl GuardApp {
                             .primary()
                             .clicked()
                         {
+                            note_ui_click(if is_active && onboarded { "重新登录" } else { "选择并登录" });
                             selected = Some(s.id.clone());
                         }
                         if s.custom && ui.button("删除").ghost().small().danger().clicked() {
+                            note_ui_click("删除学校");
                             deleted = Some(s.id.clone());
                         }
                     });
@@ -1891,9 +2016,11 @@ impl GuardApp {
                     });
                     ui.spacer();
                     if ui.button("手动添加学校").clicked() {
+                        note_ui_click("手动添加学校");
                         self.picker_mode = PickerMode::Add;
                     }
                     if ui.button("复制 Agent 提示词").primary().clicked() {
+                        note_ui_click("复制提示词");
                         self.prompt_copied = icons::copy_to_clipboard(prompt::AGENT_SETUP_PROMPT);
                         self.picker_mode = PickerMode::Prompt;
                     }
@@ -2013,9 +2140,11 @@ impl GuardApp {
 
             ui.row().w_fill().gap(8).mt(12).children(|ui| {
                 if ui.button("保存并启用该学校").primary().clicked() {
+                    note_ui_click("保存学校");
                     save = true;
                 }
                 if ui.button("复制 Agent 提示词").clicked() {
+                    note_ui_click("复制提示词");
                     self.prompt_copied = icons::copy_to_clipboard(prompt::AGENT_SETUP_PROMPT);
                     self.toast = Some("Agent 自动配置提示词已复制".into());
                 }
@@ -2092,6 +2221,7 @@ impl GuardApp {
                 ui.heading("Agent 自动配置提示词");
                 ui.spacer();
                 if ui.button("复制提示词").primary().clicked() {
+                    note_ui_click("复制提示词");
                     self.prompt_copied = icons::copy_to_clipboard(prompt::AGENT_SETUP_PROMPT);
                     self.toast = Some(if self.prompt_copied {
                         "已复制到剪贴板，可直接粘贴给 AI Agent".into()
@@ -2177,6 +2307,7 @@ impl GuardApp {
                     });
                 });
                 if ui.button(if show { "隐藏密码" } else { "显示密码" }).ghost().small().clicked() {
+                    note_ui_click("切换密码显示");
                     show = !show;
                 }
             });
@@ -2202,6 +2333,7 @@ impl GuardApp {
                                 .text_sm()
                                 .mt(4);
                             if ui.button("离线暂存配置并进入").ghost().small().mt(6).clicked() {
+                                note_ui_click("离线暂存配置");
                                 offline_enter = true;
                             }
                         }
@@ -2212,9 +2344,11 @@ impl GuardApp {
 
             ui.row().w_fill().gap(10).mt(12).children(|ui| {
                 if ui.button("登录并进入守护").primary().disabled(checking).clicked() {
+                    note_ui_click("登录验证");
                     submit = true;
                 }
                 if ui.button("复制 Agent 提示词").clicked() {
+                    note_ui_click("复制提示词");
                     self.prompt_copied = icons::copy_to_clipboard(prompt::AGENT_SETUP_PROMPT);
                     self.toast = Some("Agent 自动配置提示词已复制".into());
                 }

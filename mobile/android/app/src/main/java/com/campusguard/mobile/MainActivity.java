@@ -151,6 +151,11 @@ public class MainActivity extends Activity {
     private ScrollView contentScroll;
     private LinearLayout contentHost;
     private LinearLayout navHost;
+    // 点击按钮后的非阻塞加载提示（底部悬浮胶囊，不拦截任何点击）
+    private LinearLayout tapLoading;
+    private TextView tapLoadingText;
+    private Runnable tapHide;
+    private final Handler tapHandler = new Handler(Looper.getMainLooper());
 
     // 配置草稿：重绘时保留未提交的输入
     private boolean draftLoaded = false;
@@ -446,7 +451,7 @@ public class MainActivity extends Activity {
         iv.setContentDescription(desc);
         iv.setPadding(dp((44f - sizeDp) / 2f), dp((44f - sizeDp) / 2f), dp((44f - sizeDp) / 2f), dp((44f - sizeDp) / 2f));
         iv.setBackground(circleRipple(rippleTint()));
-        iv.setOnClickListener(l);
+        bindTap(iv, desc, l);
         iv.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
         return iv;
     }
@@ -500,7 +505,58 @@ public class MainActivity extends Activity {
 
         frame.addView(root, new FrameLayout.LayoutParams(MATCH, MATCH));
 
+        // 非阻塞加载动画：悬浮在底部导航上方，只做视觉反馈，不拦截触摸
+        tapLoading = new LinearLayout(this);
+        tapLoading.setOrientation(LinearLayout.HORIZONTAL);
+        tapLoading.setGravity(Gravity.CENTER_VERTICAL);
+        tapLoading.setPadding(dp(14), dp(9), dp(16), dp(9));
+        tapLoading.setBackground(roundRect(C_CARD, 24, C_OUTLINE_VARIANT, 1f));
+        tapLoading.setElevation(dp(10));
+        ProgressBar tapSpin = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
+        tapSpin.setIndeterminate(true);
+        tapSpin.setIndeterminateTintList(ColorStateList.valueOf(C_PRIMARY));
+        tapLoading.addView(tapSpin, new LinearLayout.LayoutParams(dp(18), dp(18)));
+        tapLoadingText = tv("正在处理…", 12.5f, C_ON_SURFACE, true);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        tlp.leftMargin = dp(8);
+        tapLoading.addView(tapLoadingText, tlp);
+        tapLoading.setVisibility(View.GONE);
+        tapLoading.setAlpha(0f);
+        tapLoading.setClickable(false);
+        tapLoading.setFocusable(false);
+        FrameLayout.LayoutParams tapLp = new FrameLayout.LayoutParams(WRAP, WRAP,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        tapLp.bottomMargin = dp(94);
+        frame.addView(tapLoading, tapLp);
+        tapHide = () -> {
+            if (tapLoading == null) return;
+            tapLoading.animate().alpha(0f).setDuration(180)
+                    .withEndAction(() -> { if (tapLoading != null) tapLoading.setVisibility(View.GONE); })
+                    .start();
+        };
+
         setContentView(frame);
+    }
+
+    /** 任意按钮点击后弹出短暂的非阻塞加载胶囊；不改变页面状态，也不阻断继续操作。 */
+    private void pulseTapLoading(String label) {
+        if (tapLoading == null || tapLoadingText == null) return;
+        String clean = label == null ? "" : label.trim();
+        if (clean.length() > 7) clean = clean.substring(0, 7);
+        if (clean.isEmpty()) clean = "操作";
+        tapLoadingText.setText("正在处理：" + clean + "…");
+        tapHandler.removeCallbacks(tapHide);
+        tapLoading.animate().cancel();
+        tapLoading.setAlpha(1f);
+        tapLoading.setVisibility(View.VISIBLE);
+        tapHandler.postDelayed(tapHide, 900);
+    }
+
+    private void bindTap(View v, String label, View.OnClickListener l) {
+        v.setOnClickListener(x -> {
+            pulseTapLoading(label);
+            l.onClick(x);
+        });
     }
 
     private void buildSearchBar() {
@@ -1387,7 +1443,10 @@ public class MainActivity extends Activity {
             t.setBackground(ripple(roundRect(active ? C_CARD : Color.TRANSPARENT, 13, 0, 0),
                     rippleTint()));
             if (active) t.setElevation(dp(2));
-            t.setOnClickListener(v -> onPick.accept(idx));
+            t.setOnClickListener(v -> {
+                pulseTapLoading(labels[idx]);
+                onPick.accept(idx);
+            });
             seg.addView(t, new LinearLayout.LayoutParams(0, WRAP, 1f));
         }
         return seg;
@@ -1400,7 +1459,10 @@ public class MainActivity extends Activity {
         chip.setPadding(dp(14), dp(7), dp(14), dp(7));
         chip.setBackground(ripple(roundRect(active ? C_PRIMARY : C_CARD, 18,
                 active ? 0 : C_BORDER, active ? 0f : 1f), rippleTint()));
-        chip.setOnClickListener(v -> onClick.run());
+        chip.setOnClickListener(v -> {
+            pulseTapLoading(label);
+            onClick.run();
+        });
         return chip;
     }
 
@@ -2115,7 +2177,7 @@ public class MainActivity extends Activity {
         b.setGravity(Gravity.CENTER);
         b.setMinimumHeight(dp(46));
         b.setBackground(ripple(roundRect(C_ACTION, 14, 0, 0), Color.argb(36, 255, 255, 255)));
-        b.setOnClickListener(v -> onClick.run());
+        bindTap(b, label, v -> onClick.run());
         return b;
     }
 
@@ -2249,7 +2311,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(WRAP, WRAP);
         tlp.leftMargin = dp(9);
         btn.addView(t, tlp);
-        btn.setOnClickListener(l);
+        bindTap(btn, label, l);
         return btn;
     }
 
@@ -2260,7 +2322,7 @@ public class MainActivity extends Activity {
         b.setPadding(dp(16), 0, dp(16), 0);
         b.setMinimumHeight(dp(44));
         b.setBackground(ripple(roundRect(C_CARD, 14, C_PRIMARY, 1f), rippleTint()));
-        b.setOnClickListener(l);
+        bindTap(b, label, l);
         return b;
     }
 
@@ -2987,7 +3049,10 @@ public class MainActivity extends Activity {
         b.setPadding(dp(14), dp(9), dp(14), dp(9));
         b.setBackground(ripple(roundRect(primary ? C_PRIMARY : C_PRIMARY_CONTAINER, 12,
                 primary ? 0 : C_BORDER, primary ? 0f : 1f), rippleTint()));
-        b.setOnClickListener(v -> onClick.run());
+        b.setOnClickListener(v -> {
+            pulseTapLoading(label);
+            onClick.run();
+        });
         return b;
     }
 
