@@ -1157,7 +1157,7 @@ struct ContentView: View {
             confirmTitle: "打开 Wi‑Fi 设置",
             destructive: false
         ) {
-            _ = Core.shared.call("set_network", ["wifi": false, "ssid": "", "local_ip": "", "ifindex": 0])
+            _ = Core.shared.call("set_network", ["wifi": false, "ssid": "", "local_ip": "", "local_mac": "", "ifindex": 0])
             if let url = URL(string: UIApplication.openSettingsURLString) {
                 UIApplication.shared.open(url, options: [:], completionHandler: nil)
             }
@@ -2689,18 +2689,25 @@ struct ContentView: View {
     /// 枚举 BSD 接口表，找到已启用且拿到 IPv4 的物理 Wi‑Fi 接口（iPhone 上为 en0）。
     /// 全局 VPN（utun）成为默认路径时 NWPath.usesInterfaceType(.wifi) 为 false、availableInterfaces
     /// 也不含 Wi‑Fi，但底层 Wi‑Fi 仍然连着，因此不能只靠 NWPath 判断物理 Wi‑Fi 是否在线。
-    private func activeWifiInterface() -> (name: String, index: UInt32, ipv4: String) {
+    private func activeWifiInterface() -> (name: String, index: UInt32, ipv4: String, mac: String) {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return ("", 0, "") }
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return ("", 0, "", "") }
         defer { freeifaddrs(ifaddr) }
         var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        var en0: (index: UInt32, ipv4: String)?
+        var en0Mac = ""
         var fallback: (name: String, index: UInt32, ipv4: String)?
         while let cur = ptr {
             defer { ptr = cur.pointee.ifa_next }
             let name = String(cString: cur.pointee.ifa_name)
             let flags = Int32(cur.pointee.ifa_flags)
-            guard name.hasPrefix("en"), (flags & IFF_UP) != 0, (flags & IFF_RUNNING) != 0,
-                  let sa = cur.pointee.ifa_addr, Int32(sa.pointee.sa_family) == AF_INET else { continue }
+            guard name.hasPrefix("en"), let sa = cur.pointee.ifa_addr else { continue }
+            if name == "en0", Int32(sa.pointee.sa_family) == AF_LINK {
+                if let mac = Self.linkMac(UnsafePointer(sa)) { en0Mac = mac }
+                continue
+            }
+            guard (flags & IFF_UP) != 0, (flags & IFF_RUNNING) != 0,
+                  Int32(sa.pointee.sa_family) == AF_INET else { continue }
             let addr = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
             var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
             let ok = withUnsafePointer(to: addr) {
@@ -2712,11 +2719,23 @@ struct ContentView: View {
             let idx = if_nametoindex(name)
             guard idx > 0 else { continue }
             // iPhone 的物理 Wi‑Fi 固定是 en0，优先选它；避免枚举顺序异常时误绑其它 en* 接口
-            if name == "en0" { return (name, idx, ip) }
-            if fallback == nil { fallback = (name, idx, ip) }
+            if name == "en0" { en0 = (idx, ip) }
+            else if fallback == nil { fallback = (name, idx, ip) }
         }
-        if let f = fallback { return (f.name, f.index, f.ipv4) }
-        return ("", 0, "")
+        if let e = en0 { return ("en0", e.index, e.ipv4, en0Mac) }
+        if let f = fallback { return (f.name, f.index, f.ipv4, "") }
+        return ("", 0, "", "")
+    }
+
+    /// 从 AF_LINK 的 sockaddr_dl 读取 6 字节 MAC（iOS 返回的是该 Wi‑Fi 的固定私有地址）
+    private static func linkMac(_ sa: UnsafePointer<sockaddr>) -> String? {
+        let dl = UnsafeRawPointer(sa).assumingMemoryBound(to: sockaddr_dl.self).pointee
+        guard Int(dl.sdl_alen) == 6 else { return nil }
+        // Darwin sockaddr_dl 固定布局：8 字节头之后紧接 sdl_nlen 字节接口名，再是 MAC
+        let offset = 8
+        let p = UnsafeRawPointer(sa).advanced(by: offset + Int(dl.sdl_nlen))
+            .assumingMemoryBound(to: UInt8.self)
+        return (0..<6).map { String(format: "%02X", p[$0]) }.joined()
     }
 
     private func applyNetworkPath(_ path: NWPath) {
@@ -2734,6 +2753,7 @@ struct ContentView: View {
             "wifi": wifi,
             "ssid": "",
             "local_ip": localIp,
+            "local_mac": bound ? wifiIf.mac : "",
             "vpn_bypass": bound && vpnActive,
             "ifindex": bound ? UInt32(wifiIf.index) : 0
         ]

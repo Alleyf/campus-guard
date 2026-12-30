@@ -41,6 +41,31 @@ pub fn local_ip() -> String {
 /// 带真实 userIndex 查询不依赖“按来源 IP 反查会话”，是已认证状态下取回会话的稳定通道。
 static LAST_USER_INDEX: Mutex<Option<(String, String)>> = Mutex::new(None);
 
+/// 最近一次 portal queryString 抓取尝试的逐项诊断（哪个探测地址被拦截、返回什么 Location）
+static LAST_FETCH_DIAG: Mutex<String> = Mutex::new(String::new());
+
+pub fn last_portal_fetch_diag() -> String {
+    LAST_FETCH_DIAG.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+/// 本机物理 Wi‑Fi 的 MAC（iOS 由 Swift 从 en0 读取，用于取消该终端的无感认证绑定）
+static LOCAL_MAC: Mutex<String> = Mutex::new(String::new());
+
+pub fn set_local_mac(mac: &str) {
+    let clean: String = mac
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .collect::<String>()
+        .to_ascii_uppercase();
+    if let Ok(mut g) = LOCAL_MAC.lock() {
+        *g = clean;
+    }
+}
+
+pub fn local_mac() -> String {
+    LOCAL_MAC.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
 /// 最近一次在线会话查询的诊断摘要（成功页状态、各候选通道结果），供失败时写入日志定位问题
 static LAST_ONLINE_DIAG: Mutex<String> = Mutex::new(String::new());
 
@@ -828,6 +853,7 @@ pub fn probe(cfg: &Config) -> (NetStatus, String, String) {
     if !empty_portal_detail.is_empty() {
         // 再试几个常见的 HTTP 强制门户探测地址，直到拿到带参数的跳转
         for target in [
+            "http://1.1.1.1/",
             "http://captive.apple.com/hotspot-detect.html",
             "http://connectivitycheck.gstatic.com/generate_204",
             "http://www.google.com/",
@@ -983,26 +1009,65 @@ pub fn fetch_portal_query(cfg: &Config) -> String {
     // 1) 门户本地入口：redirectortosuccess.jsp 在未建立网页会话时也会 302 回登录页并带上网关参数
     //    （如 index.jsp?wlanuserip=...&nasip=...），这是已在线但门户无 userIndex 时最可靠的参数来源；
     // 2) 外部 HTTP 探测目标：若 Wi‑Fi 实际未认证、只是 VPN 让外网看起来正常，网关会在此返回带参跳转。
+    //    优先使用 IP 字面量：开启全局 VPN 时系统 DNS 常返回 fake-ip（198.18.0.0/15），
+    //    按域名请求可能连到假地址；1.1.1.1 无需 DNS，未认证时会被网关拦截并返回带参跳转。
     let mut urls = vec![
         format!("{base}redirectortosuccess.jsp"),
         format!("{base}index.jsp"),
         base.clone(),
+        "http://1.1.1.1/".into(),
         "http://www.msftconnecttest.com/connecttest.txt".into(),
         "http://www.baidu.com/".into(),
         "http://captive.apple.com/hotspot-detect.html".into(),
     ];
+    let mut diag: Vec<String> = Vec::new();
+    let mut found = String::new();
     for url in urls.drain(..) {
-        if let Ok(resp) = http_req_lenient(&url, "GET", &[], &[], timeout, 8192) {
-            let q = query_from_text(&resp.location);
-            if !q.is_empty() && query_is_for_here(&q, &here) {
-                return q;
+        let pb = cfg.portal_base.trim_end_matches('/');
+        let pb = pb.split("://").nth(1).unwrap_or(pb);
+        let label = url
+            .split("://")
+            .nth(1)
+            .unwrap_or(&url)
+            .trim_start_matches(pb)
+            .trim_start_matches('/')
+            .to_string();
+        let label = if label.is_empty() { "portal/".to_string() } else { label };
+        match http_req_lenient(&url, "GET", &[], &[], timeout, 8192) {
+            Ok(resp) => {
+                let q = query_from_text(&resp.location);
+                if !q.is_empty() && query_is_for_here(&q, &here) {
+                    diag.push(format!("{label}→HTTP {} 已带参数", resp.status));
+                    found = q;
+                    break;
+                }
+                let body_text = String::from_utf8_lossy(&resp.body);
+                let q = query_from_text(&body_text);
+                if !q.is_empty() && query_is_for_here(&q, &here) {
+                    diag.push(format!("{label}→HTTP {} 正文已带参数", resp.status));
+                    found = q;
+                    break;
+                }
+                if resp.location.trim().is_empty() {
+                    diag.push(format!("{label}→HTTP {}（无跳转）", resp.status));
+                } else {
+                    diag.push(format!(
+                        "{label}→HTTP {}（{}）",
+                        resp.status,
+                        describe_portal_location(&resp.location)
+                    ));
+                }
             }
-            let body_text = String::from_utf8_lossy(&resp.body);
-            let q = query_from_text(&body_text);
-            if !q.is_empty() && query_is_for_here(&q, &here) {
-                return q;
-            }
+            Err(e) => diag.push(format!("{label}→失败({e})")),
         }
+    }
+    let joined: String = diag.join("；");
+    let joined: String = joined.chars().take(560).collect();
+    if let Ok(mut g) = LAST_FETCH_DIAG.lock() {
+        *g = joined;
+    }
+    if !found.is_empty() {
+        return found;
     }
     let saved = query_from_text(&cfg.portal_url);
     if !saved.is_empty() && query_is_for_here(&saved, &here) {
@@ -1010,6 +1075,40 @@ pub fn fetch_portal_query(cfg: &Config) -> String {
     } else {
         String::new()
     }
+}
+
+/// 取消当前账号在本机 MAC 上的无感认证（MAB）绑定。
+/// 门户成功页的“取消无感认证”调用同一接口 `cancelMacWithUserNameAndMac`，只需 userId 与 usermac；
+/// 设备通过无感认证在线时门户不会建立网页会话，重连也不会被网关拦截，因此先解除本机无感绑定，
+/// 再让网关重新拦截并走 web-portal 认证以取回真实会话。不存在绑定时接口返回“取消无感认证失败”，无副作用。
+pub fn cancel_mab_binding(cfg: &Config, mac: &str) -> Result<String, String> {
+    let user = cfg.username.trim();
+    let mac_clean: String = mac.chars().filter(|c| c.is_ascii_hexdigit()).collect::<String>();
+    if user.is_empty() {
+        return Err("未配置学号，无法取消无感认证".into());
+    }
+    if mac_clean.len() != 12 {
+        return Err("未获取到本机 Wi‑Fi MAC".into());
+    }
+    let url = format!(
+        "{}InterFace.do?method=cancelMacWithUserNameAndMac",
+        cfg.portal_base.trim_end_matches('/').to_string() + "/"
+    );
+    let body = format!("userId={}&usermac={}", dq(user), dq(&mac_clean));
+    let timeout = Duration::from_secs(cfg.timeout_sec.max(2));
+    let resp = http_req(
+        &url,
+        "POST",
+        body.as_bytes(),
+        &[
+            ("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8"),
+            ("Referer", &url),
+        ],
+        timeout,
+        16384,
+    )?;
+    let v = parse_json_body(&resp, "cancelMacWithUserNameAndMac")?;
+    Ok(json_str(&v, "message"))
 }
 
 pub fn login(cfg: &Config, query_string: &str) -> Result<String, String> {

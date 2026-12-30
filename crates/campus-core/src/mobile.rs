@@ -275,7 +275,7 @@ impl MobileCore {
         if let Some(block) = self.wifi_block_reason() {
             return Err(block);
         }
-        let qs = {
+        let mut qs = {
             let saved_raw = net::query_from_url(&self.cfg.portal_url);
             let here = net::local_ip();
             if !saved_raw.is_empty() && net::query_is_for_here(&saved_raw, &here) {
@@ -288,8 +288,51 @@ impl MobileCore {
                 fetched
             }
         };
+        let mut mab_note = String::new();
         if qs.is_empty() {
-            return Err("未获取到认证参数 queryString，无法向门户重新认证".into());
+            // 门户无网页会话、且网关没有下发 queryString：常见于本机通过 HUST 无感认证（MAB）在线，
+            // 认证由 AC 按 MAC 完成、门户侧天然没有 web 会话，重连也不会被网关拦截。
+            // 先取消该账号在本机 MAC 上的无感认证绑定，再让网关重新拦截、走 web-portal 认证取回真实会话。
+            let mac = net::local_mac();
+            if mac.len() == 12 {
+                match net::cancel_mab_binding(&self.cfg, &mac) {
+                    Ok(msg) => {
+                        self.log(format!("尝试取消本机无感认证绑定：{msg}"));
+                        mab_note = format!("取消无感认证：{msg}");
+                        if !msg.contains("失败") {
+                            for wait_ms in [800u64, 1400u64, 3000u64] {
+                                std::thread::sleep(std::time::Duration::from_millis(wait_ms));
+                                let fetched = net::fetch_portal_query(&self.cfg);
+                                if !fetched.is_empty() {
+                                    self.remember_qs(&fetched);
+                                    qs = fetched;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        mab_note = format!("取消无感认证失败：{e}");
+                        self.log(format!("尝试取消本机无感认证绑定失败：{e}"));
+                    }
+                }
+            }
+        }
+        if qs.is_empty() {
+            let diag = net::last_portal_fetch_diag();
+            let mut detail = String::new();
+            if !diag.is_empty() {
+                detail.push_str(&format!("；探测：{diag}"));
+            }
+            if !mab_note.is_empty() {
+                detail.push_str(&format!("；{mab_note}"));
+            }
+            if mab_note.contains("取消无感认证：") && !mab_note.contains("失败") {
+                detail.push_str("；已取消本机无感认证，请重新连接 Wi‑Fi 后再试");
+            }
+            return Err(format!(
+                "未获取到认证参数 queryString，无法向门户重新认证{detail}"
+            ));
         }
         if let Err(gate) = self.auth_gate() {
             let reason = self.gate_blocked(gate);
@@ -795,6 +838,14 @@ impl MobileCore {
         let vpn_bypass = payload.get("vpn_bypass").and_then(|v| v.as_bool()).unwrap_or(false);
         // 记录本机在校园网内的 IPv4，用于校验门户返回的在线会话确实属于本机
         net::set_local_ip(&self.local_ip);
+        // iOS 上报物理 Wi‑Fi 的 MAC（取消本机无感认证绑定用）
+        let local_mac = payload
+            .get("local_mac")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        net::set_local_mac(&local_mac);
         // iOS 上报物理 Wi-Fi 的 BSD 接口索引，Shared core 通过 IP_BOUND_IF 直连校园网
         let ifindex = payload.get("ifindex").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
         #[cfg(target_os = "ios")]
