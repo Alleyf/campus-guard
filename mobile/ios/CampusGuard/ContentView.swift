@@ -580,7 +580,7 @@ struct ContentView: View {
                         .foregroundColor(HIG.secondary)
                     Text(countdownTotal > 0
                             ? (countdownLeft > 0 ? formatCountdown(countdownLeft) : "会话已到期")
-                            : "等待账号信息")
+                            : (snapshot["portal_session_detached"] as? Bool == true ? "无门户会话" : "等待账号信息"))
                         .font(.system(size: 21, weight: .semibold))
                         .monospacedDigit()
                         .foregroundColor(HIG.blue)
@@ -2555,7 +2555,7 @@ struct ContentView: View {
 
     private var sessionKey: String {
         let raw = str(snapshot["session_status"]).lowercased()
-        if raw == "valid" || raw == "expired" || raw == "unknown" { return raw }
+        if raw == "valid" || raw == "expired" || raw == "unknown" || raw == "detached" { return raw }
         switch statusKey {
         case "online":
             return stateDict["account"] is [String: Any] ? "valid" : "unknown"
@@ -2566,7 +2566,7 @@ struct ContentView: View {
 
     private var statusTitle: String {
         switch statusKey {
-        case "online": return sessionKey == "valid" ? "已连接校园网" : "网络已连通"
+        case "online": return (sessionKey == "valid" || sessionKey == "detached") ? "已连接校园网" : "网络已连通"
         case "portal": return "需要认证"
         case "linkdown": return "链路断开"
         default: return "待探测"
@@ -2588,6 +2588,7 @@ struct ContentView: View {
         switch sessionKey {
         case "valid": return "有效"
         case "expired": return "需要重新认证"
+        case "detached": return "无门户网页会话"
         default: return statusKey == "linkdown" ? "不可达" : "待确认"
         }
     }
@@ -2596,6 +2597,7 @@ struct ContentView: View {
         switch sessionKey {
         case "valid": return HIG.green
         case "expired": return HIG.orange
+        case "detached": return HIG.gray
         default: return statusKey == "linkdown" ? HIG.red : HIG.secondary
         }
     }

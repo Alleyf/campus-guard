@@ -78,6 +78,9 @@ pub struct MobileCore {
     last_net: (String, String),
     last_gate_reason: String,
     last_portal_diag: String,
+    /// 已在线（外网可达）但门户没有本机网页会话：常见于经路由器/热点共享出口或 802.1X 无感认证。
+    /// 此时不再反复保活/重新认证，避免每轮探测刷错误日志；持续探测，网络切回门户认证后自动恢复。
+    portal_detached: bool,
     network_wifi: Option<bool>,
     network_ssid: String,
     /// 原生层上报的物理 Wi‑Fi IPv4，用于标记当前设备并从自助服务补全在线会话
@@ -154,6 +157,7 @@ impl MobileCore {
             last_net,
             last_gate_reason: String::new(),
             last_portal_diag: String::new(),
+            portal_detached: false,
             network_wifi: None,
             network_ssid: String::new(),
             local_ip: String::new(),
@@ -259,6 +263,7 @@ impl MobileCore {
                 self.state.account_at = now_hms();
                 self.last_account = Some(Instant::now());
                 self.last_account_retry_at = None;
+                self.portal_detached = false;
                 Ok("已刷新账号信息".into())
             }
             Err(e) => {
@@ -352,9 +357,33 @@ impl MobileCore {
         }
     }
 
+    fn portal_detached_reason(&self) -> String {
+        let ip = if self.local_ip.trim().is_empty() {
+            net::local_ip()
+        } else {
+            self.local_ip.trim().to_string()
+        };
+        let who = if ip.is_empty() {
+            "门户在线记录里没有本机".to_string()
+        } else {
+            format!("门户在线记录里没有本机（IP {ip}）")
+        };
+        let hint = if !ip.is_empty() && !ip.starts_with("10.") {
+            "，且本机 IP 不在校园网 10.x 地址段，流量很可能经过路由器/热点/中继等 NAT 出口共享认证"
+        } else {
+            "，本机可能通过 802.1X 无感认证或上级路由共享出口在线"
+        };
+        format!(
+            "{who}{hint}；该出口没有 ePortal 网页会话，App 无法向门户取得 userIndex/会话信息。请让手机直接连接学校 AP（HUST_WIRELESS / HUST_WIRELESS_2.4G，非 AUTO 无感网络），断开重连后再登录"
+        )
+    }
+
     /// 自动守护/保活发现“外网正常但门户查不到会话”时，有节流地尝试一次真实重新认证；
-    /// 返回 None 表示不属于会话缺失、或仍在节流窗口内。
+    /// 返回 None 表示不属于会话缺失、或仍在节流窗口内、或已确认当前出口无门户会话。
     fn maybe_online_relogin(&mut self, err: &str) -> Option<String> {
+        if self.portal_detached {
+            return None;
+        }
         let missing = err.contains("未获取到在线会话")
             || err.contains("用户可能已经下线")
             || err.contains("获取用户信息失败")
@@ -425,7 +454,15 @@ impl MobileCore {
         };
         let on_campus_wifi = self.wifi_block_reason().is_none();
         let has_account = self.state.account.is_some() && on_campus_wifi;
-        let (session_status, session_label) = net::session_view(status, has_account);
+        let detached = status == "online"
+            && on_campus_wifi
+            && self.portal_detached
+            && self.state.account.is_none();
+        let (session_status, session_label) = if detached {
+            ("detached", "无门户网页会话（出口已认证）")
+        } else {
+            net::session_view(status, has_account)
+        };
         let session_label = if status == "online" && self.state.account.is_some() && !on_campus_wifi {
             "未确认（当前不在校园 Wi‑Fi）".to_string()
         } else {
@@ -447,6 +484,7 @@ impl MobileCore {
             "detail": self.last_net.1,
             "session_status": session_status,
             "session_label": session_label,
+            "portal_session_detached": detached,
             "paused": auto_paused,
             "quiet_active": self.cfg.quiet_active(),
             "quiet_label": self.cfg.quiet_label(),
@@ -506,6 +544,7 @@ impl MobileCore {
 
         match net_status {
             NetStatus::Portal => {
+                self.portal_detached = false;
                 self.set_net(&NetStatus::Portal, &detail);
                 if !self.cfg.enabled {
                     action = "守护已暂停".into();
@@ -563,6 +602,8 @@ impl MobileCore {
                     action = "会话保活已关闭".into();
                 } else if let Some(reason) = wifi_block.as_deref() {
                     action = format!("{reason}，已跳过保活");
+                } else if self.portal_detached && self.state.account.is_none() {
+                    action = "已在线（无门户网页会话，出口已认证）".into();
                 } else {
                 let now = Instant::now();
                 let retry_ok = self
@@ -585,6 +626,7 @@ impl MobileCore {
                             self.last_keepalive_retry_at = None;
                             self.keepalive_failures = 0;
                             self.last_account = Some(now);
+                            self.portal_detached = false;
                             action = "保活成功".into();
                             self.log(format!("保活成功，已刷新在线账号信息（{msg}）"));
                         }
@@ -602,6 +644,20 @@ impl MobileCore {
                             if e.contains("已下线") || e.contains("强制下线") {
                                 self.state.account = None;
                             }
+                            let missing_session = e.contains("未获取到在线会话")
+                                || e.contains("用户可能已经下线")
+                                || e.contains("获取用户信息失败")
+                                || e.contains("属于同账号其它设备");
+                            if missing_session && self.state.account.is_none() {
+                                // 设备外网正常但门户无本机会话：出口由 NAT/802.1X 等方式认证，
+                                // 门户无法为该设备建立网页会话；进入无门户会话状态，停止反复保活/重认证。
+                                self.portal_detached = true;
+                                self.keepalive_failures = 0;
+                                self.last_keepalive_retry_at = None;
+                                let reason = self.portal_detached_reason();
+                                self.log(format!("{reason}；已确认设备可正常上网，不再重复尝试门户保活和重新认证"));
+                                action = "已在线（无门户网页会话，出口已认证）".into();
+                            } else {
                             let stale = if self.state.account.is_some() {
                                 "（仍显示上次获取的信息）"
                             } else {
@@ -621,6 +677,7 @@ impl MobileCore {
                                     action = format!("保活失败{stale}：{e}");
                                     self.log(format!("保活失败：{e}（{sec} 秒后重试）"));
                                 }
+                            }
                             }
                         }
                     }
@@ -763,6 +820,17 @@ impl MobileCore {
                     return Ok(self.no_change_snapshot(action, ok));
                 }
                 Err(e) => {
+                    let no_session = portal_err.contains("未获取到在线会话")
+                        || portal_err.contains("获取用户信息失败")
+                        || portal_err.contains("用户可能已经下线")
+                        || e.contains("未获取到认证参数 queryString");
+                    if no_session {
+                        self.portal_detached = true;
+                        let reason = self.portal_detached_reason();
+                        self.log(reason.clone());
+                        self.save();
+                        return Ok(self.no_change_snapshot(reason, false));
+                    }
                     let action = format!(
                         "当前已连接校园网且外网正常，但门户未返回当前账号的在线会话（{portal_err}）；重新向门户认证未成功：{e}"
                     );

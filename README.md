@@ -5,7 +5,7 @@
 <h1 align="center">CampusGuard</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.4.7-0D7E74?style=flat-square" alt="version">
+  <img src="https://img.shields.io/badge/version-v1.4.8-0D7E74?style=flat-square" alt="version">
   <img src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20Android%20%C2%B7%20iOS-0A4E4B?style=flat-square" alt="platforms">
   <img src="https://img.shields.io/badge/core-Rust%20%2B%20single%20source-dea584?style=flat-square" alt="rust">
   <img src="https://img.shields.io/badge/privacy-local%20only-4FE0BD?style=flat-square" alt="privacy">
@@ -286,7 +286,8 @@ iOS 任务无需配置 Secrets，任一 macOS 构建池成功即可发布。
 | v1.4.4 | 已在线重认证与会话持久化 | 已在线但门户查不到会话/账号不一致时直接带本机 queryString 重新向门户认证并刷新账号；userIndex 跨 App 重启持久化；失败日志附成功页 HTTP 状态、正文预览与各候选通道结果 | 已发布 |
 | **v1.4.5** | 成功页参数回捞 | 从 `redirectortosuccess.jsp` 的 302 Location/正文（含多层 URL 编码与外部网关拦截页）提取认证 queryString；成功页未下发 userIndex 时直接复用参数走官方 index.jsp → getOnlineUserInfo 流程或重新认证；诊断日志只输出 Location 路径与参数名 | 历史版本 |
 | **v1.4.6** | 无感认证（MAB）自动接管 | 已在线但门户无网页会话、且网关不下发 queryString 时，判定为无感认证：iOS 上报 en0 固定 MAC，调用门户 `cancelMacWithUserNameAndMac` 解除本机无感绑定，再重新触发网关拦截走 web-portal 认证取回真实会话；新增 `http://1.1.1.1/` IP 字面量探测绕过 VPN fake-ip DNS，失败日志附带逐项探测诊断 | 历史版本 |
-| **v1.4.7** | 底部导航精简 | 底部 7 个标签精简为 5 个（总览 / 设备 / 门户 / 日志 / 更多），守护报告、自助服务、关于收纳进「更多」二级页；iOS 占位 MAC `02:00:00:00:00:00` 不再触发无效的取消无感认证请求 | **当前版本** |
+| **v1.4.8** | 无门户会话降级 | 已在线但门户无本机网页会话（经路由器/热点共享出口或 802.1X 无感认证）时，识别为「无门户网页会话（出口已认证）」状态：停止反复保活/重认证和刷屏报错，总览显示会话「无门户会话」，手动登录给出本机 IP 与直连校园 AP 的明确指引；切回门户认证网络后自动恢复 | **当前版本** |
+| **v1.4.7** | 底部导航精简 | 底部 7 个标签精简为 5 个（总览 / 设备 / 门户 / 日志 / 更多），守护报告、自助服务、关于收纳进「更多」二级页；iOS 占位 MAC `02:00:00:00:00:00` 不再触发无效的取消无感认证请求 | 历史版本 |
 | v2.0.0 | 平台与生态 | macOS / Linux、协议插件化、多账号配置、学校档案分享 | 远期 |
 
 ---
@@ -300,3 +301,4 @@ iOS 任务无需配置 Secrets，任一 macOS 构建池成功即可发布。
 ---
 
 <sub>[Releases](../../releases) · [MIT License](LICENSE)</sub>
+
