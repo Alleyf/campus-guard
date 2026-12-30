@@ -64,6 +64,15 @@ fn ensure_start_shortcut() {
         let programs = unsafe { SHGetKnownFolderPath(&FOLDERID_Programs, KNOWN_FOLDER_FLAG(0), None) }?;
         let programs_dir = unsafe { programs.to_string()?.to_string() };
         unsafe { CoTaskMemFree(Some(programs.as_ptr() as *const std::ffi::c_void)) };
+        // 清理旧版安装器因脚本编码错误生成的乱码快捷方式（UTF-8 被当作 ANSI 写入）
+        if let Ok(entries) = std::fs::read_dir(&programs_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.starts_with('å') && name.contains("å¼€æœº") {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
         let link_path = format!("{}\\CampusGuard.lnk", programs_dir);
         let link: IShellLinkW = unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }?;
         let target_h = HSTRING::from(&target);

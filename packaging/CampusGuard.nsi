@@ -5,7 +5,7 @@ Unicode true
 RequestExecutionLevel user
 
 !ifndef PRODUCT_VERSION
-  !define PRODUCT_VERSION "1.6.3"
+  !define PRODUCT_VERSION "1.6.4"
 !endif
 !ifndef PACKAGING_DIR
   !define PACKAGING_DIR "${__FILEDIR__}"
