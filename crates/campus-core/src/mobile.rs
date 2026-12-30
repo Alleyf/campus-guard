@@ -294,7 +294,7 @@ impl MobileCore {
             // 认证由 AC 按 MAC 完成、门户侧天然没有 web 会话，重连也不会被网关拦截。
             // 先取消该账号在本机 MAC 上的无感认证绑定，再让网关重新拦截、走 web-portal 认证取回真实会话。
             let mac = net::local_mac();
-            if mac.len() == 12 {
+            if mac.len() == 12 && mac != "020000000000" {
                 match net::cancel_mab_binding(&self.cfg, &mac) {
                     Ok(msg) => {
                         self.log(format!("尝试取消本机无感认证绑定：{msg}"));

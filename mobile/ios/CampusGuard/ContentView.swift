@@ -49,17 +49,15 @@ private enum DeviceSortKey: String, CaseIterable {
 }
 
 private enum AppTab: Int, CaseIterable {
-    case overview, devices, config, service, logs, about, reports
+    case overview, devices, config, logs, more
 
     var title: String {
         switch self {
         case .overview: return "总览"
         case .devices: return "设备"
         case .config: return "门户"
-        case .service: return "自助"
         case .logs: return "日志"
-        case .about: return "关于"
-        case .reports: return "报告"
+        case .more: return "更多"
         }
     }
 
@@ -68,10 +66,8 @@ private enum AppTab: Int, CaseIterable {
         case .overview: return "house"
         case .devices: return "desktopcomputer"
         case .config: return "lock"
-        case .service: return "shield"
         case .logs: return "doc.text"
-        case .about: return "info.circle"
-        case .reports: return "square.and.arrow.up"
+        case .more: return "ellipsis.circle"
         }
     }
 
@@ -80,12 +76,14 @@ private enum AppTab: Int, CaseIterable {
         case .overview: return "house.fill"
         case .devices: return "desktopcomputer"
         case .config: return "lock.fill"
-        case .service: return "shield.fill"
         case .logs: return "doc.text.fill"
-        case .about: return "info.circle.fill"
-        case .reports: return "square.and.arrow.up.fill"
+        case .more: return "ellipsis.circle.fill"
         }
     }
+}
+
+private enum MoreRoute {
+    case menu, reports, service, about
 }
 
 private enum ActiveSheet: String, Identifiable {
@@ -162,6 +160,7 @@ struct ContentView: View {
 
     // 导航与列表
     @State private var selectedTab: AppTab = .overview
+    @State private var moreRoute: MoreRoute = .menu
     @State private var searchText = ""
     @FocusState private var searchFocused: Bool
     @State private var editing = false
@@ -294,29 +293,23 @@ struct ContentView: View {
             devicesPage
         case .config:
             configPage
-        case .service:
-            servicePage
         case .logs:
             logsPage
-        case .about:
-            aboutPage
-        case .reports:
-            reportsPage
+        case .more:
+            moreContent
         }
     }
 
     private func selectTab(_ tab: AppTab) {
         guard selectedTab != tab else { return }
         selectedTab = tab
+        moreRoute = .menu
         searchText = ""
         searchFocused = false
         editing = false
         selectedIds.removeAll()
         if tab == .devices && devices.isEmpty {
             loadDevices(announce: true)
-        }
-        if tab == .reports {
-            loadReport()
         }
     }
 
@@ -1951,6 +1944,104 @@ struct ContentView: View {
         .background(HIG.card)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .padding(.horizontal, 12)
+    }
+
+    // MARK: - 更多（收纳报告 / 自助 / 关于，底部只保留 5 个入口）
+
+    @ViewBuilder
+    private var moreContent: some View {
+        switch moreRoute {
+        case .menu:
+            morePage
+        case .reports:
+            VStack(spacing: 0) {
+                moreBackBar
+                reportsPage
+            }
+        case .service:
+            VStack(spacing: 0) {
+                moreBackBar
+                servicePage
+            }
+        case .about:
+            VStack(spacing: 0) {
+                moreBackBar
+                aboutPage
+            }
+        }
+    }
+
+    private var moreBackBar: some View {
+        HStack {
+            Button(action: { moreRoute = .menu }) {
+                HStack(spacing: 3) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text("更多")
+                        .font(.system(size: 16, weight: .medium))
+                }
+                .foregroundColor(HIG.blue)
+                .frame(height: 34)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var morePage: some View {
+        VStack(spacing: 0) {
+            largeTitle("更多")
+            footNote("底部只保留常用入口；守护报告、自助服务与关于收纳在这里。")
+            sectionTitle("工具与设置", top: 2)
+            VStack(spacing: 0) {
+                moreRow(icon: "chart.bar.doc.horizontal", color: HIG.blue,
+                        title: "守护报告", subtitle: "日报 / 周报、分享卡片与脱敏诊断导出") {
+                    moreRoute = .reports
+                }
+                rowDivider(inset: 54)
+                moreRow(icon: "shield.lefthalf.filled", color: HIG.brand,
+                        title: "自助服务", subtitle: "统一身份认证、在线设备管理与 Cookie 导入") {
+                    moreRoute = .service
+                }
+                rowDivider(inset: 54)
+                moreRow(icon: "info.circle", color: HIG.gray,
+                        title: "关于", subtitle: "版本信息与项目说明") {
+                    moreRoute = .about
+                }
+            }
+            .background(HIG.card)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+
+    private func moreRow(icon: String, color: Color, title: String, subtitle: String,
+                         action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundColor(color)
+                    .frame(width: 26)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundColor(HIG.label)
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundColor(HIG.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(HIG.tertiary)
+            }
+            .padding(.horizontal, 16)
+            .frame(minHeight: 58)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private var reportsPage: some View {
