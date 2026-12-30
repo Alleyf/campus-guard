@@ -36,6 +36,7 @@ fn find_rc() -> Option<PathBuf> {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-changed=assets/app.ico");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -50,12 +51,20 @@ fn main() {
     let rc_src = out.join("app.rc");
     let res = out.join("app.res");
     let ico_path = ico.to_string_lossy().replace('\\', "\\\\");
+    let version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
+    let mut parts = version.split('.').filter_map(|p| p.parse::<u32>().ok());
+    let (major, minor, patch) = (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    );
+    let version4 = format!("{major},{minor},{patch},0");
     let rc_text = format!(
         "#pragma code_page(65001)\n\
          1 ICON \"{ico_path}\"\n\
          1 VERSIONINFO\n\
-         FILEVERSION 1,3,3,0\n\
-         PRODUCTVERSION 1,3,3,0\n\
+         FILEVERSION {version4}\n\
+         PRODUCTVERSION {version4}\n\
          FILEFLAGSMASK 0x3fL\n\
          FILEFLAGS 0\n\
          FILEOS 0x40004L\n\
@@ -68,11 +77,11 @@ fn main() {
              BEGIN\n\
                VALUE \"CompanyName\", \"CampusGuard\"\n\
                VALUE \"FileDescription\", \"CampusGuard · 多高校认证自愈助手\"\n\
-               VALUE \"FileVersion\", \"1.3.7.0\"\n\
+               VALUE \"FileVersion\", \"{version}.0\"\n\
                VALUE \"InternalName\", \"campus_guard\"\n\
                VALUE \"OriginalFilename\", \"campus_guard.exe\"\n\
                VALUE \"ProductName\", \"CampusGuard\"\n\
-               VALUE \"ProductVersion\", \"1.3.7\"\n\
+               VALUE \"ProductVersion\", \"{version}\"\n\
              END\n\
            END\n\
            BLOCK \"VarFileInfo\"\n\

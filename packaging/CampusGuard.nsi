@@ -5,7 +5,7 @@ Unicode true
 RequestExecutionLevel user
 
 !ifndef PRODUCT_VERSION
-  !define PRODUCT_VERSION "1.3.7"
+  !define PRODUCT_VERSION "1.6.3"
 !endif
 !ifndef PACKAGING_DIR
   !define PACKAGING_DIR "${__FILEDIR__}"
@@ -56,6 +56,10 @@ SetCompressorDictSize 16
 
 Section "主程序（必需）" SEC_MAIN
   SectionIn RO
+  ; 升级安装：先结束正在运行的旧进程，避免学校专属 exe 被占用后继续拉起旧界面
+  nsExec::ExecToLog "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command $\"Stop-Process -Name 'campus_guard*' -Force -ErrorAction SilentlyContinue$\""
+  Sleep 600
+  RMDir /r "$INSTDIR\schools"
   SetOutPath "$INSTDIR"
   File "${DIST_DIR}\campus_guard.exe"
   File "${DIST_DIR}\AGENT_SETUP_PROMPT.txt"

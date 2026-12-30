@@ -370,7 +370,23 @@ pub fn ensure_school_exe(profile: &SchoolProfile) -> Option<PathBuf> {
     std::fs::create_dir_all(&dir).ok()?;
     let target = dir.join(&target_name);
     let marker = dir.join("logo.hash");
-    let expected = format!("{:x}:{}", logo.len(), group.len());
+    // 缓存标记必须同时包含主程序版本与源文件签名：升级后主程序变化时，
+    // 旧的学校专属 exe 需要重新生成，避免启动器继续拉起上一代界面。
+    let src_meta = std::fs::metadata(&current).ok()?;
+    let src_mtime = src_meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let expected = format!(
+        "{:x}:{}:{}:{}:{}",
+        logo.len(),
+        group.len(),
+        env!("CARGO_PKG_VERSION"),
+        src_meta.len(),
+        src_mtime
+    );
     let fresh = std::fs::read_to_string(&marker).map(|s| s.trim() == expected).unwrap_or(false);
     if !fresh || !target.exists() {
         // 先删除旧文件（若其正在运行则保留旧进程可用的文件，避免更新失败）
