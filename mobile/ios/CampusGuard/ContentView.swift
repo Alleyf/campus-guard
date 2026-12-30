@@ -197,7 +197,9 @@ struct ContentView: View {
     @State private var alertItem: AlertItem?
     @State private var toast = ""
     @State private var toastWorkItem: DispatchWorkItem?
-    @State private var busy = false
+    @State private var activeJobs = 0
+    private var busy: Bool { activeJobs > 0 }
+    @State private var probeInFlight = false
 
     // 生命周期标记
     @Environment(\.scenePhase) private var scenePhase
@@ -252,8 +254,15 @@ struct ContentView: View {
         }
         .preferredColorScheme(.light)
         .onAppear { bootstrap() }
-        .onReceive(uiSecondTimer) { now = $0 }
+        // 1 秒计时器只在总览页前台运行时驱动倒计时，避免在设备/日志页每秒重算整个视图树。
+        .onReceive(uiSecondTimer) { tick in
+            if selectedTab == .overview && scenePhase == .active { now = tick }
+        }
         .onReceive(autoProbeTimer) { _ in autoProbeTick() }
+        .onChange(of: searchText) { _ in
+            // 搜索过滤会改变可见日志集合，清空已选避免把不可见/错位的条目复制出去。
+            if logSelecting { selectedLogIds.removeAll() }
+        }
         .onChange(of: scenePhase) { phase in
             if phase == .active && didBootstrap {
                 refresh()
@@ -312,6 +321,7 @@ struct ContentView: View {
         selectedIds.removeAll()
         logSelecting = false
         selectedLogIds.removeAll()
+        if tab == .overview { now = Date() }
         if tab == .devices && devices.isEmpty {
             loadDevices(announce: true)
         }
@@ -1265,7 +1275,7 @@ struct ContentView: View {
 
     private var captchaCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("验证码登录会沿用已保存的校园网密码；若统一身份认证密码与校园网 ePortal 不同，请在下方直接输入一次，或导入浏览器 Cookie。图形验证码会自动合成 4 位字符，请本人识别后输入。")
+            Text("验证码登录使用统一身份认证账号与密码，它可能与校园网 ePortal 密码不同；密码留空时沿用上次验证成功的统一身份认证密码（尚未保存时会尝试校园网密码），也可以导入浏览器 Cookie。图形验证码会自动合成 4 位字符，请本人识别后输入。")
                 .font(.system(size: 13))
                 .foregroundColor(HIG.secondary)
                 .lineSpacing(2)
@@ -2816,14 +2826,17 @@ struct ContentView: View {
     private func logEntries() -> [LogEntry] {
         let raw = stateDict["logs"] as? [String] ?? []
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let filtered = q.isEmpty ? raw : raw.filter { $0.lowercased().contains(q) }
-        let tail = Array(filtered.suffix(max(100, intValue(config["log_limit"]))))
+        // 用日志在完整数组中的下标作为稳定 id：新日志追加到末尾不会让已选条目错位；
+        // 搜索过滤后仅隐藏不可见条目，不再因为 id 重排而误选/误复制。
+        let limit = max(100, intValue(config["log_limit"]))
+        let rows: [(Int, String)] = q.isEmpty
+            ? raw.enumerated().map { ($0.offset, $0.element) }
+            : raw.enumerated().filter { $0.element.lowercased().contains(q) }.map { ($0.offset, $0.element) }
+        let tail = rows.suffix(limit)
         var out: [LogEntry] = []
-        var idx = 0
-        for line in tail {
+        for (idx, line) in tail {
             let parts = splitLog(line)
             out.append(LogEntry(id: idx, time: parts.0, message: parts.1, level: logLevel(parts.1)))
-            idx += 1
         }
         return out.reversed()
     }
@@ -2868,10 +2881,10 @@ struct ContentView: View {
     }
 
     private func runInBackground(_ work: @escaping () -> Void) {
-        busy = true
+        activeJobs += 1
         DispatchQueue.global(qos: .userInitiated).async {
             work()
-            DispatchQueue.main.async { busy = false }
+            DispatchQueue.main.async { activeJobs = max(0, activeJobs - 1) }
         }
     }
 
@@ -3002,7 +3015,9 @@ struct ContentView: View {
         guard scenePhase == .active, didBootstrap, !busy, guardEnabled else { return }
         tickCount += 1
         probe(silent: true)
-        if tickCount % 2 == 0 {
+        // 设备列表不需要 30 秒拉一次：设备页每 60 秒刷新，其他页面每 5 分钟低频刷新，减少移动端流量与耗电。
+        let deviceEvery = selectedTab == .devices ? 4 : 20
+        if tickCount % deviceEvery == 0 {
             loadDevices(announce: false)
         }
     }
@@ -3117,11 +3132,17 @@ struct ContentView: View {
     }
 
     private func probe(silent: Bool = false, afterWake: Bool = false) {
+        guard !probeInFlight else {
+            if !silent { showToast("正在探测网络，请稍候…") }
+            return
+        }
+        probeInFlight = true
         if !silent { showToast("正在探测网络…") }
         runInBackground {
             let payload: [String: Any] = afterWake ? ["after_wake": true] : [:]
             let resp = Core.shared.call(silent ? "auto_probe" : "probe", payload)
             DispatchQueue.main.async {
+                probeInFlight = false
                 if resp["ok"] as? Bool == true, let data = resp["data"] as? [String: Any] {
                     applySnapshot(data, fillForm: snapshot.isEmpty)
                     let action = str(data["action"])

@@ -1,12 +1,19 @@
 //! 移动端 FFI 桥接：iOS 通过 C ABI、Android 通过 JNI 调用相同的 campus_core::mobile::MobileCore。
 use campus_core::mobile::MobileCore;
 use std::ffi::{c_char, CStr, CString};
-use std::sync::{Mutex, OnceLock};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 static CORE: OnceLock<Mutex<Option<MobileCore>>> = OnceLock::new();
 
 fn core() -> &'static Mutex<Option<MobileCore>> {
     CORE.get_or_init(|| Mutex::new(None))
+}
+
+/// Rust 侧单次调用异常不应弄死移动端进程：统一把 panic 收敛为 JSON 错误；
+/// 同时从 poisoned 锁中恢复，避免一次异常后后续所有调用永久失败。
+fn lock_core() -> MutexGuard<'static, Option<MobileCore>> {
+    core().lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn to_str<'a>(ptr: *const c_char) -> &'a str {
@@ -26,9 +33,10 @@ fn into_c_string(s: String) -> *mut c_char {
 #[no_mangle]
 pub extern "C" fn cg_init(data_dir: *const c_char) {
     let dir = to_str(data_dir).to_string();
-    if let Ok(mut guard) = core().lock() {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let mut guard = lock_core();
         *guard = Some(MobileCore::new(&dir));
-    }
+    }));
 }
 
 /// 统一 JSON 调用入口，返回新分配的 C 字符串（由调用方用 cg_free 释放）
@@ -36,13 +44,14 @@ pub extern "C" fn cg_init(data_dir: *const c_char) {
 pub extern "C" fn cg_call(method: *const c_char, payload: *const c_char) -> *mut c_char {
     let method = to_str(method);
     let payload = to_str(payload);
-    let result = match core().lock() {
-        Ok(mut guard) => match guard.as_mut() {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let mut guard = lock_core();
+        match guard.as_mut() {
             Some(c) => c.call(method, payload),
             None => "{\"ok\":false,\"error\":\"核心尚未初始化\"}".to_string(),
-        },
-        Err(_) => "{\"ok\":false,\"error\":\"核心锁异常\"}".to_string(),
-    };
+        }
+    }))
+    .unwrap_or_else(|_| "{\"ok\":false,\"error\":\"核心内部异常，请重试\"}".to_string());
     into_c_string(result)
 }
 

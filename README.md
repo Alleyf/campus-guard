@@ -5,7 +5,7 @@
 <h1 align="center">CampusGuard</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.5.0-0D7E74?style=flat-square" alt="version">
+  <img src="https://img.shields.io/badge/version-v1.5.1-0D7E74?style=flat-square" alt="version">
   <img src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20Android%20%C2%B7%20iOS-0A4E4B?style=flat-square" alt="platforms">
   <img src="https://img.shields.io/badge/core-Rust%20%2B%20single%20source-dea584?style=flat-square" alt="rust">
   <img src="https://img.shields.io/badge/privacy-local%20only-4FE0BD?style=flat-square" alt="privacy">
@@ -286,7 +286,8 @@ iOS 任务无需配置 Secrets，任一 macOS 构建池成功即可发布。
 | v1.4.4 | 已在线重认证与会话持久化 | 已在线但门户查不到会话/账号不一致时直接带本机 queryString 重新向门户认证并刷新账号；userIndex 跨 App 重启持久化；失败日志附成功页 HTTP 状态、正文预览与各候选通道结果 | 已发布 |
 | **v1.4.5** | 成功页参数回捞 | 从 `redirectortosuccess.jsp` 的 302 Location/正文（含多层 URL 编码与外部网关拦截页）提取认证 queryString；成功页未下发 userIndex 时直接复用参数走官方 index.jsp → getOnlineUserInfo 流程或重新认证；诊断日志只输出 Location 路径与参数名 | 历史版本 |
 | **v1.4.6** | 无感认证（MAB）自动接管 | 已在线但门户无网页会话、且网关不下发 queryString 时，判定为无感认证：iOS 上报 en0 固定 MAC，调用门户 `cancelMacWithUserNameAndMac` 解除本机无感绑定，再重新触发网关拦截走 web-portal 认证取回真实会话；新增 `http://1.1.1.1/` IP 字面量探测绕过 VPN fake-ip DNS，失败日志附带逐项探测诊断 | 历史版本 |
-| **v1.5.0** | 日志复制与滚动清理 | 日志页支持「选择」批量勾选 / 全选 / 复制所选，支持一键复制全部或当前搜索结果，「复制」按钮与长按单条复制；核心层启动、写入、落盘三处统一按 `log_limit`（默认 400，最大 1000）滚动裁剪日志并限制单条 2000 字，防止状态文件无限增长 | **当前版本** |
+| **v1.5.1** | 移动端性能与稳定性专项 | 1 秒计时器仅在总览页驱动，非总览页不再每秒重算视图树；设备自动同步降频为设备页 60 秒 / 其他页 5 分钟，并加入探测去重与后台任务计数；iOS 后台刷新到期回调防重复 `setTaskCompleted`；日志批量选择改用稳定下标 id；Rust 核心无变化探测最多 60 秒落盘一次、短日志行跳过字符扫描、无门户会话时跳过无效门户请求、C FFI 捕获 panic 并从锁中毒恢复；修正 2.4G 无感认证诊断文案与自助服务统一身份认证密码说明 | **当前版本** |
+| **v1.5.0** | 日志复制与滚动清理 | 日志页支持「选择」批量勾选 / 全选 / 复制所选，支持一键复制全部或当前搜索结果，「复制」按钮与长按单条复制；核心层启动、写入、落盘三处统一按 log_limit（默认 400，最大 1000）滚动裁剪日志并限制单条 2000 字，防止状态文件无限增长 | 历史版本 |
 | **v1.4.9** | 清除旧版自助服务兜底缓存 | 启动时丢弃旧版本持久化的「来自自助服务会话」账号缓存，避免已在线无门户会话时仍误显示「会话 有效」；10.x 校园网 IP 下无门户会话时给出直指 `HUST_WIRELESS_AUTO`（802.1X 无感认证）的诊断与改连指引 | 历史版本 |
 | **v1.4.8** | 无门户会话降级 | 已在线但门户无本机网页会话（经路由器/热点共享出口或 802.1X 无感认证）时，识别为「无门户网页会话（出口已认证）」状态：停止反复保活/重认证和刷屏报错，总览显示会话「无门户会话」，手动登录给出本机 IP 与直连校园 AP 的明确指引；切回门户认证网络后自动恢复 | 历史版本 |
 | **v1.4.7** | 底部导航精简 | 底部 7 个标签精简为 5 个（总览 / 设备 / 门户 / 日志 / 更多），守护报告、自助服务、关于收纳进「更多」二级页；iOS 占位 MAC `02:00:00:00:00:00` 不再触发无效的取消无感认证请求 | 历史版本 |

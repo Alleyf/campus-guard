@@ -42,14 +42,22 @@ struct CampusGuardApp: App {
 
     private func handleBackgroundRefresh(_ task: BGAppRefreshTask?) {
         scheduleBackgroundRefresh()
-        let work = DispatchWorkItem {
-            _ = Core.shared.call("auto_probe")
+        // BGTask 的 setTaskCompleted 只能调用一次；到期回调与正常完成可能竞争。
+        let lock = NSLock()
+        var completed = false
+        let finish: (Bool) -> Void = { success in
+            lock.lock()
+            defer { lock.unlock() }
+            guard !completed else { return }
+            completed = true
+            task?.setTaskCompleted(success: success)
         }
-        let queue = DispatchQueue.global(qos: .utility)
-        task?.expirationHandler = { work.cancel() }
-        work.notify(queue: queue) {
-            task?.setTaskCompleted(success: !work.isCancelled)
+        task?.expirationHandler = {
+            finish(false)
         }
-        queue.async(execute: work)
+        DispatchQueue.global(qos: .utility).async {
+            let resp = Core.shared.call("auto_probe")
+            finish(resp["ok"] as? Bool == true)
+        }
     }
 }

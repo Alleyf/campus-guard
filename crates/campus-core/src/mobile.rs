@@ -87,6 +87,8 @@ pub struct MobileCore {
     local_ip: String,
     last_vpn_bypass: bool,
     started_at: Instant,
+    /// 上次状态落盘时间：周期探测时若状态无变化，最多每 60 秒落盘一次，减少移动端闪存写入。
+    last_save: Instant,
 }
 
 /// 日志滚动清理：始终只保留最新 limit 条，并限制单条长度，防止状态文件无限增长。
@@ -99,6 +101,10 @@ pub(crate) fn trim_logs(logs: &mut Vec<String>, limit: usize) {
     }
     const MAX_LINE_CHARS: usize = 2000;
     for line in logs.iter_mut() {
+        // 字符数不会超过 UTF-8 字节数；短行直接跳过，避免每次写日志都对全部历史做字符扫描。
+        if line.len() <= MAX_LINE_CHARS {
+            continue;
+        }
         if line.chars().count() > MAX_LINE_CHARS {
             let cut: String = line.chars().take(MAX_LINE_CHARS).collect();
             *line = format!("{cut}…");
@@ -192,6 +198,7 @@ impl MobileCore {
             local_ip: String::new(),
             last_vpn_bypass: false,
             started_at: Instant::now(),
+            last_save: Instant::now(),
         }
     }
 
@@ -203,6 +210,7 @@ impl MobileCore {
 
     fn save(&mut self) {
         let now = now_epoch();
+        self.last_save = Instant::now();
         self.state.saved_epoch = now;
         self.state.last_status = self.last_net.0.clone();
         self.state.last_detail = self.last_net.1.clone();
@@ -396,7 +404,7 @@ impl MobileCore {
             format!("门户在线记录里没有本机（IP {ip}）")
         };
         let hint = if ip.starts_with("10.") {
-            "，IP 在校园网 10.x 段但门户没有本机网页会话：通常是连接了 HUST_WIRELESS_AUTO（802.1X 无感认证）或开启了无感认证，ePortal 不会为这类连接建立网页会话。请改连 HUST_WIRELESS / HUST_WIRELESS_2.4G，在 Safari 打开门户完成一次网页登录后再回 App"
+            "，IP 在校园网 10.x 段但门户没有本机网页会话：通常是本机仍处于无感认证（MAC 免认证，HUST_WIRELESS / HUST_WIRELESS_2.4G 都可能出现），网关直接放行流量，ePortal 不会建立网页会话。请到「更多 → 自助服务」用统一身份认证密码登录（不是门户密码）→ 设备页找到本机并「取消无感认证」，或在 Safari 打开 myself.hust.edu.cn 关闭该设备的无感认证；随后关闭再重开 Wi‑Fi，打开门户完成一次网页登录再回 App"
         } else if !ip.is_empty() {
             "，且本机 IP 不在校园网 10.x 段，流量很可能经过路由器/热点/中继等 NAT 出口共享认证；该出口没有 ePortal 网页会话，App 无法向门户取得 userIndex/会话信息。请让手机直接连接学校 AP（HUST_WIRELESS / HUST_WIRELESS_2.4G，非 AUTO 无感网络），断开重连后再登录"
         } else {
@@ -762,7 +770,11 @@ impl MobileCore {
                 }
             }
         }
-        self.save();
+        // 无变化的周期探测不每次都写盘：状态有变化立即落盘，否则最多每 60 秒持久化一次计数/心跳，
+        // 降低移动端每 15 秒一次的闪存写入。
+        if action != "无变化" || self.last_save.elapsed() >= Duration::from_secs(60) {
+            self.save();
+        }
         let mut out = self.snapshot_json();
         out["action"] = Value::String(action);
         out
@@ -1007,9 +1019,15 @@ impl MobileCore {
     fn do_devices(&mut self) -> Result<Value, String> {
         // 门户 getOnlineUserInfo 会随着会话直接下发当前设备 + mabInfo 无感认证设备清单，
         // 因此即使未登录自助服务也能立即展示真实设备，绝不伪造数据。
-        let portal = net::get_online_info_with_retry(&self.cfg, 2)
-            .map(|(_, acc)| acc.portal_devices)
-            .unwrap_or_default();
+        // 已确认处于无门户网页会话状态时不再反复请求门户（省电、减少无效网络请求），
+        // 只查自助服务设备列表；下次网络探测恢复门户会话后自动解除该状态。
+        let portal: Vec<OnlineDevice> = if self.portal_detached {
+            Vec::new()
+        } else {
+            net::get_online_info_with_retry(&self.cfg, 2)
+                .map(|(_, acc)| acc.portal_devices)
+                .unwrap_or_default()
+        };
         let norm = |s: &str| -> String {
             s.chars().filter(|c| !matches!(c, ':' | '-')).collect::<String>().to_uppercase()
         };
@@ -1034,9 +1052,12 @@ impl MobileCore {
             }
             Err(e) => {
                 if portal.is_empty() {
-                    return Err(format!(
-                        "{e}；门户也未返回已登录设备，请确认已连接校园网并完成认证"
-                    ));
+                    let suffix = if self.portal_detached {
+                        "；当前无门户网页会话，请先用统一身份认证登录自助服务并取消本机无感认证"
+                    } else {
+                        "；门户也未返回已登录设备，请确认已连接校园网并完成认证"
+                    };
+                    return Err(format!("{e}{suffix}"));
                 }
                 let count = portal.len();
                 let (devices, current_device) = self.annotate_devices(portal);
@@ -1353,6 +1374,20 @@ mod tests {
         let data = resp["data"].as_object().unwrap();
         assert!(data["logo"].as_str().unwrap().starts_with("data:image/png;base64,"));
         assert_eq!(data["school_id"], "hust");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detached_hint_explains_nosense_cancel_path() {
+        let dir = std::env::temp_dir().join(format!("campusguard-detached-test-{}", now_epoch()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut core = MobileCore::new(dir.to_str().unwrap());
+        core.local_ip = "10.12.56.93".into();
+        let msg = core.portal_detached_reason();
+        assert!(msg.contains("10.12.56.93"));
+        assert!(msg.contains("HUST_WIRELESS_2.4G"));
+        assert!(msg.contains("取消无感认证"));
+        assert!(msg.contains("myself.hust.edu.cn"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
