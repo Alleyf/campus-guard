@@ -19,10 +19,18 @@ public class M3SwitchView extends View {
         void onCheckedChanged(M3SwitchView view, boolean isChecked);
     }
 
-    private static final int C_TRACK_OFF = Color.parseColor("#DDE4E3");
-    private static final int C_TRACK_ON = Color.parseColor("#006A6A");
-    private static final int C_OUTLINE = Color.parseColor("#6F7978");
-    private static final int C_THUMB_ON = Color.parseColor("#FFFFFF");
+    private static int C_TRACK_OFF = Color.parseColor("#E9EDF1");
+    private static int C_TRACK_ON = Color.parseColor("#0B7A86");
+    private static int C_OUTLINE = Color.parseColor("#8E909A");
+    private static int C_THUMB_ON = Color.parseColor("#FFFFFF");
+
+    /** 由 MainActivity 在应用深浅主题时同步开关配色。 */
+    public static void applyPalette(int trackOff, int trackOn, int outline, int thumbOn) {
+        C_TRACK_OFF = trackOff;
+        C_TRACK_ON = trackOn;
+        C_OUTLINE = outline;
+        C_THUMB_ON = thumbOn;
+    }
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();

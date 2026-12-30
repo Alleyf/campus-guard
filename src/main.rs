@@ -13,7 +13,7 @@ use campus_core::{
     schools, selfservice, state,
 };
 use cpui::{
-    App, AppControl, Appearance, Bitmap, ClipboardImage, Color, IconName, Options, Theme, Tone, Ui,
+    App, AppControl, Appearance, Bitmap, ClipboardImage, Color, IconName, Options, Theme, Ui,
     Window,
 };
 use cpui_desktop::{Acquired, SingleInstance, Tray, TrayEvent, TrayItem, TrayMenu};
@@ -231,17 +231,56 @@ impl GuardApp {
     }
 
     fn brand_theme(&self, base: Theme) -> Theme {
-        let s = self.school().clone();
         let dark = base.is_dark();
+        // Studio × Fintech：浅色轻白冷灰 + 白卡，深色墨黑 + 墨灰卡，青蓝作为唯一强调色
         let mut t = base
-            .with_accent(Color::hex(s.primary))
-            .with_radius(12.0)
+            .with_accent(Color::hex(if dark { 0x5AD8E6 } else { 0x0B7A86 }))
+            .with_radius(16.0)
             .compact();
-        t.background = if dark { Color::hex(0x0C1424) } else { Color::hex(0xF2F5FA) };
-        t.surface = if dark { Color::hex(0x142036) } else { Color::hex(0xFFFFFF) };
-        t.muted = if dark { Color::hex(0x1B2A44) } else { Color::hex(0xE9EFF7) };
-        t.border = if dark { Color::hex(0x273A57) } else { Color::hex(0xDCE5F1) };
-        t.ring = Color::hex(s.primary);
+        t.background = if dark { Color::hex(0x0B0C0F) } else { Color::hex(0xF5F5F7) };
+        t.surface = if dark { Color::hex(0x15171B) } else { Color::hex(0xFFFFFF) };
+        t.foreground = if dark { Color::hex(0xF3F4F6) } else { Color::hex(0x111113) };
+        t.muted = if dark { Color::hex(0x1D2026) } else { Color::hex(0xEFF2F5) };
+        t.muted_foreground = if dark { Color::hex(0xA0A3AD) } else { Color::hex(0x60616A) };
+        t.border = if dark { Color::hex(0x262A31) } else { Color::hex(0xE6E7EC) };
+        t.border_strong = if dark { Color::hex(0x3A3F49) } else { Color::hex(0xC9CCD3) };
+        t.accent_hover = if dark { Color::hex(0x7AE3EE) } else { Color::hex(0x096873) };
+        t.accent_active = if dark { Color::hex(0x46C2D0) } else { Color::hex(0x075560) };
+        t.accent_foreground = if dark { Color::hex(0x0B0C0F) } else { Color::hex(0xFFFFFF) };
+        t.ring = if dark {
+            Color::hex(0x5AD8E6).alpha(0.35)
+        } else {
+            Color::hex(0x0B7A86).alpha(0.25)
+        };
+        t.secondary = if dark { Color::hex(0x252A32) } else { Color::hex(0xECEEF2) };
+        t.secondary_foreground = if dark { Color::hex(0xF3F4F6) } else { Color::hex(0x111113) };
+        t.success = if dark { Color::hex(0x3DD68C) } else { Color::hex(0x15803D) };
+        t.success_foreground = if dark { Color::hex(0x062014) } else { Color::hex(0xFFFFFF) };
+        t.warning = if dark { Color::hex(0xFFB340) } else { Color::hex(0xB25E00) };
+        t.warning_foreground = if dark { Color::hex(0x2A1800) } else { Color::hex(0xFFFFFF) };
+        t.danger = if dark { Color::hex(0xFF6B61) } else { Color::hex(0xD9382E) };
+        t.danger_hover = if dark { Color::hex(0xFF857C) } else { Color::hex(0xC12D24) };
+        t.danger_active = if dark { Color::hex(0xE95A50) } else { Color::hex(0xA9241C) };
+        t.danger_foreground = if dark { Color::hex(0x1A0705) } else { Color::hex(0xFFFFFF) };
+        t.shadow = if dark {
+            Color::hex(0x000000).alpha(0.38)
+        } else {
+            Color::hex(0x111827).alpha(0.07)
+        };
+        t.selection = if dark {
+            Color::hex(0x5AD8E6).alpha(0.28)
+        } else {
+            Color::hex(0x0B7A86).alpha(0.20)
+        };
+        // 更舒展的圆角与控件高度，贴近 iOS 端卡片语言
+        t.radius_sm = 8.0;
+        t.radius = 14.0;
+        t.radius_lg = 20.0;
+        t.control_height_sm = 28.0;
+        t.control_height = 36.0;
+        t.control_height_lg = 44.0;
+        t.row_height = 32.0;
+        t.spacing = 10.0;
         if self.cfg.reduce_motion {
             t.motion = 0.0;
         }
@@ -250,8 +289,8 @@ impl GuardApp {
 
     fn options(&self) -> Options {
         Options::new(format!("CampusGuard · {}", self.school().name))
-            .size(780, 620)
-            .min_size(620, 480)
+            .size(800, 640)
+            .min_size(640, 500)
             .centered()
             .appearance(self.appearance)
             .icon(self.logo.clone())
@@ -313,15 +352,6 @@ impl GuardApp {
             .get(&s.id)
             .cloned()
             .unwrap_or_else(|| icons::logo_bitmap(&s, 96));
-    }
-}
-
-fn status_tone(label: &str) -> Tone {
-    match label {
-        "在线" => Tone::Success,
-        "自愈中" | "启动中" | "复核中" | "防封冷却" => Tone::Warning,
-        "自愈已关闭" | "已暂停重试" => Tone::Neutral,
-        _ => Tone::Danger,
     }
 }
 
@@ -626,15 +656,16 @@ impl App for GuardApp {
             .unwrap_or(0);
         ui.request_repaint_after(Duration::from_millis((1000 - sub_ms).max(20) as u64));
 
-        // 顶栏：校徽 + 学校品牌 + 状态胶囊
+        // 品牌头部：盾牌标 + CampusGuard + 学校 / 守护状态 + 胶囊操作
         ui.row().w_fill().px(20).py(14).gap(12).items_center().children(|ui| {
-            ui.image(&self.logo).size(36.0, 36.0);
+            ui.image(&self.brand_logo).size(38.0, 38.0);
             ui.column().gap(2).children(|ui| {
-                ui.heading(format!("CampusGuard · {}", s.short));
-                ui.text(s.en).muted().text_sm();
+                ui.heading("CampusGuard");
+                ui.text(format_args!("{} · {}", s.short, snap.label)).muted().text_sm();
             });
             ui.spacer();
-            ui.badge(&snap.label).tone(status_tone(&snap.label));
+            ui.badge(if self.cfg.enabled { "校园网守护中" } else { "自愈已关闭" })
+                .when(self.cfg.enabled, |b| b.success());
             ui.button("切换学校").ghost().small().clicked().then(|| {
                 self.cfg.school_onboarded = false;
                 self.picker_mode = PickerMode::List;
@@ -1168,66 +1199,51 @@ impl GuardApp {
             }
             acc
         });
+        let wifi_label = snap
+            .wifi_connected_ssid
+            .as_deref()
+            .map(|ssid| format!("已连接 {ssid}"))
+            .unwrap_or_else(|| {
+                if snap.wifi_radio_on { "未连接".into() } else { "无线开关已关闭".into() }
+            });
+        let target_label = if self.cfg.wifi_ssid.trim().is_empty() {
+            "自动识别".to_string()
+        } else {
+            self.cfg.wifi_ssid.clone()
+        };
 
-        ui.scroll().w_fill().h_fill().px(16).py(8).children(|ui| {
-            ui.card().w_fill().p(16).children(|ui| {
+        ui.scroll().w_fill().h_fill().px(20).py(12).children(|ui| {
+            // Hero 状态卡：身份 + 在线状态 + 主操作
+            ui.card().w_fill().p(20).children(|ui| {
                 ui.row().w_fill().gap(14).items_center().children(|ui| {
-                    ui.image(&self.logo).size(48.0, 48.0);
-                    ui.column().gap(4).children(|ui| {
+                    ui.image(&self.logo).size(52.0, 52.0);
+                    ui.column().gap(3).children(|ui| {
                         ui.text(format_args!(
                             "{}{}",
                             s.name,
                             if welcome.is_empty() { String::new() } else { format!(" · {welcome}") }
                         ))
                         .font_bold();
-                        ui.text(format_args!("当前状态：{}", snap.label))
-                            .text_color(status_color)
-                            .font_semibold();
-                        ui.text(&snap.detail).muted().text_sm();
                         ui.text(format_args!(
-                            "上次探测 {} · 上次认证 {} · 下次探测 {} · 下次保活 {}",
-                            if snap.last_check.is_empty() { "-" } else { &snap.last_check },
-                            if snap.last_auth.is_empty() { "-" } else { &snap.last_auth },
-                            probe_cd,
-                            keepalive_cd,
+                            "{}{}",
+                            snap.label,
+                            if snap.detail.is_empty() { String::new() } else { format!(" · {}", snap.detail) }
                         ))
-                        .muted()
-                        .text_sm();
-                        ui.text(format_args!(
-                            "累计断线 {} 次 · 被挤掉 {} · 自动失活 {} · 链路中断 {}",
-                            snap.history.len(), evicted_n, expired_n, link_n
-                        ))
-                        .muted()
-                        .text_sm();
-                        ui.text(format_args!(
-                            "Wi-Fi：{} · 目标：{} · 链路自愈{}",
-                            snap.wifi_connected_ssid
-                                .as_deref()
-                                .map(|ssid| format!("已连接 {ssid}"))
-                                .unwrap_or_else(|| {
-                                    if snap.wifi_radio_on { "未连接".into() } else { "无线开关已关闭".into() }
-                                }),
-                            if self.cfg.wifi_ssid.trim().is_empty() {
-                                "自动识别"
-                            } else {
-                                self.cfg.wifi_ssid.as_str()
-                            },
-                            if self.cfg.wifi_reconnect { "已启用" } else { "已关闭" }
-                        ))
-                        .muted()
+                        .text_color(status_color)
+                        .font_semibold()
                         .text_sm();
                     });
                     ui.spacer();
                     ui.badge(if self.cfg.enabled { "自愈已启用" } else { "自愈已关闭" })
                         .when(self.cfg.enabled, |b| b.success());
                 });
-                ui.row().w_fill().gap(8).mt(12).children(|ui| {
+                ui.row().w_fill().gap(8).mt(14).children(|ui| {
                     if ui.button("立即重连").icon(IconName::Refresh).primary().clicked() {
                         if let Some(w) = &self.worker {
                             w.send(Cmd::Reconnect);
                         }
                     }
-                    if ui.button("立即检测").clicked() {
+                    if ui.button("立即检测").outline().clicked() {
                         if let Some(w) = &self.worker {
                             w.send(Cmd::Check);
                         }
@@ -1238,16 +1254,40 @@ impl GuardApp {
                     if ui.button("设备与自助服务").ghost().clicked() {
                         self.tab = Tab::Devices;
                     }
-                    if ui.button(format!("断线记录（{}）", snap.history.len())).ghost().clicked() {
-                        self.tab = Tab::History;
-                    }
                 });
+                ui.text(format_args!(
+                    "Wi-Fi：{} · 目标：{} · 链路自愈{}",
+                    wifi_label,
+                    target_label,
+                    if self.cfg.wifi_reconnect { "已启用" } else { "已关闭" }
+                ))
+                .muted()
+                .text_sm()
+                .mt(10);
+            });
+
+            // Fintech 双列 KPI 数据看板
+            ui.text("运行概况").font_semibold().mt(16);
+            ui.grid(150).gap(12).mt(8).children(|ui| {
+                for (name, value) in [
+                    ("累计探测", snap.checks.to_string()),
+                    ("自愈次数", snap.heals.to_string()),
+                    ("在线设备", snap.devices.devices.len().to_string()),
+                    ("连续失败", snap.failures.to_string()),
+                    ("保活次数", snap.keepalives.to_string()),
+                    ("在线 / 离线间隔", format!("{}s / {}s", self.cfg.idle_interval_sec, self.cfg.offline_interval_sec)),
+                ] {
+                    ui.card().children(|ui| {
+                        ui.text(name).muted().text_sm();
+                        ui.heading(value);
+                    });
+                }
             });
 
             // 实时倒计时卡：探测 / 保活 / 退避均由 worker 的截止时刻逐秒计算
-            ui.card().w_fill().mt(12).p(16).children(|ui| {
+            ui.card().w_fill().mt(12).p(18).children(|ui| {
                 ui.row().w_fill().items_center().gap(8).children(|ui| {
-                    ui.text("定时任务 · 实时倒计时").font_semibold();
+                    ui.text("守护任务 · 实时倒计时").font_semibold();
                     ui.spacer();
                     ui.text(format_args!("已守护 {uptime}"))
                         .muted()
@@ -1255,7 +1295,7 @@ impl GuardApp {
                         .text_sm();
                 });
 
-                ui.row().w_fill().gap(14).items_center().mt(10).children(|ui| {
+                ui.row().w_fill().gap(14).items_center().mt(12).children(|ui| {
                     ui.column().w(150.0).gap(2).children(|ui| {
                         ui.text("下次网络探测").muted().text_sm();
                         ui.heading(&probe_cd).mono();
@@ -1322,27 +1362,37 @@ impl GuardApp {
                 });
             });
 
-            ui.grid(150).gap(12).mt(12).children(|ui| {
-                for (name, value) in [
-                    ("探测次数", snap.checks.to_string()),
-                    ("自愈次数", snap.heals.to_string()),
-                    ("连续失败", snap.failures.to_string()),
-                    ("保活次数", snap.keepalives.to_string()),
-                    ("在线探测", format!("{} 秒", self.cfg.idle_interval_sec)),
-                    ("离线重试", format!("{} 秒", self.cfg.offline_interval_sec)),
-                ] {
-                    ui.card().children(|ui| {
-                        ui.text(name).muted().text_sm();
-                        ui.heading(value);
+            // 运行记录 + 低资源策略双栏信息
+            ui.row().w_fill().gap(12).mt(12).children(|ui| {
+                ui.column().w_fill().children(|ui| {
+                    ui.card().w_fill().children(|ui| {
+                        ui.text("运行记录").font_semibold();
+                        ui.text(format_args!(
+                            "累计断线 {} 次 · 被挤掉 {} 次 · 自动失活 {} 次 · 链路中断 {} 次",
+                            snap.history.len(), evicted_n, expired_n, link_n
+                        ))
+                        .muted()
+                        .text_sm()
+                        .mt(4);
+                        ui.text(format_args!(
+                            "上次探测 {} · 上次认证 {}",
+                            if snap.last_check.is_empty() { "-" } else { &snap.last_check },
+                            if snap.last_auth.is_empty() { "-" } else { &snap.last_auth },
+                        ))
+                        .muted()
+                        .text_sm()
+                        .mt(4);
                     });
-                }
-            });
-
-            ui.card().w_fill().mt(12).children(|ui| {
-                ui.text("低资源策略").font_semibold();
-                ui.text("无 WebView / 无浏览器内核；外网探针只读数百字节、命中关键字即断开，不是认证请求；认证走最小间隔 + 5 分钟频次上限 + 指数退避 + 失败熔断 + 随机抖动，双重防封；界面倒计时只在窗口可见时按秒刷新，隐藏到托盘后零重绘。")
-                    .muted()
-                    .text_sm();
+                });
+                ui.column().w_fill().children(|ui| {
+                    ui.card().w_fill().children(|ui| {
+                        ui.text("低资源策略").font_semibold();
+                        ui.text("无 WebView / 无浏览器内核；探针只读数百字节；最小间隔 + 频次上限 + 指数退避 + 失败熔断；隐藏到托盘后零重绘。")
+                            .muted()
+                            .text_sm()
+                            .mt(4);
+                    });
+                });
             });
         });
     }

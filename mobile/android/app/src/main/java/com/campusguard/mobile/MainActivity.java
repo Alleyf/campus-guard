@@ -11,6 +11,7 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -86,32 +87,40 @@ public class MainActivity extends Activity {
     private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
     private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
 
-    // 品牌色板：温润青瓷 + 宣纸白，产品化视觉统一
-    private static final int C_PRIMARY = Color.parseColor("#006A6A");
-    private static final int C_ON_PRIMARY = Color.parseColor("#FFFFFF");
-    private static final int C_PRIMARY_CONTAINER = Color.parseColor("#9CF6F6");
-    private static final int C_ON_PRIMARY_CONTAINER = Color.parseColor("#002020");
-    private static final int C_SECONDARY_CONTAINER = Color.parseColor("#CCE8E7");
-    private static final int C_ON_SECONDARY_CONTAINER = Color.parseColor("#051F1F");
-    private static final int C_SURFACE = Color.parseColor("#F5F8F7");
-    private static final int C_ON_SURFACE = Color.parseColor("#162322");
-    private static final int C_SURFACE_LOW = Color.parseColor("#ECF3F1");
-    private static final int C_SURFACE_CONTAINER = Color.parseColor("#E8EFED");
-    private static final int C_SURFACE_HIGH = Color.parseColor("#EDF2F1");
-    private static final int C_SURFACE_HIGHEST = Color.parseColor("#E0E8E6");
-    private static final int C_ON_SURFACE_VARIANT = Color.parseColor("#5A6B69");
-    private static final int C_OUTLINE = Color.parseColor("#7B8A88");
-    private static final int C_OUTLINE_VARIANT = Color.parseColor("#DCE6E4");
-    private static final int C_CARD = Color.parseColor("#FFFFFF");
-    private static final int C_BORDER = Color.parseColor("#E1EAE8");
-    private static final int C_ACCENT = Color.parseColor("#A8763E");
-    private static final int C_ACCENT_SOFT = Color.parseColor("#F7EFE5");
-    private static final int C_ERROR = Color.parseColor("#BA1A1A");
-    private static final int C_ERROR_CONTAINER = Color.parseColor("#FFDAD6");
-    private static final int C_ON_ERROR_CONTAINER = Color.parseColor("#410002");
-    private static final int C_SUCCESS = Color.parseColor("#1F6D3A");
-    private static final int C_WARN = Color.parseColor("#B26A00");
-    private static final int C_DOT_ONLINE = Color.parseColor("#007A5E");
+    // Studio × Fintech 动态色板：浅色轻白 / 深色墨黑，随外观模式切换
+    private static final String KEY_APPEARANCE = "campusguard.appearance";
+    private static int C_PRIMARY;
+    private static int C_ON_PRIMARY;
+    private static int C_PRIMARY_CONTAINER;
+    private static int C_ON_PRIMARY_CONTAINER;
+    private static int C_SECONDARY_CONTAINER;
+    private static int C_ON_SECONDARY_CONTAINER;
+    private static int C_SURFACE;
+    private static int C_ON_SURFACE;
+    private static int C_SURFACE_LOW;
+    private static int C_SURFACE_CONTAINER;
+    private static int C_SURFACE_HIGH;
+    private static int C_SURFACE_HIGHEST;
+    private static int C_ON_SURFACE_VARIANT;
+    private static int C_OUTLINE;
+    private static int C_OUTLINE_VARIANT;
+    private static int C_CARD;
+    private static int C_BORDER;
+    private static int C_ACCENT;
+    private static int C_ACCENT_SOFT;
+    private static int C_ERROR;
+    private static int C_ERROR_CONTAINER;
+    private static int C_ON_ERROR_CONTAINER;
+    private static int C_SUCCESS;
+    private static int C_WARN;
+    private static int C_DOT_ONLINE;
+    private static int C_HERO_TOP;
+    private static int C_HERO_BOTTOM;
+    private static int C_ACTION;
+    private static int C_ON_ACTION;
+    private static int C_CONSOLE_BG;
+    private static int C_CONSOLE_SUB;
+    private static int C_ON_CONSOLE;
 
     private int tab = TAB_OVERVIEW;
     private int reportRange = 0; // 0=日报 1=周报
@@ -189,6 +198,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        applyTheme();
         Core.init(this);
         serviceRunning = queryServiceRunning();
         lastDeviceSync = prefs().getString(KEY_LAST_DEVICE_SYNC, "");
@@ -223,6 +233,140 @@ public class MainActivity extends Activity {
 
     private SharedPreferences prefs() {
         return getSharedPreferences(PREFS, MODE_PRIVATE);
+    }
+
+    // ---------- 外观主题 ----------
+
+    private String appearancePref() {
+        String v = prefs().getString(KEY_APPEARANCE, "system");
+        return "light".equals(v) || "dark".equals(v) ? v : "system";
+    }
+
+    private void applyTheme() {
+        String mode = appearancePref();
+        boolean systemDark = (getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        boolean dark = "dark".equals(mode) || ("system".equals(mode) && systemDark);
+        if (dark) {
+            C_PRIMARY = Color.parseColor("#5AD8E6");
+            C_ON_PRIMARY = Color.parseColor("#0B0C0F");
+            C_PRIMARY_CONTAINER = Color.parseColor("#1F3338");
+            C_ON_PRIMARY_CONTAINER = Color.parseColor("#F3F4F6");
+            C_SECONDARY_CONTAINER = Color.parseColor("#1A3E46");
+            C_ON_SECONDARY_CONTAINER = Color.parseColor("#B9F4FA");
+            C_SURFACE = Color.parseColor("#0B0C0F");
+            C_ON_SURFACE = Color.parseColor("#F3F4F6");
+            C_SURFACE_LOW = Color.parseColor("#171A1F");
+            C_SURFACE_CONTAINER = Color.parseColor("#1D2127");
+            C_SURFACE_HIGH = Color.parseColor("#23272E");
+            C_SURFACE_HIGHEST = Color.parseColor("#2A2F37");
+            C_ON_SURFACE_VARIANT = Color.parseColor("#A0A3AD");
+            C_OUTLINE = Color.parseColor("#6F727C");
+            C_OUTLINE_VARIANT = Color.parseColor("#2A2E36");
+            C_CARD = Color.parseColor("#15171B");
+            C_BORDER = Color.parseColor("#262A31");
+            C_ACCENT = Color.parseColor("#E2B680");
+            C_ACCENT_SOFT = Color.parseColor("#2E271E");
+            C_ERROR = Color.parseColor("#FF6B61");
+            C_ERROR_CONTAINER = Color.parseColor("#3A1F1D");
+            C_ON_ERROR_CONTAINER = Color.parseColor("#FFD5D0");
+            C_SUCCESS = Color.parseColor("#3DD68C");
+            C_WARN = Color.parseColor("#FFB340");
+            C_DOT_ONLINE = Color.parseColor("#3DD68C");
+            C_HERO_TOP = Color.parseColor("#1C2128");
+            C_HERO_BOTTOM = Color.parseColor("#12161B");
+            C_ACTION = Color.parseColor("#F2F3F5");
+            C_ON_ACTION = Color.parseColor("#111113");
+            C_CONSOLE_BG = Color.parseColor("#161B22");
+            C_CONSOLE_SUB = Color.parseColor("#B9F4FA");
+            C_ON_CONSOLE = Color.parseColor("#F3F4F6");
+        } else {
+            C_PRIMARY = Color.parseColor("#0B7A86");
+            C_ON_PRIMARY = Color.parseColor("#FFFFFF");
+            C_PRIMARY_CONTAINER = Color.parseColor("#E6F4F5");
+            C_ON_PRIMARY_CONTAINER = Color.parseColor("#111113");
+            C_SECONDARY_CONTAINER = Color.parseColor("#DDF5F8");
+            C_ON_SECONDARY_CONTAINER = Color.parseColor("#0B5C66");
+            C_SURFACE = Color.parseColor("#F5F5F7");
+            C_ON_SURFACE = Color.parseColor("#111113");
+            C_SURFACE_LOW = Color.parseColor("#F4F7F9");
+            C_SURFACE_CONTAINER = Color.parseColor("#EFF2F5");
+            C_SURFACE_HIGH = Color.parseColor("#E9EDF1");
+            C_SURFACE_HIGHEST = Color.parseColor("#E2E6EB");
+            C_ON_SURFACE_VARIANT = Color.parseColor("#60616A");
+            C_OUTLINE = Color.parseColor("#8E909A");
+            C_OUTLINE_VARIANT = Color.parseColor("#E3E5EA");
+            C_CARD = Color.parseColor("#FFFFFF");
+            C_BORDER = Color.parseColor("#E6E7EC");
+            C_ACCENT = Color.parseColor("#A8763E");
+            C_ACCENT_SOFT = Color.parseColor("#F7EFE5");
+            C_ERROR = Color.parseColor("#D9382E");
+            C_ERROR_CONTAINER = Color.parseColor("#FFE3E0");
+            C_ON_ERROR_CONTAINER = Color.parseColor("#6B1610");
+            C_SUCCESS = Color.parseColor("#15803D");
+            C_WARN = Color.parseColor("#B25E00");
+            C_DOT_ONLINE = Color.parseColor("#1FA668");
+            C_HERO_TOP = Color.parseColor("#FFFFFF");
+            C_HERO_BOTTOM = Color.parseColor("#EBF3F7");
+            C_ACTION = Color.parseColor("#111113");
+            C_ON_ACTION = Color.parseColor("#FFFFFF");
+            C_CONSOLE_BG = Color.parseColor("#101820");
+            C_CONSOLE_SUB = Color.parseColor("#B9F4FA");
+            C_ON_CONSOLE = Color.parseColor("#F3F4F6");
+        }
+        M3SwitchView.applyPalette(C_SURFACE_CONTAINER, C_PRIMARY, C_OUTLINE, C_ON_PRIMARY);
+        try {
+            WindowManager.LayoutParams wp = getWindow().getAttributes();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                android.view.WindowInsetsController c = getWindow().getInsetsController();
+                if (c != null) {
+                    int ap = dark ? 0 : android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    c.setSystemBarsAppearance(ap,
+                            android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                    | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+                }
+            } else {
+                View decor = getWindow().getDecorView();
+                int flags = decor.getSystemUiVisibility();
+                if (dark) {
+                    flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                    flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                } else {
+                    flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                    flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                }
+                decor.setSystemUiVisibility(flags);
+            }
+            getWindow().setStatusBarColor(C_SURFACE);
+            getWindow().setNavigationBarColor(C_SURFACE);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private int rippleTint() {
+        return Color.argb(28, Color.red(C_PRIMARY), Color.green(C_PRIMARY), Color.blue(C_PRIMARY));
+    }
+
+    private int hintTint() {
+        return Color.argb(140, Color.red(C_ON_SURFACE_VARIANT), Color.green(C_ON_SURFACE_VARIANT),
+                Color.blue(C_ON_SURFACE_VARIANT));
+    }
+
+    private GradientDrawable heroBackground(float radiusDp) {
+        GradientDrawable d = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{C_HERO_TOP, C_HERO_BOTTOM});
+        d.setCornerRadius(dp(radiusDp));
+        d.setStroke(Math.max(1, dp(1)), C_BORDER);
+        return d;
+    }
+
+    private GradientDrawable consoleBackground(float radiusDp) {
+        GradientDrawable d = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{C_CONSOLE_BG, C_HERO_BOTTOM});
+        d.setCornerRadius(dp(radiusDp));
+        d.setStroke(Math.max(1, dp(1)), C_BORDER);
+        return d;
     }
 
     // ---------- 基础样式 ----------
@@ -284,7 +428,7 @@ public class MainActivity extends Activity {
         ImageView iv = icon(res, sizeDp, tint);
         iv.setContentDescription(desc);
         iv.setPadding(dp((44f - sizeDp) / 2f), dp((44f - sizeDp) / 2f), dp((44f - sizeDp) / 2f), dp((44f - sizeDp) / 2f));
-        iv.setBackground(circleRipple(Color.argb(26, 63, 73, 72)));
+        iv.setBackground(circleRipple(rippleTint()));
         iv.setOnClickListener(l);
         iv.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
         return iv;
@@ -321,16 +465,21 @@ public class MainActivity extends Activity {
         contentScroll.setVerticalScrollBarEnabled(false);
         contentHost = new LinearLayout(this);
         contentHost.setOrientation(LinearLayout.VERTICAL);
-        contentHost.setPadding(dp(16), dp(2), dp(16), dp(100));
+        contentHost.setPadding(dp(16), dp(2), dp(16), dp(40));
         contentScroll.addView(contentHost, new FrameLayout.LayoutParams(MATCH, WRAP));
         root.addView(contentScroll, new LinearLayout.LayoutParams(MATCH, 0, 1f));
 
         navHost = new LinearLayout(this);
         navHost.setOrientation(LinearLayout.HORIZONTAL);
         navHost.setGravity(Gravity.TOP);
-        navHost.setBackgroundColor(C_CARD);
-        navHost.setPadding(dp(4), dp(8), dp(4), dp(8));
-        root.addView(navHost, new LinearLayout.LayoutParams(MATCH, dp(82)));
+        navHost.setBackground(roundRect(C_CARD, 28, C_BORDER, 1f));
+        navHost.setElevation(dp(10));
+        navHost.setPadding(dp(6), dp(8), dp(6), dp(8));
+        LinearLayout.LayoutParams navLp = new LinearLayout.LayoutParams(MATCH, dp(68));
+        navLp.leftMargin = dp(14);
+        navLp.rightMargin = dp(14);
+        navLp.bottomMargin = dp(10);
+        root.addView(navHost, navLp);
 
         frame.addView(root, new FrameLayout.LayoutParams(MATCH, MATCH));
 
@@ -354,7 +503,7 @@ public class MainActivity extends Activity {
         searchInput.setInputType(InputType.TYPE_CLASS_TEXT);
         searchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         searchInput.setTextColor(C_ON_SURFACE);
-        searchInput.setHintTextColor(Color.argb(150, 90, 107, 105));
+        searchInput.setHintTextColor(hintTint());
         searchInput.setPadding(dp(10), 0, 0, 0);
         searchInput.setIncludeFontPadding(false);
         LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(0, MATCH, 1f);
@@ -364,7 +513,7 @@ public class MainActivity extends Activity {
         searchClear = new FrameLayout(this);
         ImageView clearIcon = icon(R.drawable.ic_close, 19, C_ON_SURFACE_VARIANT);
         searchClear.addView(clearIcon, new FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER));
-        searchClear.setBackground(circleRipple(Color.argb(26, 63, 73, 72)));
+        searchClear.setBackground(circleRipple(rippleTint()));
         searchClear.setContentDescription("清除搜索");
         searchClear.setOnClickListener(v -> {
             searchInput.setText("");
@@ -444,15 +593,31 @@ public class MainActivity extends Activity {
         } else {
             bar.setBackgroundColor(C_SURFACE);
             bar.setPadding(dp(16), 0, dp(4), 0);
-            TextView title = tv(tabTitle(), 21f, C_ON_SURFACE, true);
-            title.setSingleLine(true);
-            bar.addView(title, new LinearLayout.LayoutParams(0, WRAP, 1f));
             if (tab == TAB_OVERVIEW) {
+                FrameLayout mark = new FrameLayout(this);
+                mark.setBackground(roundRect(C_CARD, 12, C_BORDER, 1f));
+                mark.addView(icon(R.drawable.ic_brand, 22, C_PRIMARY),
+                        new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+                bar.addView(mark, new LinearLayout.LayoutParams(dp(40), dp(40)));
+                LinearLayout brandTxt = new LinearLayout(this);
+                brandTxt.setOrientation(LinearLayout.VERTICAL);
+                brandTxt.setPadding(dp(10), 0, 0, 0);
+                brandTxt.addView(tv("CampusGuard", 17.5f, C_ON_SURFACE, true));
+                String user = config().optString("username", "");
+                brandTxt.addView(tv(user.isEmpty() ? "校园网守护中" : user + " · 校园网守护中",
+                        11.5f, C_ON_SURFACE_VARIANT, false));
+                bar.addView(brandTxt, new LinearLayout.LayoutParams(0, WRAP, 1f));
                 bar.addView(iconButton(R.drawable.ic_refresh, 21, C_ON_SURFACE_VARIANT, "立即探测", v -> probeNow()));
-            } else if (tab == TAB_DEVICES || tab == TAB_LOGS) {
-                bar.addView(iconButton(R.drawable.ic_refresh, 21, C_ON_SURFACE_VARIANT, "刷新", v -> onTopRefresh()));
+                bar.addView(iconButton(R.drawable.ic_more, 21, C_ON_SURFACE_VARIANT, "更多", v -> showMoreMenu()));
+            } else {
+                TextView title = tv(tabTitle(), 21f, C_ON_SURFACE, true);
+                title.setSingleLine(true);
+                bar.addView(title, new LinearLayout.LayoutParams(0, WRAP, 1f));
+                if (tab == TAB_DEVICES || tab == TAB_LOGS) {
+                    bar.addView(iconButton(R.drawable.ic_refresh, 21, C_ON_SURFACE_VARIANT, "刷新", v -> onTopRefresh()));
+                }
+                bar.addView(iconButton(R.drawable.ic_more, 21, C_ON_SURFACE_VARIANT, "更多", v -> showMoreMenu()));
             }
-            bar.addView(iconButton(R.drawable.ic_more, 21, C_ON_SURFACE_VARIANT, "更多", v -> showMoreMenu()));
         }
         appBarHost.addView(bar, new LinearLayout.LayoutParams(MATCH, MATCH));
     }
@@ -485,14 +650,14 @@ public class MainActivity extends Activity {
             item.setOrientation(LinearLayout.VERTICAL);
             item.setGravity(Gravity.CENTER_HORIZONTAL);
             item.setContentDescription(labels[i]);
-            item.setBackground(ripple(roundRect(Color.TRANSPARENT, 14, 0, 0), Color.argb(24, 0, 106, 106)));
+            item.setBackground(ripple(roundRect(Color.TRANSPARENT, 14, 0, 0), rippleTint()));
             item.setOnClickListener(v -> switchTab(idx));
 
             FrameLayout pill = new FrameLayout(this);
-            pill.setBackground(roundRect(active ? C_SECONDARY_CONTAINER : Color.TRANSPARENT, 16, 0, 0));
+            pill.setBackground(roundRect(active ? C_SECONDARY_CONTAINER : Color.TRANSPARENT, 14, 0, 0));
             ImageView iv = icon(icons[i], 18, active ? C_ON_SECONDARY_CONTAINER : C_ON_SURFACE_VARIANT);
             pill.addView(iv, new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
-            item.addView(pill, new LinearLayout.LayoutParams(dp(46), dp(28)));
+            item.addView(pill, new LinearLayout.LayoutParams(dp(40), dp(28)));
 
             TextView label = tv(labels[i], 11f, active ? C_PRIMARY : C_ON_SURFACE_VARIANT, active);
             LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(WRAP, WRAP);
@@ -684,8 +849,9 @@ public class MainActivity extends Activity {
         // Hero 卡
         LinearLayout hero = new LinearLayout(this);
         hero.setOrientation(LinearLayout.VERTICAL);
-        hero.setBackground(roundRect(C_PRIMARY_CONTAINER, 24, 0, 0));
-        hero.setPadding(dp(20), dp(20), dp(20), dp(6));
+        hero.setBackground(heroBackground(22));
+        hero.setElevation(dp(2));
+        hero.setPadding(dp(20), dp(20), dp(20), dp(18));
 
         LinearLayout eyebrow = new LinearLayout(this);
         eyebrow.setOrientation(LinearLayout.HORIZONTAL);
@@ -693,18 +859,18 @@ public class MainActivity extends Activity {
         View dot = new View(this);
         dot.setBackground(circle(statusDotColor()));
         eyebrow.addView(dot, new LinearLayout.LayoutParams(dp(8), dp(8)));
-        TextView eb = tv(statusEyebrow(), 12.5f, Color.argb(209, 0, 32, 32), true);
+        TextView eb = tv(statusEyebrow(), 12.5f, C_ON_SURFACE_VARIANT, true);
         LinearLayout.LayoutParams eblp = new LinearLayout.LayoutParams(WRAP, WRAP);
         eblp.leftMargin = dp(8);
         eyebrow.addView(eb, eblp);
         hero.addView(eyebrow);
 
-        TextView h3 = tv(statusTitle(), 28f, C_ON_PRIMARY_CONTAINER, true);
+        TextView h3 = tv(statusTitle(), 28f, C_ON_SURFACE, true);
         LinearLayout.LayoutParams h3lp = new LinearLayout.LayoutParams(WRAP, WRAP);
         h3lp.topMargin = dp(8);
         hero.addView(h3, h3lp);
 
-        TextView sub = tv(bannerSubtitle(), 13.5f, Color.argb(199, 0, 32, 32), false);
+        TextView sub = tv(bannerSubtitle(), 13.5f, C_ON_SURFACE_VARIANT, false);
         sub.setLineSpacing(dp(2), 1f);
         LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(MATCH, WRAP);
         subLp.topMargin = dp(4);
@@ -719,10 +885,10 @@ public class MainActivity extends Activity {
         campus.setOrientation(LinearLayout.HORIZONTAL);
         campus.setGravity(Gravity.CENTER_VERTICAL);
         campus.setPadding(dp(10), dp(8), dp(12), dp(8));
-        campus.setBackground(roundRect(Color.WHITE, 16, 0, 0));
+        campus.setBackground(roundRect(C_CARD, 16, C_BORDER, 1f));
 
         FrameLayout logoBox = new FrameLayout(this);
-        logoBox.setBackground(roundRect(Color.argb(245, 245, 250, 249), 11, C_BORDER, 0.6f));
+        logoBox.setBackground(roundRect(C_SURFACE_LOW, 11, C_BORDER, 0.8f));
         if (schoolLogoBitmap != null && schoolIdNow.equals(schoolLogoForId)) {
             ImageView logo = new ImageView(this);
             logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -771,6 +937,19 @@ public class MainActivity extends Activity {
         addMetric(metrics, devicesSynced ? String.valueOf(deviceCount()) : "—", "在线设备", true);
         addMetric(metrics, String.valueOf(stateLong("heals")), "自愈次数", true);
         hero.addView(metrics, mlp);
+
+        LinearLayout heroActions = new LinearLayout(this);
+        heroActions.setOrientation(LinearLayout.HORIZONTAL);
+        heroActions.setGravity(Gravity.CENTER_VERTICAL);
+        View probeBtn = filledButton("立即探测", R.drawable.ic_bolt, false, v -> probeNow());
+        TextView portalBtn = outlinedButton("门户登录", v -> switchTab(TAB_PORTAL));
+        heroActions.addView(probeBtn, new LinearLayout.LayoutParams(0, dp(48), 1.25f));
+        LinearLayout.LayoutParams pblp = new LinearLayout.LayoutParams(0, dp(48), 1f);
+        pblp.leftMargin = dp(10);
+        heroActions.addView(portalBtn, pblp);
+        LinearLayout.LayoutParams halp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        halp.topMargin = dp(2);
+        hero.addView(heroActions, halp);
         contentHost.addView(hero, new LinearLayout.LayoutParams(MATCH, WRAP));
 
         // 动态统计 + 倒计时
@@ -790,7 +969,8 @@ public class MainActivity extends Activity {
         contentHost.addView(sectionTitle("账号", "自动续期"));
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(roundRect(C_SURFACE_LOW, 24, 0, 0));
+        card.setBackground(roundRect(C_CARD, 22, C_BORDER, 1f));
+        card.setElevation(dp(2));
         card.setPadding(dp(8), dp(6), dp(8), dp(6));
         String user = cfg.optString("username", "");
         String school = schoolName(cfg.optString("school_id", ""));
@@ -816,7 +996,8 @@ public class MainActivity extends Activity {
         } else {
             LinearLayout logCard = new LinearLayout(this);
             logCard.setOrientation(LinearLayout.VERTICAL);
-            logCard.setBackground(roundRect(C_SURFACE_LOW, 24, 0, 0));
+            logCard.setBackground(roundRect(C_CARD, 22, C_BORDER, 1f));
+            logCard.setElevation(dp(2));
             logCard.setPadding(dp(6), dp(2), dp(6), dp(2));
             for (int i = 0; i < logs.size(); i++) {
                 if (i > 0) {
@@ -838,7 +1019,8 @@ public class MainActivity extends Activity {
     private LinearLayout buildLiveStatsCard() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(roundRect(C_SURFACE_LOW, 24, 0, 0));
+        card.setBackground(roundRect(C_CARD, 22, C_BORDER, 1f));
+        card.setElevation(dp(2));
         card.setPadding(dp(6), dp(2), dp(6), dp(10));
         card.addView(sectionTitle("动态统计", guardEnabled()
                 ? "每 " + PROBE_INTERVAL_SEC + " 秒刷新" : "自动探测已暂停"));
@@ -1033,10 +1215,10 @@ public class MainActivity extends Activity {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         if (divider) col.setPadding(dp(14), 0, 0, 0);
-        TextView v = tv(value, 20f, C_ON_PRIMARY_CONTAINER, true);
+        TextView v = tv(value, 20f, C_ON_SURFACE, true);
         v.setSingleLine(true);
         col.addView(v);
-        TextView l = tv(label, 12f, Color.argb(184, 0, 32, 32), false);
+        TextView l = tv(label, 12f, C_ON_SURFACE_VARIANT, false);
         l.setSingleLine(true);
         LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(WRAP, WRAP);
         llp.topMargin = dp(2);
@@ -1044,7 +1226,7 @@ public class MainActivity extends Activity {
         wrap.addView(col, new FrameLayout.LayoutParams(MATCH, WRAP));
         if (divider) {
             View line = new View(this);
-            line.setBackgroundColor(Color.argb(31, 0, 32, 32));
+            line.setBackgroundColor(C_BORDER);
             wrap.addView(line, new FrameLayout.LayoutParams(Math.max(1, dp(1)), MATCH, Gravity.START));
         }
         parent.addView(wrap, new LinearLayout.LayoutParams(0, WRAP, 1f));
@@ -1125,29 +1307,30 @@ public class MainActivity extends Activity {
     private LinearLayout pageHero(int iconRes, String eyebrow, String title, String subtitle) {
         LinearLayout hero = new LinearLayout(this);
         hero.setOrientation(LinearLayout.VERTICAL);
-        hero.setBackground(roundRect(C_PRIMARY_CONTAINER, 24, 0, 0));
+        hero.setBackground(heroBackground(22));
+        hero.setElevation(dp(2));
         hero.setPadding(dp(20), dp(20), dp(20), dp(20));
 
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
         FrameLayout badge = new FrameLayout(this);
-        badge.setBackground(circle(Color.argb(38, 0, 64, 64)));
-        badge.addView(icon(iconRes, 22, C_ON_PRIMARY_CONTAINER),
+        badge.setBackground(circle(C_TINT_SOFT()));
+        badge.addView(icon(iconRes, 22, C_PRIMARY),
                 new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
         top.addView(badge, new LinearLayout.LayoutParams(dp(42), dp(42)));
-        TextView eb = tv(eyebrow, 11.5f, Color.argb(190, 0, 32, 32), true);
+        TextView eb = tv(eyebrow, 11.5f, C_ON_SURFACE_VARIANT, true);
         LinearLayout.LayoutParams eblp = new LinearLayout.LayoutParams(0, WRAP, 1f);
         eblp.leftMargin = dp(12);
         top.addView(eb, eblp);
         hero.addView(top);
 
-        TextView h = tv(title, 24f, C_ON_PRIMARY_CONTAINER, true);
+        TextView h = tv(title, 24f, C_ON_SURFACE, true);
         LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(MATCH, WRAP);
         hlp.topMargin = dp(14);
         hero.addView(h, hlp);
 
-        TextView s = tv(subtitle, 13f, Color.argb(196, 0, 32, 32), false);
+        TextView s = tv(subtitle, 13f, C_ON_SURFACE_VARIANT, false);
         s.setLineSpacing(dp(2), 1f);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(MATCH, WRAP);
         slp.topMargin = dp(5);
@@ -1177,7 +1360,7 @@ public class MainActivity extends Activity {
             t.setSingleLine(true);
             t.setPadding(0, dp(8), 0, dp(8));
             t.setBackground(ripple(roundRect(active ? C_CARD : Color.TRANSPARENT, 13, 0, 0),
-                    Color.argb(20, 0, 106, 106)));
+                    rippleTint()));
             if (active) t.setElevation(dp(2));
             t.setOnClickListener(v -> onPick.accept(idx));
             seg.addView(t, new LinearLayout.LayoutParams(0, WRAP, 1f));
@@ -1191,7 +1374,7 @@ public class MainActivity extends Activity {
         chip.setGravity(Gravity.CENTER);
         chip.setPadding(dp(14), dp(7), dp(14), dp(7));
         chip.setBackground(ripple(roundRect(active ? C_PRIMARY : C_CARD, 18,
-                active ? 0 : C_BORDER, active ? 0f : 1f), Color.argb(20, 0, 106, 106)));
+                active ? 0 : C_BORDER, active ? 0f : 1f), rippleTint()));
         chip.setOnClickListener(v -> onClick.run());
         return chip;
     }
@@ -1210,7 +1393,7 @@ public class MainActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(16), dp(12), dp(14), dp(12));
         row.setClickable(true);
-        row.setBackground(ripple(roundRect(Color.TRANSPARENT, 16, 0, 0), Color.argb(20, 0, 106, 106)));
+        row.setBackground(ripple(roundRect(Color.TRANSPARENT, 16, 0, 0), rippleTint()));
         FrameLayout lead = new FrameLayout(this);
         lead.setBackground(circle(tint == C_ERROR ? C_ERROR_CONTAINER : C_TINT_SOFT()));
         lead.addView(icon(iconRes, 20, tint), new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
@@ -1236,7 +1419,7 @@ public class MainActivity extends Activity {
     }
 
     private int C_TINT_SOFT() {
-        return Color.parseColor("#E5F3F1");
+        return C_PRIMARY_CONTAINER;
     }
 
     private TextView addKv(LinearLayout card, String key, String value, int valueColor, boolean medium) {
@@ -1482,7 +1665,7 @@ public class MainActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(10), dp(12), dp(10), dp(12));
         row.setBackground(ripple(roundRect(picked ? C_TINT_SOFT() : C_CARD, 18,
-                picked ? C_PRIMARY : C_BORDER, picked ? 1.5f : 1f), Color.argb(20, 0, 106, 106)));
+                picked ? C_PRIMARY : C_BORDER, picked ? 1.5f : 1f), rippleTint()));
         row.setElevation(dp(picked ? 1 : 2));
         row.setClickable(true);
         row.setContentDescription(name + "，" + (picked ? "已选中" : "未选中"));
@@ -1820,7 +2003,7 @@ public class MainActivity extends Activity {
         input.setInputType(inputType);
         input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         input.setTextColor(C_ON_SURFACE);
-        input.setHintTextColor(Color.argb(140, 90, 107, 105));
+        input.setHintTextColor(hintTint());
         input.setHint(hint);
         input.setText(value == null ? "" : value);
         input.setPadding(dp(16), 0, dp(password || picker ? 54 : 16), 0);
@@ -1903,10 +2086,10 @@ public class MainActivity extends Activity {
     }
 
     private View dialogPrimaryButton(String label, Runnable onClick) {
-        TextView b = tv(label, 14.5f, C_ON_PRIMARY, true);
+        TextView b = tv(label, 14.5f, C_ON_ACTION, true);
         b.setGravity(Gravity.CENTER);
         b.setMinimumHeight(dp(46));
-        b.setBackground(ripple(roundRect(C_PRIMARY, 14, 0, 0), Color.argb(36, 255, 255, 255)));
+        b.setBackground(ripple(roundRect(C_ACTION, 14, 0, 0), Color.argb(36, 255, 255, 255)));
         b.setOnClickListener(v -> onClick.run());
         return b;
     }
@@ -1927,7 +2110,7 @@ public class MainActivity extends Activity {
         e.setBackground(roundRect(C_SURFACE_LOW, 14, C_OUTLINE_VARIANT, 1f));
         e.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
         e.setTextColor(C_ON_SURFACE);
-        e.setHintTextColor(Color.argb(140, 90, 107, 105));
+        e.setHintTextColor(hintTint());
         e.setHint(hint);
         e.setText(initial == null ? "" : initial);
         e.setSingleLine(!multiline);
@@ -1995,7 +2178,7 @@ public class MainActivity extends Activity {
             item.setGravity(Gravity.CENTER_VERTICAL);
             item.setPadding(dp(14), dp(12), dp(12), dp(12));
             item.setBackground(ripple(roundRect(active ? C_PRIMARY_CONTAINER : C_SURFACE_LOW, 13,
-                    active ? C_PRIMARY : 0, active ? 1f : 0f), Color.argb(20, 0, 106, 106)));
+                    active ? C_PRIMARY : 0, active ? 1f : 0f), rippleTint()));
             TextView label = tv(names[i], 14.5f, active ? C_ON_PRIMARY_CONTAINER : C_ON_SURFACE, active);
             label.setSingleLine(true);
             label.setEllipsize(TextUtils.TruncateAt.END);
@@ -2025,8 +2208,8 @@ public class MainActivity extends Activity {
     }
 
     private View filledButton(String label, int iconRes, boolean tonal, View.OnClickListener l) {
-        int bgColor = tonal ? C_SECONDARY_CONTAINER : C_PRIMARY;
-        int fgColor = tonal ? C_ON_SECONDARY_CONTAINER : C_ON_PRIMARY;
+        int bgColor = tonal ? C_SECONDARY_CONTAINER : C_ACTION;
+        int fgColor = tonal ? C_ON_SECONDARY_CONTAINER : C_ON_ACTION;
         LinearLayout btn = new LinearLayout(this);
         btn.setOrientation(LinearLayout.HORIZONTAL);
         btn.setGravity(Gravity.CENTER);
@@ -2051,7 +2234,7 @@ public class MainActivity extends Activity {
         b.setGravity(Gravity.CENTER);
         b.setPadding(dp(16), 0, dp(16), 0);
         b.setMinimumHeight(dp(44));
-        b.setBackground(ripple(roundRect(C_CARD, 14, C_PRIMARY, 1f), Color.argb(20, 0, 106, 106)));
+        b.setBackground(ripple(roundRect(C_CARD, 14, C_PRIMARY, 1f), rippleTint()));
         b.setOnClickListener(l);
         return b;
     }
@@ -2752,7 +2935,7 @@ public class MainActivity extends Activity {
         b.setGravity(Gravity.CENTER);
         b.setPadding(dp(14), dp(9), dp(14), dp(9));
         b.setBackground(ripple(roundRect(primary ? C_PRIMARY : C_PRIMARY_CONTAINER, 12,
-                primary ? 0 : C_BORDER, primary ? 0f : 1f), Color.argb(24, 0, 106, 106)));
+                primary ? 0 : C_BORDER, primary ? 0f : 1f), rippleTint()));
         b.setOnClickListener(v -> onClick.run());
         return b;
     }
@@ -3002,7 +3185,7 @@ public class MainActivity extends Activity {
         LinearLayout hero = new LinearLayout(this);
         hero.setOrientation(LinearLayout.VERTICAL);
         hero.setPadding(dp(24), dp(26), dp(24), dp(24));
-        hero.setBackground(roundRect(C_PRIMARY, 26, 0, 0));
+        hero.setBackground(consoleBackground(24));
         hero.setElevation(dp(4));
 
         FrameLayout emblem = new FrameLayout(this);
@@ -3013,12 +3196,12 @@ public class MainActivity extends Activity {
         emblem.addView(brandMark, new FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER));
         hero.addView(emblem, new LinearLayout.LayoutParams(dp(56), dp(56)));
 
-        TextView eyebrow = tv("A QUIET GUARDIAN · 安静的守护", 11.5f, Color.argb(200, 156, 246, 246), true);
+        TextView eyebrow = tv("A QUIET GUARDIAN · 安静的守护", 11.5f, C_CONSOLE_SUB, true);
         LinearLayout.LayoutParams ebp = new LinearLayout.LayoutParams(WRAP, WRAP);
         ebp.topMargin = dp(20);
         hero.addView(eyebrow, ebp);
 
-        TextView name = tv("CampusGuard", 26f, C_ON_PRIMARY, true);
+        TextView name = tv("CampusGuard", 26f, C_ON_CONSOLE, true);
         LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(MATCH, WRAP);
         np.topMargin = dp(6);
         hero.addView(name, np);
@@ -3037,10 +3220,10 @@ public class MainActivity extends Activity {
         LinearLayout verRow = new LinearLayout(this);
         verRow.setOrientation(LinearLayout.HORIZONTAL);
         verRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView verLabel = tv("SELF-HEALING CAMPUS NETWORK", 11.5f, Color.argb(185, 156, 246, 246), false);
+        TextView verLabel = tv("SELF-HEALING CAMPUS NETWORK", 11.5f, Color.argb(185, 185, 244, 250), false);
         verRow.addView(verLabel, new LinearLayout.LayoutParams(0, WRAP, 1f));
         verRow.addView(statusPill("版本 " + (version.isEmpty() ? "—" : "v" + version),
-                Color.argb(44, 255, 255, 255), C_ON_PRIMARY));
+                Color.argb(44, 255, 255, 255), C_ON_CONSOLE));
         LinearLayout.LayoutParams vrp = new LinearLayout.LayoutParams(MATCH, WRAP);
         vrp.topMargin = dp(14);
         hero.addView(verRow, vrp);
@@ -3111,6 +3294,28 @@ public class MainActivity extends Activity {
                 "github.com/Alleyf", icon(R.drawable.ic_more, 16, C_ON_SURFACE_VARIANT),
                 () -> openUrl("https://github.com/Alleyf")), new LinearLayout.LayoutParams(MATCH, WRAP));
         contentHost.addView(author, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        // 外观
+        contentHost.addView(sectionTitle("外观", "浅色 · 深色 · 跟随系统"));
+        LinearLayout appearanceCard = card(22, 16);
+        appearanceCard.addView(tv("主题外观", 15f, C_ON_SURFACE, true));
+        TextView appearanceSub = hintText("跟随系统会自动适配手机的浅色与深色模式，选择后立即生效。");
+        LinearLayout.LayoutParams aslp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        aslp.topMargin = dp(4);
+        appearanceCard.addView(appearanceSub, aslp);
+        final String[] appModes = {"system", "light", "dark"};
+        final String[] appLabels = {"跟随系统", "浅色", "深色"};
+        String curMode = appearancePref();
+        int appSel = 0;
+        for (int i = 0; i < appModes.length; i++) if (appModes[i].equals(curMode)) appSel = i;
+        LinearLayout appSeg = segmented(appLabels, appSel, idx -> {
+            prefs().edit().putString(KEY_APPEARANCE, appModes[idx]).apply();
+            recreate();
+        });
+        LinearLayout.LayoutParams appSegLp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        appSegLp.topMargin = dp(12);
+        appearanceCard.addView(appSeg, appSegLp);
+        contentHost.addView(appearanceCard, new LinearLayout.LayoutParams(MATCH, WRAP));
 
         // 版本与更新
         contentHost.addView(sectionTitle("版本与更新", "保持更好的体验"));
