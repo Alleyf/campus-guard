@@ -621,13 +621,30 @@ impl MobileCore {
                                     }
                                     Err(e) => {
                                         self.log(format!("手动重连未能刷新会话：{e}"));
-                                        action = format!(
-                                            "手动重连失败：{}",
-                                            diagnostics::public_message(
-                                                &format!("获取用户信息失败：{e}"),
-                                                self.cfg.debug_mode,
-                                            )
-                                        );
+                                        // iOS 已连接但门户无网页会话（无感认证/已认证无 userIndex）时，
+                                        // 不依赖系统“忘记 Wi-Fi”：自动尝试重新触发门户认证并取回会话。
+                                        match self.portal_relogin_while_online(&e) {
+                                            Ok(note) => {
+                                                self.portal_detached = false;
+                                                auth_ok = true;
+                                                self.log(format!(
+                                                    "手动重连成功：已重新触发门户认证（{note}）"
+                                                ));
+                                                action = "手动重连成功：已重新认证并刷新会话".into();
+                                            }
+                                            Err(relogin_err) => {
+                                                self.log(format!(
+                                                    "手动重连重新触发认证失败：{relogin_err}"
+                                                ));
+                                                action = format!(
+                                                    "手动重连失败：{}",
+                                                    diagnostics::public_message(
+                                                        &relogin_err,
+                                                        self.cfg.debug_mode,
+                                                    )
+                                                );
+                                            }
+                                        }
                                     }
                                 }
                             } else {
