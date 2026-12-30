@@ -496,7 +496,7 @@ dependencies = [
 
 [[package]]
 name = "campus_guard"
-version = "1.6.5"
+version = "1.6.6"
 dependencies = [
  "campus-core",
  "cpui",

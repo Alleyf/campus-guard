@@ -250,6 +250,8 @@ struct ContentView: View {
     @State private var cookieImporting = false
     @State private var updateInfo: [String: Any] = [:]
     @State private var checkingUpdate = false
+    @State private var debugTapCount = 0
+    @State private var debugTapLast: TimeInterval = 0
 
     // 配置表单
     @State private var portal = ""
@@ -2062,6 +2064,10 @@ struct ContentView: View {
     private static let releaseURL = "https://github.com/Alleyf/campus-guard/releases"
     private static let latestAPI = "https://api.github.com/repos/Alleyf/campus-guard/releases/latest"
 
+    private var isDebugMode: Bool {
+        boolValue(config["debug_mode"])
+    }
+
     private var appVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.18"
     }
@@ -2554,6 +2560,23 @@ struct ContentView: View {
                         .padding(.vertical, 4)
                         .background(Color.white.opacity(0.18))
                         .clipShape(Capsule())
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            let now = Date().timeIntervalSince1970
+                            if now - debugTapLast > 3 { debugTapCount = 0 }
+                            debugTapLast = now
+                            debugTapCount += 1
+                            if debugTapCount >= 5 {
+                                debugTapCount = 0
+                                let next = !isDebugMode
+                                saveConfig("debug_mode", next,
+                                           toast: next
+                                            ? "调试模式已开启：日志将显示完整技术细节"
+                                            : "调试模式已关闭")
+                            } else if debugTapCount >= 3 {
+                                showToast("再连续点击 \(5 - debugTapCount) 次可切换调试模式")
+                            }
+                        }
                 }
                 .padding(.top, 14)
             }
@@ -3213,7 +3236,7 @@ struct ContentView: View {
                 if let mac = Self.linkMac(UnsafePointer(sa)) { en0Mac = mac }
                 continue
             }
-            guard (flags & IFF_UP) != 0, (flags & IFF_RUNNING) != 0,
+            guard (flags & IFF_UP) != 0,
                   Int32(sa.pointee.sa_family) == AF_INET else { continue }
             let addr = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
             var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
@@ -3253,8 +3276,11 @@ struct ContentView: View {
         // 认证参数 queryString；不影响其它 App 使用 VPN。vpn_bypass 仅用于日志提示。
         let vpnActive = path.usesInterfaceType(.other)
         let wifiIf = activeWifiInterface()
+        // 只要物理 Wi‑Fi 拿到 IPv4，就视为已连接并上报绑定信息；不再要求 NWPath.status == .satisfied：
+        // 部分校园网认证后仍被系统标记为 requiring connection，若因此不传 ifindex/local_ip，
+        // 后续重复登录门户时无法走物理 Wi‑Fi，表现为 Android 正常而 iOS 失败。
         let wifi = path.usesInterfaceType(.wifi) || !wifiIf.name.isEmpty
-        let bound = wifi && wifiIf.index > 0 && (path.status == .satisfied || vpnActive)
+        let bound = wifi && wifiIf.index > 0
         let localIp = bound ? wifiIf.ipv4 : ""
         let payload: [String: Any] = [
             "wifi": wifi,
@@ -3505,7 +3531,7 @@ struct ContentView: View {
     private func loadDevices(announce: Bool) {
         if announce { showToast("正在同步在线设备…") }
         runInBackground {
-            let resp = Core.shared.call("devices")
+            let resp = Core.shared.call("devices", ["manual": announce])
             DispatchQueue.main.async {
                 if resp["ok"] as? Bool == true,
                    let data = resp["data"] as? [String: Any],
@@ -3734,12 +3760,13 @@ struct ContentView: View {
     private func loadDevicesAsync() async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             DispatchQueue.global(qos: .userInitiated).async {
-                let resp = Core.shared.call("devices")
+                let resp = Core.shared.call("devices", ["manual": true])
                 DispatchQueue.main.async {
                     if resp["ok"] as? Bool == true,
                        let data = resp["data"] as? [String: Any],
                        let list = data["devices"] as? [[String: Any]] {
                         devices = list
+                        lastDevicesData = data
                         devicesSynced = true
                         let valid = Set(list.map { str($0["identifier"]) })
                         selectedIds = selectedIds.intersection(valid)

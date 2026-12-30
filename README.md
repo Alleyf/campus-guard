@@ -5,7 +5,7 @@
 <h1 align="center">CampusGuard</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.6.5-0D7E74?style=flat-square" alt="version">
+  <img src="https://img.shields.io/badge/version-v1.6.6-0D7E74?style=flat-square" alt="version">
   <img src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20Android%20%C2%B7%20iOS-0A4E4B?style=flat-square" alt="platforms">
   <img src="https://img.shields.io/badge/core-Rust%20%2B%20single%20source-dea584?style=flat-square" alt="rust">
   <img src="https://img.shields.io/badge/privacy-local%20only-4FE0BD?style=flat-square" alt="privacy">
@@ -286,7 +286,8 @@ iOS 任务无需配置 Secrets，任一 macOS 构建池成功即可发布。
 | v1.4.4 | 已在线重认证与会话持久化 | 已在线但门户查不到会话/账号不一致时直接带本机 queryString 重新向门户认证并刷新账号；userIndex 跨 App 重启持久化；失败日志附成功页 HTTP 状态、正文预览与各候选通道结果 | 已发布 |
 | **v1.4.5** | 成功页参数回捞 | 从 `redirectortosuccess.jsp` 的 302 Location/正文（含多层 URL 编码与外部网关拦截页）提取认证 queryString；成功页未下发 userIndex 时直接复用参数走官方 index.jsp → getOnlineUserInfo 流程或重新认证；诊断日志只输出 Location 路径与参数名 | 历史版本 |
 | **v1.4.6** | 无感认证（MAB）自动接管 | 已在线但门户无网页会话、且网关不下发 queryString 时，判定为无感认证：iOS 上报 en0 固定 MAC，调用门户 `cancelMacWithUserNameAndMac` 解除本机无感绑定，再重新触发网关拦截走 web-portal 认证取回真实会话；新增 `http://1.1.1.1/` IP 字面量探测绕过 VPN fake-ip DNS，失败日志附带逐项探测诊断 | 历史版本 |
-| **v1.6.5** | 三端重连统一、有线/无线区分与时间主题 | 移动端新增真正的「立即重连」强制门户认证入口并保留防封频控，修复桌面可重连而移动端仅探测不生效的问题；桌面端新增以太网有线检测与「有线优先」展示，Wi-Fi 无定位权限时回退 IP Helper 判定；Windows 其余六个页面统一 Studio × Fintech 面板/按钮/数据格；三端默认按时间自动切换深浅色（07:00–19:00 浅色 / 19:00–次日 07:00 深色，仍可固定或跟随系统） | **当前版本** |
+| **v1.6.6** | 重连稳定性、关于与更新、调试模式与降噪 | 修复 iOS 在已认证/连通 VPN 或 captive 状态下重复重连失败（Broaden Wi‑Fi 接口识别、不再凭上报提前拒绝、已在线无 queryString 时刷新门户会话）；桌面 Wi‑Fi 回退同时识别错误上报为以太网类型的无线网卡；PC 新增「关于与更新」页面与一键检查更新/静默升级（带 GitHub 重定向兜底）；三端新增隐藏调试入口（连点版本号 5 次），默认隐藏技术日志与诊断细节；自助服务自动查询加入指数退避（45s 起）与连续失败 5 次熔断，手动刷新可恢复且不影响网络探测/保活；Android 底部导航精简为 4 个一级入口，其余收纳进「更多」 | **当前版本** |
+| **v1.6.5** | 三端重连统一、有线/无线区分与时间主题 | 移动端新增真正的「立即重连」强制门户认证入口并保留防封频控，修复桌面可重连而移动端仅探测不生效的问题；桌面端新增以太网有线检测与「有线优先」展示，Wi-Fi 无定位权限时回退 IP Helper 判定；Windows 其余六个页面统一 Studio × Fintech 面板/按钮/数据格；三端默认按时间自动切换深浅色（07:00–19:00 浅色 / 19:00–次日 07:00 深色，仍可固定或跟随系统） | 已发布 |
 | **v1.6.4** | Windows 安装器编码修复 | NSIS 编译改为强制 UTF-8 输入，修复中文安装界面与开始菜单「启用开机自启 / 关闭开机自启」快捷方式名乱码；启动注册快捷方式时自动清理旧版生成的乱码快捷方式 | 已发布 |
 | **v1.6.3** | 桌面端升级缓存修复 | 修复 Windows 桌面端升级后仍启动旧版学校专属 exe 的问题：学校专属 exe 的缓存标记改为同时校验主程序版本、文件大小与修改时间，升级后自动重建；安装器升级前结束旧进程并清理旧 `schools` 缓存；Windows 文件版本资源改为随 `Cargo.toml` 自动生成 | 已发布 |
 | **v1.6.2** | 桌面端侧栏工作台重构（Studio × Fintech） | Windows 桌面端从横向 Tab 改为左侧固定导航栏 + 右侧工作区的完整桌面布局：品牌区、当前学校卡片、7 个功能入口、底部守护状态与「切换学校 / 隐藏到托盘」；总览重做为 Hero 状态卡 + 当前校园网卡、六项 Fintech KPI、实时倒计时与运行记录双栏、低资源策略说明条；默认窗口扩大为 1320×900，浅色 / 深色模式与移动端同一套语义色板，保留全部桌面端功能与设置页外观切换 | 已发布 |

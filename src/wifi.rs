@@ -229,16 +229,43 @@ mod win {
         .any(|k| n.contains(k))
     }
 
-    pub fn ethernet_status() -> super::EthernetStatus {
+    fn looks_wireless(name: &str) -> bool {
+        let n = name.to_lowercase();
+        [
+            "wi-fi",
+            "wifi",
+            "wireless",
+            "wlan",
+            "802.11",
+            "无线",
+            "wlan0",
+            "rz608",
+            "rz616",
+            "mt792",
+            "ax200",
+            "ax210",
+            "be200",
+        ]
+        .iter()
+        .any(|k| n.contains(k))
+    }
+
+    struct LinkScan {
+        wifi_up: bool,
+        wifi_name: Option<String>,
+        ethernet: super::EthernetStatus,
+    }
+
+    fn scan_links() -> LinkScan {
         let flags = GAA_FLAG_INCLUDE_GATEWAYS;
         let mut size = 0u32;
         let first = unsafe { GetAdaptersAddresses(0, flags, None, None, &mut size) };
         // ERROR_BUFFER_OVERFLOW = 111，首次调用只获取所需缓冲区大小
         if first != 111 && first != 0 {
-            return super::EthernetStatus::default();
+            return LinkScan { wifi_up: false, wifi_name: None, ethernet: super::EthernetStatus::default() };
         }
         if size == 0 {
-            return super::EthernetStatus::default();
+            return LinkScan { wifi_up: false, wifi_name: None, ethernet: super::EthernetStatus::default() };
         }
         let mut buf = vec![0u8; size as usize];
         let code = unsafe {
@@ -251,81 +278,54 @@ mod win {
             )
         };
         if code != 0 {
-            return super::EthernetStatus::default();
+            return LinkScan { wifi_up: false, wifi_name: None, ethernet: super::EthernetStatus::default() };
         }
+        let mut out = LinkScan { wifi_up: false, wifi_name: None, ethernet: super::EthernetStatus::default() };
         let mut cur = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
         let mut count = 0usize;
         while !cur.is_null() && count < 256 {
             count += 1;
             let a = unsafe { &*cur };
-            // IF_TYPE_ETHERNET_CSMACD = 6；要求链路 Up、已获取单播地址且存在网关，避免把无网关虚拟网卡当成主网络。
-            if a.IfType == 6
+            let up = a.IfType != 0
                 && a.OperStatus == IfOperStatusUp
                 && !a.FirstUnicastAddress.is_null()
-                && !a.FirstGatewayAddress.is_null()
-            {
+                && !a.FirstGatewayAddress.is_null();
+            if up {
                 let friendly = unsafe { pwstr_string(a.FriendlyName) };
                 let desc = unsafe { pwstr_string(a.Description) };
                 let label = friendly.clone().or(desc.clone()).unwrap_or_default();
                 let check_text =
                     format!("{} {}", friendly.unwrap_or_default(), desc.unwrap_or_default());
                 if !looks_virtual(&check_text) {
-                    return super::EthernetStatus {
-                        connected: true,
-                        name: if label.is_empty() {
-                            Some("以太网".into())
-                        } else {
-                            Some(label)
-                        },
-                    };
+                    // IF_TYPE_IEEE80211 = 71；也有部分无线网卡驱动错误上报为以太网类型 6，
+                    // 因此同时结合名称/描述中的 Wi-Fi / 无线关键词兜底识别，避免已连 Wi-Fi 被显示未连接。
+                    let wireless = a.IfType == 71 || looks_wireless(&check_text);
+                    if wireless {
+                        if !out.wifi_up {
+                            out.wifi_up = true;
+                            out.wifi_name = Some(if label.is_empty() { "无线网卡".into() } else { label });
+                        }
+                    } else if a.IfType == 6 && !out.ethernet.connected {
+                        out.ethernet = super::EthernetStatus {
+                            connected: true,
+                            name: Some(if label.is_empty() { "以太网".into() } else { label }),
+                        };
+                    }
                 }
             }
             cur = a.Next;
         }
-        super::EthernetStatus::default()
+        out
+    }
+
+    pub fn ethernet_status() -> super::EthernetStatus {
+        scan_links().ethernet
     }
 
     /// 当系统未授予“定位”权限时，WLAN API 会返回错误 5 导致读不到 SSID；
-    /// 此时退回到 IP Helper 判断 802.11 接口是否已 Up 且拥有默认网关，避免把已联网误判成未连接。
+    /// 此时退回到 IP Helper 判断无线接口是否已 Up 且拥有默认网关，避免把已联网误判成未连接。
     fn wifi_adapter_up() -> bool {
-        let flags = GAA_FLAG_INCLUDE_GATEWAYS;
-        let mut size = 0u32;
-        let first = unsafe { GetAdaptersAddresses(0, flags, None, None, &mut size) };
-        if first != 111 && first != 0 {
-            return false;
-        }
-        if size == 0 {
-            return false;
-        }
-        let mut buf = vec![0u8; size as usize];
-        let code = unsafe {
-            GetAdaptersAddresses(
-                0,
-                flags,
-                None,
-                Some(buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH),
-                &mut size,
-            )
-        };
-        if code != 0 {
-            return false;
-        }
-        let mut cur = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
-        let mut count = 0usize;
-        while !cur.is_null() && count < 256 {
-            count += 1;
-            let a = unsafe { &*cur };
-            // IF_TYPE_IEEE80211 = 71
-            if a.IfType == 71
-                && a.OperStatus == IfOperStatusUp
-                && !a.FirstUnicastAddress.is_null()
-                && !a.FirstGatewayAddress.is_null()
-            {
-                return true;
-            }
-            cur = a.Next;
-        }
-        false
+        scan_links().wifi_up
     }
 
     pub fn status() -> WifiStatus {

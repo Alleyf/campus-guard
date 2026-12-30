@@ -40,6 +40,7 @@ enum Tab {
     History,
     Settings,
     Logs,
+    About,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -685,6 +686,16 @@ struct GuardApp {
     /// 报告页：0=日报 1=周报，与当日报告缓存
     report_range: u8,
     report_cache: Option<(u8, String, report::Report)>,
+    /// 关于与更新
+    update_rx: Option<std::sync::mpsc::Receiver<UpdateEvent>>,
+    update_busy: bool,
+    update_status: String,
+    update_available: Option<ReleaseInfo>,
+    update_progress: Option<(u64, u64)>,
+    update_downloaded: Option<(String, String)>,
+    /// 深层调试入口：连续点击版本号 5 次开启 / 关闭调试模式
+    debug_taps: u32,
+    debug_tap_at: Option<Instant>,
 }
 
 impl GuardApp {
@@ -761,6 +772,14 @@ impl GuardApp {
             autostart: autostart_enabled(),
             report_range: 0,
             report_cache: None,
+            update_rx: None,
+            update_busy: false,
+            update_status: String::new(),
+            update_available: None,
+            update_progress: None,
+            update_downloaded: None,
+            debug_taps: 0,
+            debug_tap_at: None,
         }
     }
 
@@ -879,6 +898,7 @@ impl GuardApp {
             Tab::History => "history",
             Tab::Settings => "settings",
             Tab::Logs => "logs",
+            Tab::About => "about",
         };
         cmd.arg(format!("--tab={tab_key}"));
         if self.start_minimized {
@@ -1002,6 +1022,323 @@ fn open_url(url: &str) {
     let _ = cmd.spawn();
 }
 
+#[derive(Clone, Debug)]
+enum UpdateEvent {
+    Status(String),
+    Available { version: String, setup_url: String, page_url: String, size: u64 },
+    UpToDate(String),
+    Progress { got: u64, total: u64 },
+    Downloaded { path: String, version: String },
+    Error(String),
+}
+
+#[derive(Clone)]
+struct ReleaseInfo {
+    version: String,
+    setup_url: String,
+    page_url: String,
+    size: u64,
+}
+
+fn version_tuple(v: &str) -> Vec<u64> {
+    v.trim()
+        .trim_start_matches(['v', 'V'])
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse::<u64>().unwrap_or(0))
+        .collect()
+}
+
+fn version_is_newer(latest: &str, current: &str) -> bool {
+    let a = version_tuple(latest);
+    let b = version_tuple(current);
+    if a.is_empty() {
+        return false;
+    }
+    for i in 0..a.len().max(b.len()) {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        if x != y {
+            return x > y;
+        }
+    }
+    false
+}
+
+fn run_curl_get(url: &str, max_time: u64) -> Result<Vec<u8>, String> {
+    let mut cmd = std::process::Command::new("curl");
+    cmd.args([
+        "-fsSL",
+        "--connect-timeout",
+        "15",
+        "--max-time",
+        &max_time.to_string(),
+        "-H",
+        "User-Agent: CampusGuard",
+        "-H",
+        "Accept: application/vnd.github+json",
+        url,
+    ]);
+    #[cfg(windows)]
+    cmd.creation_flags(autostart::CREATE_NO_WINDOW);
+    match cmd.output() {
+        Ok(out) if out.status.success() => Ok(out.stdout),
+        Ok(out) => Err(format!(
+            "检查更新失败（网络请求返回 {}）",
+            out.status.code().unwrap_or(-1)
+        )),
+        Err(_) => Err("系统缺少 curl，无法检查更新；请手动打开项目发布页下载".into()),
+    }
+}
+
+fn fetch_latest_via_redirect() -> Result<ReleaseInfo, String> {
+    let tmp = std::env::temp_dir().join("cg_update_latest.tmp");
+    let tmp_str = tmp.to_string_lossy().to_string();
+    let mut cmd = std::process::Command::new("curl");
+    cmd.args([
+        "-fsSL",
+        "--connect-timeout",
+        "15",
+        "--max-time",
+        "20",
+        "-o",
+        &tmp_str,
+        "-w",
+        "%{url_effective}",
+        "https://github.com/Alleyf/campus-guard/releases/latest",
+    ]);
+    #[cfg(windows)]
+    cmd.creation_flags(autostart::CREATE_NO_WINDOW);
+    let out = cmd
+        .output()
+        .map_err(|_| "系统缺少 curl，无法检查更新；请手动打开项目发布页下载".to_string())?;
+    let _ = std::fs::remove_file(&tmp);
+    if !out.status.success() {
+        return Err("检查更新失败，请确认网络正常后重试".into());
+    }
+    let effective = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let tag = effective
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .trim();
+    let version = tag.trim_start_matches(['v', 'V']).to_string();
+    if version.is_empty() || !version.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+        return Err("未能识别最新版本，请打开项目发布页查看".into());
+    }
+    let setup_url = format!(
+        "https://github.com/Alleyf/campus-guard/releases/download/v{version}/CampusGuard-{version}-Setup.exe"
+    );
+    let page_url = format!("https://github.com/Alleyf/campus-guard/releases/tag/v{version}");
+    Ok(ReleaseInfo {
+        version,
+        setup_url,
+        page_url,
+        size: 0,
+    })
+}
+
+fn fetch_latest_release() -> Result<ReleaseInfo, String> {
+    let raw = match run_curl_get(
+        "https://api.github.com/repos/Alleyf/campus-guard/releases/latest",
+        20,
+    ) {
+        Ok(raw) => raw,
+        Err(_) => return fetch_latest_via_redirect(),
+    };
+    let v: serde_json::Value = match serde_json::from_slice(&raw) {
+        Ok(v) => v,
+        Err(_) => return fetch_latest_via_redirect(),
+    };
+    let version = v
+        .get("tag_name")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .to_string();
+    if version.is_empty() {
+        return fetch_latest_via_redirect();
+    }
+    let page_url = v
+        .get("html_url")
+        .and_then(|x| x.as_str())
+        .unwrap_or("https://github.com/Alleyf/campus-guard/releases/latest")
+        .to_string();
+    let mut setup_url = String::new();
+    let mut size = 0u64;
+    if let Some(assets) = v.get("assets").and_then(|x| x.as_array()) {
+        if let Some(a) = assets
+            .iter()
+            .find(|a| {
+                let n = a.get("name").and_then(|x| x.as_str()).unwrap_or("");
+                n.ends_with("Setup.exe")
+            })
+            .or_else(|| {
+                assets.iter().find(|a| {
+                    a.get("name")
+                        .and_then(|x| x.as_str())
+                        .map(|n| n.ends_with(".exe"))
+                        .unwrap_or(false)
+                })
+            })
+        {
+            setup_url = a
+                .get("browser_download_url")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            size = a.get("size").and_then(|x| x.as_u64()).unwrap_or(0);
+        }
+    }
+    Ok(ReleaseInfo {
+        version,
+        setup_url,
+        page_url,
+        size,
+    })
+}
+
+fn spawn_update_download(version: String, setup_url: String, total: u64) -> std::sync::mpsc::Receiver<UpdateEvent> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        if setup_url.trim().is_empty() {
+            let _ = tx.send(UpdateEvent::Error(
+                "该版本未提供 Windows 安装包，已为你保留发布页入口".into(),
+            ));
+            return;
+        }
+        let safe_ver = version.replace(|c: char| !c.is_ascii_digit() && c != '.', "");
+        let dest = std::env::temp_dir().join(format!("CampusGuard-{safe_ver}-Setup.exe"));
+        let dest_str = dest.to_string_lossy().to_string();
+        if let Ok(meta) = std::fs::metadata(&dest) {
+            if meta.len() > 100_000 && (total == 0 || meta.len() == total) {
+                let _ = tx.send(UpdateEvent::Downloaded {
+                    path: dest_str,
+                    version,
+                });
+                return;
+            }
+        }
+        let _ = tx.send(UpdateEvent::Status("正在下载更新安装包…".into()));
+        let mut cmd = std::process::Command::new("curl");
+        cmd.args([
+            "-fL",
+            "--retry",
+            "2",
+            "--connect-timeout",
+            "15",
+            "--max-time",
+            "600",
+            "-o",
+            &dest_str,
+            &setup_url,
+        ]);
+        #[cfg(windows)]
+        cmd.creation_flags(autostart::CREATE_NO_WINDOW);
+        let mut child = match cmd
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(_) => {
+                let _ = tx.send(UpdateEvent::Error(
+                    "无法启动下载程序，请手动打开项目发布页下载".into(),
+                ));
+                return;
+            }
+        };
+        let mut last_sent = u64::MAX;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    if status.success() {
+                        let len = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+                        if len < 100_000 {
+                            let _ = tx.send(UpdateEvent::Error(
+                                "下载的安装包不完整，请稍后重试".into(),
+                            ));
+                        } else {
+                            let _ = tx.send(UpdateEvent::Progress {
+                                got: len,
+                                total: total.max(len),
+                            });
+                            let _ = tx.send(UpdateEvent::Downloaded {
+                                path: dest_str.clone(),
+                                version: version.clone(),
+                            });
+                        }
+                    } else {
+                        let _ = tx.send(UpdateEvent::Error(
+                            "下载更新失败，请检查网络后重试".into(),
+                        ));
+                    }
+                    break;
+                }
+                Ok(None) => {
+                    let got = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+                    if last_sent == u64::MAX || got.saturating_sub(last_sent) > 128 * 1024 {
+                        last_sent = got;
+                        let _ = tx.send(UpdateEvent::Progress { got, total });
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                Err(e) => {
+                    let _ = tx.send(UpdateEvent::Error(format!("下载更新中断：{e}")));
+                    break;
+                }
+            }
+        }
+    });
+    rx
+}
+
+fn launch_installer_and_restart(setup_path: &str) -> Result<(), String> {
+    let setup = std::path::Path::new(setup_path);
+    if !setup.exists() {
+        return Err("安装包不存在，请重新下载".into());
+    }
+    let exe = std::env::current_exe()
+        .ok()
+        .map(|p| {
+            if p.parent()
+                .and_then(|d| d.file_name())
+                .and_then(|n| n.to_str())
+                == Some("schools")
+            {
+                p.parent()
+                    .and_then(|d| d.parent())
+                    .map(|d| d.join("campus_guard.exe"))
+                    .unwrap_or(p.clone())
+            } else {
+                p
+            }
+        })
+        .unwrap_or_else(|| config::data_dir().join("campus_guard.exe"));
+    let exe_str = exe.to_string_lossy().replace('\'', "''");
+    let setup_str = setup_path.replace('\'', "''");
+    // 独立 PowerShell 进程负责静默安装并在完成后重新拉起应用；当前进程被安装器结束时也能自动恢复。
+    let script = format!(
+        "Start-Process -FilePath '{setup_str}' -ArgumentList '/S' -Wait; Start-Sleep -Seconds 1; if (Test-Path '{exe_str}') {{ Start-Process -FilePath '{exe_str}' }}"
+    );
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+        &script,
+    ]);
+    #[cfg(windows)]
+    cmd.creation_flags(autostart::CREATE_NO_WINDOW);
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("无法启动安装程序：{e}"))
+}
+
 impl App for GuardApp {
     fn update(&mut self, app: &mut AppControl<'_>) {
         if self.pending_restart {
@@ -1018,6 +1355,7 @@ impl App for GuardApp {
             Tab::History => "history",
             Tab::Settings => "settings",
             Tab::Logs => "logs",
+            Tab::About => "about",
         };
         if self.ui_state.tab != tab_key || self.ui_state.history_filter != self.history_filter {
             self.ui_state.tab = tab_key.into();
@@ -1141,6 +1479,44 @@ impl App for GuardApp {
             }
         }
 
+        // 检查更新 / 下载更新事件
+        let update_events: Vec<UpdateEvent> = self
+            .update_rx
+            .as_ref()
+            .map(|rx| rx.try_iter().collect())
+            .unwrap_or_default();
+        for ev in update_events {
+            match ev {
+                UpdateEvent::Status(s) => self.update_status = s,
+                UpdateEvent::Available { version, setup_url, page_url, size } => {
+                    self.update_busy = false;
+                    self.update_status = format!("发现新版本 v{version}");
+                    self.update_available = Some(ReleaseInfo {
+                        version,
+                        setup_url,
+                        page_url,
+                        size,
+                    });
+                }
+                UpdateEvent::UpToDate(version) => {
+                    self.update_busy = false;
+                    self.update_status = format!("当前已是最新版本 v{version}");
+                }
+                UpdateEvent::Progress { got, total } => {
+                    self.update_progress = Some((got, total));
+                }
+                UpdateEvent::Downloaded { path, version } => {
+                    self.update_busy = false;
+                    self.update_status = format!("v{version} 安装包已下载完成，点击「一键升级」立即安装");
+                    self.update_downloaded = Some((path, version));
+                }
+                UpdateEvent::Error(e) => {
+                    self.update_busy = false;
+                    self.update_status = e;
+                }
+            }
+        }
+
         // 只有首次登录成功并完成配置后才启动自愈守护线程
         if self.cfg.school_onboarded && self.worker.is_none() {
             self.worker = Some(Worker::start(self.cfg.clone(), self.waker.clone()));
@@ -1220,6 +1596,7 @@ impl App for GuardApp {
                     Tab::History => self.history(ui, &snap),
                     Tab::Settings => self.settings(ui),
                     Tab::Logs => self.logs(ui, &snap),
+                    Tab::About => self.about(ui, &snap),
                 }
             });
         });
@@ -1317,7 +1694,7 @@ impl GuardApp {
             });
 
             let history_count = snap.history.len();
-            let tabs: [(Tab, IconName, &str, Option<usize>); 7] = [
+            let tabs: [(Tab, IconName, &str, Option<usize>); 8] = [
                 (Tab::Overview, IconName::Home, "总览", None),
                 (Tab::Account, IconName::User, "账号信息", None),
                 (Tab::Devices, IconName::Monitor, "设备管理", None),
@@ -1325,6 +1702,7 @@ impl GuardApp {
                 (Tab::History, IconName::History, "断线记录", Some(history_count)),
                 (Tab::Settings, IconName::Settings, "自愈配置", None),
                 (Tab::Logs, IconName::Terminal, "运行日志", None),
+                (Tab::About, IconName::Info, "关于与更新", None),
             ];
             ui.column().w_fill().gap(3).children(|ui| {
                 for (tab, icon, label, badge) in tabs {
@@ -1931,10 +2309,25 @@ impl GuardApp {
         } else {
             ("网络离线 · 自动自愈中", "网络暂不可用，正在自愈。")
         };
-        let hero_desc = if snap.detail.is_empty() {
-            format!("上次探测耗时 {} ms · 自动探测与自愈保持开启", snap.last_probe_ms)
+        let hero_detail = if self.cfg.debug_mode {
+            snap.detail.clone()
         } else {
-            format!("{} · 上次探测耗时 {} ms", snap.detail, snap.last_probe_ms)
+            match snap.status {
+                NetStatus::Online => String::new(),
+                NetStatus::Portal => "检测到校园网认证页面，正在等待完成认证".into(),
+                NetStatus::LinkDown => diagnostics::public_detail(&snap.detail, false),
+            }
+        };
+        let hero_desc = if hero_detail.is_empty() {
+            if self.cfg.debug_mode {
+                format!("上次探测耗时 {} ms · 自动探测与自愈保持开启", snap.last_probe_ms)
+            } else {
+                "自动探测与自愈保持开启".into()
+            }
+        } else if self.cfg.debug_mode {
+            format!("{} · 上次探测耗时 {} ms", hero_detail, snap.last_probe_ms)
+        } else {
+            hero_detail
         };
         let probe_tag = format!("本轮 {}s", snap.probe_total_sec);
         let probe_sub = format!(
@@ -3268,7 +3661,11 @@ impl GuardApp {
                     if snap.devices.fetched_at.is_empty() { "尚未同步" } else { &snap.devices.fetched_at },
                     snap.devices.devices.len(),
                     if snap.devices.session.is_empty() { "未连接" } else { &snap.devices.session },
-                    if snap.devices.error.is_empty() { String::new() } else { format!(" · {}", snap.devices.error) }
+                    if snap.devices.error.is_empty() || (!self.cfg.debug_mode && !snap.devices.error.is_empty()) {
+                        String::new()
+                    } else {
+                        format!(" · {}", snap.devices.error)
+                    }
                 ))
                 .muted()
                 .text_sm()
@@ -3406,6 +3803,305 @@ impl GuardApp {
         });
     }
 
+    /// 关于与更新：版本信息、一键检查更新 / 静默升级，以及隐藏的调试模式入口
+    fn about(&mut self, ui: &mut Ui<'_>, snap: &Snapshot) {
+        let p = Palette::of(&ui.theme());
+        let version = env!("CARGO_PKG_VERSION").to_string();
+        let school_name = self.school().name.clone();
+        let school_short = self.school().short.clone();
+        let avail = self.update_available.clone();
+        let downloaded = self.update_downloaded.clone();
+        let busy = self.update_busy;
+        let status = self.update_status.clone();
+        let progress = self.update_progress;
+        let debug = self.cfg.debug_mode;
+        let data_dir = config::data_dir().display().to_string();
+
+        page_heading(ui, &p, "关于与更新", "版本信息、一键检查更新与升级");
+        ui.scroll().w_fill().h_fill().px(28).pt(16).pb(24).children(|ui| {
+            ui.column().w_fill().gap(14).children(|ui| {
+                // 品牌 Hero
+                ui.container(
+                    Style::row()
+                        .w_fill()
+                        .px(24)
+                        .py(22)
+                        .gap(18)
+                        .items_center()
+                        .rounded(20)
+                        .border(1, p.line)
+                        .bg_gradient(Gradient::linear(135.0, p.hero_a, p.hero_b))
+                        .shadow(16, 4, p.shadow),
+                )
+                .children(|ui| {
+                    ui.image(&self.brand_logo).size(64.0, 64.0);
+                    ui.column().w_fill().gap(4).children(|ui| {
+                        ui.row().items_center().gap(9).children(|ui| {
+                            ui.text("CampusGuard")
+                                .text_size(22.0)
+                                .font_bold()
+                                .text_color(p.fg);
+                            status_pill(ui, p.accent, p.accent_soft, p.accent, &format!("v{version}"));
+                        });
+                        ui.text("校园网自动认证与连接守护")
+                            .text_size(12.5)
+                            .text_color(p.muted);
+                        ui.text(format_args!("{} · 守护进程运行中", school_name))
+                            .text_size(11.0)
+                            .text_color(p.ter);
+                    });
+                    ui.column().items_end().gap(8).children(|ui| {
+                        if action_button(
+                            ui,
+                            &p,
+                            if busy { "正在检查…" } else { "检查更新" },
+                            Some(IconName::Refresh),
+                            true,
+                        ) && !busy
+                        {
+                            let (tx, rx) = std::sync::mpsc::channel::<UpdateEvent>();
+                            self.update_rx = Some(rx);
+                            self.update_busy = true;
+                            self.update_status = "正在检查更新…".into();
+                            self.update_available = None;
+                            self.update_downloaded = None;
+                            self.update_progress = None;
+                            std::thread::spawn(move || {
+                                let _ = tx.send(UpdateEvent::Status("正在连接更新服务…".into()));
+                                match fetch_latest_release() {
+                                    Ok(rel) => {
+                                        if version_is_newer(&rel.version, env!("CARGO_PKG_VERSION")) {
+                                            let _ = tx.send(UpdateEvent::Available {
+                                                version: rel.version,
+                                                setup_url: rel.setup_url,
+                                                page_url: rel.page_url,
+                                                size: rel.size,
+                                            });
+                                        } else {
+                                            let _ = tx.send(UpdateEvent::UpToDate(
+                                                env!("CARGO_PKG_VERSION").to_string(),
+                                            ));
+                                        }
+                                    }
+                                    Err(e) => {
+                                        let _ = tx.send(UpdateEvent::Error(e));
+                                    }
+                                }
+                            });
+                        }
+                        let version_label = format!("版本 v{version}");
+                        if soft_button(ui, &p, &version_label, false) {
+                            let now = Instant::now();
+                            let fresh = self
+                                .debug_tap_at
+                                .map(|t| now.duration_since(t) <= Duration::from_secs(3))
+                                .unwrap_or(false);
+                            if !fresh {
+                                self.debug_taps = 0;
+                            }
+                            self.debug_tap_at = Some(now);
+                            self.debug_taps += 1;
+                            if self.debug_taps >= 5 {
+                                self.debug_taps = 0;
+                                self.debug_tap_at = None;
+                                let mut next = self.cfg.clone();
+                                next.debug_mode = !next.debug_mode;
+                                self.draft.debug_mode = next.debug_mode;
+                                match next.save() {
+                                    Ok(()) => {
+                                        self.cfg = next.clone();
+                                        if let Some(w) = &self.worker {
+                                            w.send(Cmd::UpdateConfig(next));
+                                        }
+                                        self.toast = Some(if self.cfg.debug_mode {
+                                            "调试模式已开启：日志与诊断将显示完整技术细节".into()
+                                        } else {
+                                            "调试模式已关闭：界面已恢复简洁模式".into()
+                                        });
+                                    }
+                                    Err(e) => self.toast = Some(format!("保存失败：{e}")),
+                                }
+                            } else if self.debug_taps >= 3 {
+                                self.toast = Some(format!(
+                                    "再连续点击 {} 次可切换调试模式",
+                                    5 - self.debug_taps
+                                ));
+                            }
+                        }
+                    });
+                });
+
+                // 更新状态
+                studio_panel(ui, &p, |ui| {
+                    section_heading(ui, &p, "软件更新", "从 GitHub Releases 获取最新正式版本");
+                    if status.is_empty() {
+                        ui.text("点击右上角「检查更新」，有新版本时可一键下载并安装升级。")
+                            .text_size(12.0)
+                            .text_color(p.muted)
+                            .mt(10);
+                    } else {
+                        let (fg, bg, dot) = if status.contains("失败") || status.contains("无法") || status.contains("不完整") || status.contains("中断") {
+                            let danger = ui.theme().danger;
+                            (danger, danger.alpha(0.12), danger)
+                        } else if status.contains("最新") {
+                            (p.green, p.green_soft, p.green)
+                        } else {
+                            (p.accent, p.accent_soft, p.accent)
+                        };
+                        ui.row().w_fill().items_center().gap(8).mt(10).children(|ui| {
+                            status_pill(ui, fg, bg, dot, &status);
+                        });
+                    }
+                    if let Some((got, total)) = progress {
+                        let text = if total > 0 {
+                            let pct = ((got as f64 / total as f64) * 100.0).min(100.0) as u32;
+                            format!(
+                                "已下载 {:.1} MB / {:.1} MB（{}%）",
+                                got as f64 / 1_048_576.0,
+                                total as f64 / 1_048_576.0,
+                                pct
+                            )
+                        } else {
+                            format!("已下载 {:.1} MB", got as f64 / 1_048_576.0)
+                        };
+                        ui.text(text)
+                            .text_size(11.5)
+                            .text_color(p.muted)
+                            .mt(8);
+                    }
+                    if let Some(pair) = downloaded.clone() {
+                        ui.row().w_fill().items_center().gap(8).mt(12).children(|ui| {
+                            if action_button(ui, &p, &format!("一键升级到 v{}", pair.1), Some(IconName::Zap), true) {
+                                match launch_installer_and_restart(&pair.0) {
+                                    Ok(()) => {
+                                        self.toast = Some("安装程序已启动，升级完成后会自动重新打开 CampusGuard".into());
+                                    }
+                                    Err(e) => self.toast = Some(e),
+                                }
+                            }
+                            ui.text("下载完成后点击一次即可静默安装并重启")
+                                .text_size(11.0)
+                                .text_color(p.ter);
+                        });
+                    } else if let Some(rel) = avail.clone() {
+                        ui.row().w_fill().items_center().gap(8).mt(12).children(|ui| {
+                            let label = if busy {
+                                "正在下载更新…".to_string()
+                            } else {
+                                format!("下载更新 v{}", rel.version)
+                            };
+                            if action_button(ui, &p, &label, Some(IconName::Zap), true) && !busy {
+                                let rx = spawn_update_download(
+                                    rel.version.clone(),
+                                    rel.setup_url.clone(),
+                                    rel.size,
+                                );
+                                self.update_rx = Some(rx);
+                                self.update_busy = true;
+                                self.update_status = "正在下载更新安装包…".into();
+                                self.update_progress = Some((0, rel.size));
+                            }
+                            if soft_button(ui, &p, "打开发布页", false) {
+                                open_url(&rel.page_url);
+                            }
+                            ui.text(format!("新版本 v{} 已发布", rel.version))
+                                .text_size(11.0)
+                                .text_color(p.ter);
+                        });
+                    }
+                });
+
+                // 应用信息
+                studio_panel(ui, &p, |ui| {
+                    section_heading(ui, &p, "应用信息", "本机安装与守护概况");
+                    ui.grid_cols(3).w_fill().gap(10).mt(12).children(|ui| {
+                        info_tile(ui, &p, "当前版本", &format!("v{version}"), true);
+                        info_tile(ui, &p, "当前学校", &school_short, false);
+                        info_tile(ui, &p, "运行状态", &snap.label, false);
+                        info_tile(
+                            ui,
+                            &p,
+                            "累计探测",
+                            &format!("{} 次", snap.checks),
+                            false,
+                        );
+                        info_tile(
+                            ui,
+                            &p,
+                            "自动重连",
+                            &format!("{} 次", snap.heals),
+                            false,
+                        );
+                        info_tile(
+                            ui,
+                            &p,
+                            "连续失败",
+                            &format!("{} 次", snap.failures),
+                            false,
+                        );
+                    });
+                    ui.row().w_fill().items_center().gap(8).mt(14).children(|ui| {
+                        if soft_button(ui, &p, "访问项目主页", false) {
+                            open_url("https://github.com/Alleyf/campus-guard");
+                        }
+                        if soft_button(ui, &p, "查看更新发布页", false) {
+                            open_url("https://github.com/Alleyf/campus-guard/releases");
+                        }
+                        ui.spacer();
+                        ui.text("MIT License · 本地守护，不上传账号与日志")
+                            .text_size(11.0)
+                            .text_color(p.ter);
+                    });
+                });
+
+                if debug {
+                    studio_panel(ui, &p, |ui| {
+                        section_heading(
+                            ui,
+                            &p,
+                            "调试模式",
+                            "已开启：显示完整技术日志、探测详情与诊断导出",
+                        );
+                        ui.text(format!("数据目录：{data_dir}"))
+                            .text_size(11.5)
+                            .text_color(p.muted)
+                            .mono()
+                            .mt(10);
+                        ui.text(format!(
+                            "探测详情：{} · 上次探测耗时 {} ms · 日志 {} 条",
+                            snap.detail, snap.last_probe_ms, snap.logs.len()
+                        ))
+                        .text_size(11.5)
+                        .text_color(p.muted)
+                        .mt(6);
+                        ui.row().w_fill().items_center().gap(8).mt(12).children(|ui| {
+                            if soft_button(ui, &p, "关闭调试模式", true) {
+                                let mut next = self.cfg.clone();
+                                next.debug_mode = false;
+                                self.draft.debug_mode = false;
+                                match next.save() {
+                                    Ok(()) => {
+                                        self.cfg = next.clone();
+                                        if let Some(w) = &self.worker {
+                                            w.send(Cmd::UpdateConfig(next));
+                                        }
+                                        self.toast = Some("调试模式已关闭".into());
+                                    }
+                                    Err(e) => self.toast = Some(format!("保存失败：{e}")),
+                                }
+                            }
+                            if soft_button(ui, &p, "打开数据目录", false) {
+                                let _ = std::process::Command::new("explorer")
+                                    .arg(config::data_dir())
+                                    .spawn();
+                            }
+                        });
+                    });
+                }
+            });
+        });
+    }
+
     /// v1.4.0：健康度统计与日报 / 周报卡片，支持复制图片、分享文案与脱敏诊断包
     fn reports(&mut self, ui: &mut Ui<'_>, _snap: &Snapshot) {
         let today = state::today_key();
@@ -3480,7 +4176,7 @@ impl GuardApp {
                         _ => self.toast = Some("保存卡片失败".into()),
                     }
                 }
-                if soft_button(ui, &p, "导出脱敏诊断包", false) {
+                if self.cfg.debug_mode && soft_button(ui, &p, "导出脱敏诊断包", false) {
                     let st = state::PersistedState::load();
                     let events = history::History::load().events;
                     let text = diagnostics::build_bundle(
@@ -3590,8 +4286,18 @@ impl GuardApp {
     }
 
     fn logs(&mut self, ui: &mut Ui<'_>, snap: &Snapshot) {
+        let visible_logs = diagnostics::public_logs(&snap.logs, self.cfg.debug_mode);
         let p = Palette::of(&ui.theme());
-        page_heading(ui, &p, "运行日志", "最近运行事件、探测细节与即时操作");
+        page_heading(
+            ui,
+            &p,
+            if self.cfg.debug_mode { "调试日志" } else { "运行日志" },
+            if self.cfg.debug_mode {
+                "调试模式已开启：展示完整技术日志与诊断细节"
+            } else {
+                "最近守护动态与关键事件"
+            },
+        );
         ui.column().w_fill().h_fill().px(28).pt(16).pb(20).children(|ui| {
             ui.row().w_fill().items_center().gap(8).mb(12).children(|ui| {
                 status_pill(
@@ -3599,7 +4305,7 @@ impl GuardApp {
                     p.green,
                     p.green_soft,
                     p.green,
-                    &format!("实时记录 · {} 条", snap.logs.len()),
+                    &format!("实时记录 · {} 条", visible_logs.len()),
                 );
                 ui.text(format_args!("最多保留 {} 条", self.cfg.log_limit))
                     .text_size(11.5)
@@ -3616,7 +4322,7 @@ impl GuardApp {
                     }
                 }
             });
-            let text = snap.logs.join("\n");
+            let text = visible_logs.join("\n");
             ui.container(
                 Style::column()
                     .w_fill()
@@ -3650,7 +4356,7 @@ impl GuardApp {
                         .text_color(p.console_sub)
                         .ml(6);
                     ui.spacer();
-                    ui.text(format!("UTF-8 · {} 行", snap.logs.len()))
+                    ui.text(format!("UTF-8 · {} 行", visible_logs.len()))
                         .text_size(10.5)
                         .mono()
                         .text_color(Color::hex(0xFFFFFF).alpha(0.45));
@@ -3732,6 +4438,7 @@ fn tab_from_arg(args: &[String], fallback: Tab) -> Tab {
         Some("history") => Tab::History,
         Some("settings") => Tab::Settings,
         Some("logs") => Tab::Logs,
+        Some("about") => Tab::About,
         _ => fallback,
     }
 }
@@ -3744,6 +4451,7 @@ fn default_tab(ui: &UiState) -> Tab {
         "history" => Tab::History,
         "settings" => Tab::Settings,
         "logs" => Tab::Logs,
+        "about" => Tab::About,
         _ => Tab::Overview,
     }
 }
@@ -4056,4 +4764,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = GuardApp::new(instance, cfg, minimized, tab_from_arg(&args, default_tab));
     cpui::run_in_background(app.options(), app)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semver_comparison_handles_v_prefix_and_lengths() {
+        assert!(version_is_newer("v1.6.6", "1.6.5"));
+        assert!(version_is_newer("1.6.10", "1.6.9"));
+        assert!(version_is_newer("1.7", "1.6.9"));
+        assert!(!version_is_newer("1.6.6", "1.6.6"));
+        assert!(!version_is_newer("1.6.5", "1.6.6"));
+        assert!(!version_is_newer("", "1.6.6"));
+    }
+
+    #[test]
+    fn live_update_probe_handles_api_rate_limit() {
+        if std::env::var("CG_LIVE_UPDATE_TEST").ok().as_deref() != Some("1") {
+            return;
+        }
+        let rel = fetch_latest_release().expect("update probe should fall back to github redirect");
+        assert!(!rel.version.is_empty(), "version empty");
+        assert!(rel.setup_url.contains("Setup.exe"), "{}", rel.setup_url);
+    }
 }

@@ -38,6 +38,168 @@ struct SamSession {
 static SESSION: Mutex<Option<SamSession>> = Mutex::new(None);
 /// 最近一次会话校验成功记录（配置指纹, UTC 秒），用于跨进程持久化同步时间
 static LAST_VERIFIED: Mutex<Option<(String, u64)>> = Mutex::new(None);
+
+/// 自动设备查询的熔断与指数退避状态：未登录自助服务时避免每次定时刷新都请求并累计报错日志。
+const AUTO_MAX_FAILURES: u32 = 5;
+const AUTO_BACKOFF_BASE_SECS: u64 = 45;
+const AUTO_BACKOFF_MAX_SECS: u64 = 900;
+
+#[derive(Clone)]
+struct AutoFetchState {
+    fp: String,
+    failures: u32,
+    next_at: Option<Instant>,
+    stopped: bool,
+}
+
+static AUTO_FETCH: Mutex<Option<AutoFetchState>> = Mutex::new(None);
+
+/// 自动设备查询失败/被熔断时的结果；`suppressed` 表示本次不应向用户写新日志。
+#[derive(Clone, Debug)]
+pub struct AutoFetchError {
+    pub message: String,
+    pub suppressed: bool,
+    pub stopped: bool,
+    pub retry_in_sec: u64,
+}
+
+fn auto_fingerprint(cfg: &Config) -> String {
+    format!(
+        "{}|{}|{}|{}|{}",
+        self_base(cfg),
+        cfg.username.trim(),
+        cfg.self_service_username.trim(),
+        cfg.self_service_password.trim(),
+        cfg.self_service_cookie.trim(),
+    )
+}
+
+fn auto_backoff_secs(failures: u32) -> u64 {
+    let exp = failures.saturating_sub(1).min(6);
+    AUTO_BACKOFF_BASE_SECS
+        .saturating_mul(1u64 << exp)
+        .min(AUTO_BACKOFF_MAX_SECS)
+}
+
+fn auto_reset_for(fp: &str) {
+    if let Ok(mut g) = AUTO_FETCH.lock() {
+        if let Some(st) = g.as_ref() {
+            if st.fp != fp {
+                *g = None;
+            }
+        }
+    }
+}
+
+/// 配置变更、手动登录或成功同步后清除熔断计数。
+pub fn reset_auto_fetch() {
+    if let Ok(mut g) = AUTO_FETCH.lock() {
+        *g = None;
+    }
+}
+
+/// 当前自动设备查询是否处于指数退避或熔断（供界面展示友好说明）。
+pub fn auto_fetch_status(cfg: &Config) -> Option<(u64, u32, bool)> {
+    let fp = auto_fingerprint(cfg);
+    let g = AUTO_FETCH.lock().ok()?;
+    let st = g.as_ref()?;
+    if st.fp != fp {
+        return None;
+    }
+    let retry = st
+        .next_at
+        .map(|t| t.saturating_duration_since(Instant::now()).as_secs().max(1))
+        .unwrap_or(0);
+    Some((retry, st.failures, st.stopped))
+}
+
+/// 带熔断与指数退避的设备查询：自动刷新连续失败 5 次后停止自动探测；
+/// 手动刷新不受熔断限制（成功或配置变化后自动恢复）。网络探测与门户保活完全不受此状态影响。
+pub fn fetch_devices_auto(cfg: &Config, manual: bool) -> Result<Vec<OnlineDevice>, AutoFetchError> {
+    let fp = auto_fingerprint(cfg);
+    if manual {
+        reset_auto_fetch();
+    } else {
+        auto_reset_for(&fp);
+    }
+    if !manual {
+        if let Ok(g) = AUTO_FETCH.lock() {
+            if let Some(st) = g.as_ref() {
+                if st.fp == fp {
+                    if st.stopped {
+                        return Err(AutoFetchError {
+                            message: "自助服务暂未登录，已暂停自动查询；需要时可手动刷新".into(),
+                            suppressed: true,
+                            stopped: true,
+                            retry_in_sec: 0,
+                        });
+                    }
+                    if let Some(next) = st.next_at {
+                        let now = Instant::now();
+                        if now < next {
+                            return Err(AutoFetchError {
+                                message: String::new(),
+                                suppressed: true,
+                                stopped: false,
+                                retry_in_sec: next.duration_since(now).as_secs().max(1),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    match fetch_devices(cfg) {
+        Ok(list) => {
+            reset_auto_fetch();
+            Ok(list)
+        }
+        Err(e) => {
+            let mut failures = 1u32;
+            if let Ok(mut g) = AUTO_FETCH.lock() {
+                if let Some(st) = g.as_mut() {
+                    if st.fp == fp {
+                        failures = st.failures.saturating_add(1);
+                    }
+                }
+                let stopped = failures >= AUTO_MAX_FAILURES;
+                let retry = if stopped { 0 } else { auto_backoff_secs(failures) };
+                *g = Some(AutoFetchState {
+                    fp: fp.clone(),
+                    failures,
+                    next_at: if stopped {
+                        None
+                    } else {
+                        Some(Instant::now() + Duration::from_secs(retry))
+                    },
+                    stopped,
+                });
+                let suppressed = if manual {
+                    failures > 1
+                } else {
+                    failures > 1 && !stopped
+                };
+                let message = if stopped {
+                    format!("自助服务暂不可用（{e}）；已暂停自动查询，需要时可手动刷新")
+                } else {
+                    e.clone()
+                };
+                return Err(AutoFetchError {
+                    message,
+                    suppressed,
+                    stopped,
+                    retry_in_sec: retry,
+                });
+            }
+            Err(AutoFetchError {
+                message: e,
+                suppressed: false,
+                stopped: false,
+                retry_in_sec: AUTO_BACKOFF_BASE_SECS,
+            })
+        }
+    }
+}
 /// 最近一次 Cookie 校验失败原因（配置指纹, 原因），仅会话过期/未登录时写入
 static LAST_COOKIE_ERROR: Mutex<Option<(String, String)>> = Mutex::new(None);
 /// 从门户 `getOnlineUserInfo` 的 selfUrl 学到的自助服务内网 origin（如 `http://192.168.240.27:8080`）。
@@ -2031,5 +2193,16 @@ mod tests {
         assert!(cfg.self_service_session_expired);
         assert_eq!(session_state(&cfg).status, "expired");
         clear_session();
+    }
+
+    #[test]
+    fn auto_backoff_is_exponential_and_capped() {
+        assert_eq!(auto_backoff_secs(1), 45);
+        assert_eq!(auto_backoff_secs(2), 90);
+        assert_eq!(auto_backoff_secs(3), 180);
+        assert_eq!(auto_backoff_secs(4), 360);
+        assert_eq!(auto_backoff_secs(5), 720);
+        assert_eq!(auto_backoff_secs(20), AUTO_BACKOFF_MAX_SECS);
+        assert_eq!(AUTO_MAX_FAILURES, 5);
     }
 }

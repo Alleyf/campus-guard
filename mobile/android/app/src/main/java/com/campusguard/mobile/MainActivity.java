@@ -78,6 +78,7 @@ public class MainActivity extends Activity {
     private static final int TAB_LOGS = 4;
     private static final int TAB_ABOUT = 5;
     private static final int TAB_REPORTS = 6;
+    private static final int TAB_MORE = 7;
 
     private static final String RELEASE_URL = "https://github.com/Alleyf/campus-guard/releases";
     private static final String LATEST_API = "https://api.github.com/repos/Alleyf/campus-guard/releases/latest";
@@ -166,6 +167,8 @@ public class MainActivity extends Activity {
     private String lastDeviceSync = "";
     private String lastImportError = "";
     private boolean autoDeviceLoadTried = false;
+    private int debugTapCount = 0;
+    private long debugTapAt = 0L;
 
     // 总览页动态统计与倒计时
     private static final int OVERVIEW_TICK_MS = 1000;
@@ -572,6 +575,7 @@ public class MainActivity extends Activity {
             case TAB_LOGS: return "运行日志";
             case TAB_ABOUT: return "关于";
             case TAB_REPORTS: return "守护报告";
+            case TAB_MORE: return "更多功能";
             default: return "总览";
         }
     }
@@ -654,18 +658,20 @@ public class MainActivity extends Activity {
 
     private void renderNav() {
         navHost.removeAllViews();
+        // 底部导航只保留 4 个高频一级入口；自助服务、守护报告、运行日志与关于收进「更多」，
+        // 避免 7 个入口在窄屏上挤压和误触。
         int[] icons = {R.drawable.ic_home, R.drawable.ic_devices, R.drawable.ic_lock,
-                R.drawable.ic_shield, R.drawable.ic_doc, R.drawable.ic_info, R.drawable.ic_share};
-        String[] labels = {"总览", "设备", "门户", "自助", "日志", "关于", "报告"};
+                R.drawable.ic_more};
+        String[] labels = {"总览", "设备", "门户", "更多"};
         for (int i = 0; i < labels.length; i++) {
             final int idx = i;
-            boolean active = i == tab;
+            boolean active = idx < 3 ? tab == idx : tab >= TAB_SERVICE;
             LinearLayout item = new LinearLayout(this);
             item.setOrientation(LinearLayout.VERTICAL);
             item.setGravity(Gravity.CENTER_HORIZONTAL);
             item.setContentDescription(labels[i]);
             item.setBackground(ripple(roundRect(Color.TRANSPARENT, 14, 0, 0), rippleTint()));
-            item.setOnClickListener(v -> switchTab(idx));
+            item.setOnClickListener(v -> switchTab(idx == 3 ? TAB_MORE : idx));
 
             FrameLayout pill = new FrameLayout(this);
             pill.setBackground(roundRect(active ? C_SECONDARY_CONTAINER : Color.TRANSPARENT, 14, 0, 0));
@@ -701,6 +707,7 @@ public class MainActivity extends Activity {
             case TAB_LOGS: buildLogs(); break;
             case TAB_ABOUT: buildAbout(); break;
             case TAB_REPORTS: buildReports(); break;
+            case TAB_MORE: buildMore(); break;
             default: buildOverview(); break;
         }
         contentScroll.post(() -> contentScroll.scrollTo(0, keep));
@@ -2362,9 +2369,12 @@ public class MainActivity extends Activity {
 
     private void buildLogs() {
         List<LogEntry> all = logEntries(Math.max(100, config().optInt("log_limit", 400)));
-        contentHost.addView(pageHero(R.drawable.ic_doc, "ACTIVITY · 运行轨迹",
-                "守护日志",
-                "每一次探测、自愈与设备同步都会留在这里；按状态筛选或搜索关键词回看历史。"),
+        contentHost.addView(pageHero(R.drawable.ic_doc,
+                isDebugMode() ? "DEBUG · 调试模式" : "ACTIVITY · 运行轨迹",
+                isDebugMode() ? "调试日志" : "守护日志",
+                isDebugMode()
+                        ? "调试模式已开启：展示完整技术日志、探测细节与诊断信息。"
+                        : "每一次探测、自愈与设备同步都会留在这里；按状态筛选或搜索关键词回看历史。"),
                 new LinearLayout.LayoutParams(MATCH, WRAP));
 
         String[] fLabels = {"全部", "正常", "成功", "提醒", "异常"};
@@ -2522,7 +2532,13 @@ public class MainActivity extends Activity {
 
     private void loadDevices(boolean silent) {
         if (!silent) toast("正在同步在线设备…");
-        runAsync(p -> Core.call("devices"), "{}", resp -> {
+        String payload;
+        try {
+            payload = new JSONObject().put("manual", !silent).toString();
+        } catch (Exception e) {
+            payload = "{}";
+        }
+        runAsync(p -> Core.call("devices"), payload, resp -> {
             if (resp.optBoolean("ok")) {
                 JSONObject data = resp.optJSONObject("data");
                 devices = data != null ? data : new JSONObject();
@@ -3213,6 +3229,77 @@ public class MainActivity extends Activity {
         });
     }
 
+    private boolean isDebugMode() {
+        return config().optBoolean("debug_mode", false);
+    }
+
+    private void setDebugMode(boolean enabled) {
+        JSONObject cfg = config();
+        if (cfg.length() == 0) {
+            toast("尚未加载配置，请稍后再试");
+            return;
+        }
+        try {
+            JSONObject next = new JSONObject(cfg.toString());
+            next.put("debug_mode", enabled);
+            runAsync(p -> Core.call("save_config", p), next.toString(), resp -> {
+                if (resp.optBoolean("ok")) {
+                    applySnapshot(resp.optJSONObject("data"));
+                    toast(enabled ? "调试模式已开启：日志将显示完整技术细节" : "调试模式已关闭");
+                    renderAll();
+                } else {
+                    toastError(resp);
+                }
+            });
+        } catch (Exception e) {
+            toast("切换调试模式失败");
+        }
+    }
+
+    private void buildMore() {
+        contentHost.addView(pageHero(R.drawable.ic_more, "MORE · 更多功能",
+                "全部工具",
+                "把低频入口收进这里，底部导航保持简洁；常用操作仍然一触即达。"),
+                new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        contentHost.addView(sectionTitle("服务与管理", "4 个入口"));
+        LinearLayout hub = card(22, 0);
+        View service = promiseRow(R.drawable.ic_shield, C_PRIMARY, "自助服务",
+                "统一身份认证登录、在线设备改名与强制下线");
+        service.setBackground(ripple(roundRect(C_CARD, 18, 0, 0), rippleTint()));
+        service.setOnClickListener(v -> switchTab(TAB_SERVICE));
+        hub.addView(service);
+        hub.addView(dividerRow());
+        View reports = promiseRow(R.drawable.ic_share, C_PRIMARY, "守护报告",
+                "日报与周报、守护评分和历史趋势");
+        reports.setBackground(ripple(roundRect(C_CARD, 18, 0, 0), rippleTint()));
+        reports.setOnClickListener(v -> switchTab(TAB_REPORTS));
+        hub.addView(reports);
+        hub.addView(dividerRow());
+        View logs = promiseRow(R.drawable.ic_doc, C_PRIMARY, "运行日志",
+                "回看最近的探测、自愈与操作记录");
+        logs.setBackground(ripple(roundRect(C_CARD, 18, 0, 0), rippleTint()));
+        logs.setOnClickListener(v -> switchTab(TAB_LOGS));
+        hub.addView(logs);
+        hub.addView(dividerRow());
+        View about = promiseRow(R.drawable.ic_info, C_PRIMARY, "关于与更新",
+                "版本信息、检查更新与作者故事");
+        about.setBackground(ripple(roundRect(C_CARD, 18, 0, 0), rippleTint()));
+        about.setOnClickListener(v -> switchTab(TAB_ABOUT));
+        hub.addView(about);
+        contentHost.addView(hub, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        if (isDebugMode()) {
+            contentHost.addView(sectionTitle("调试模式", "已开启"));
+            LinearLayout dbg = card(22, 18);
+            TextView d = tv("当前展示完整技术日志与诊断细节；可在「关于与更新」连续点击版本号 5 次关闭。",
+                    13f, C_ON_SURFACE_VARIANT, false);
+            d.setLineSpacing(dp(3), 1f);
+            dbg.addView(d);
+            contentHost.addView(dbg, new LinearLayout.LayoutParams(MATCH, WRAP));
+        }
+    }
+
     private void buildAbout() {
         String version = appVersionName();
 
@@ -3257,8 +3344,22 @@ public class MainActivity extends Activity {
         verRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView verLabel = tv("SELF-HEALING CAMPUS NETWORK", 11.5f, Color.argb(185, 185, 244, 250), false);
         verRow.addView(verLabel, new LinearLayout.LayoutParams(0, WRAP, 1f));
-        verRow.addView(statusPill("版本 " + (version.isEmpty() ? "—" : "v" + version),
-                Color.argb(44, 255, 255, 255), C_ON_CONSOLE));
+        TextView verPill = statusPill("版本 " + (version.isEmpty() ? "—" : "v" + version),
+                Color.argb(44, 255, 255, 255), C_ON_CONSOLE);
+        verPill.setContentDescription("版本号，连续点击可切换调试模式");
+        verPill.setOnClickListener(v -> {
+            long now = SystemClock.elapsedRealtime();
+            if (now - debugTapAt > 3000L) debugTapCount = 0;
+            debugTapAt = now;
+            debugTapCount++;
+            if (debugTapCount >= 5) {
+                debugTapCount = 0;
+                setDebugMode(!isDebugMode());
+            } else if (debugTapCount >= 3) {
+                toast("再连续点击 " + (5 - debugTapCount) + " 次可切换调试模式");
+            }
+        });
+        verRow.addView(verPill);
         LinearLayout.LayoutParams vrp = new LinearLayout.LayoutParams(MATCH, WRAP);
         vrp.topMargin = dp(14);
         hero.addView(verRow, vrp);

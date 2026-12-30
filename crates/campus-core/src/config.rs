@@ -69,6 +69,9 @@ pub struct Config {
     pub device_refresh_sec: u64,
     pub log_limit: usize,
     pub appearance: u8,
+    /// 调试模式：默认关闭，隐藏技术日志与诊断细节；在关于 / 设置版本号深层入口连点开启
+    #[serde(default)]
+    pub debug_mode: bool,
     pub reduce_motion: bool,
     /// 勿扰时段：暂停自动探测/自愈与通知，手动操作不受影响
     #[serde(default)]
@@ -152,6 +155,7 @@ impl Default for Config {
             device_refresh_sec: 120,
             log_limit: 400,
             appearance: 0,
+            debug_mode: false,
             reduce_motion: true,
             quiet_enabled: false,
             quiet_start_hour: default_quiet_start(),

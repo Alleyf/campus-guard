@@ -38,6 +38,116 @@ fn redact_emails(s: &str) -> String {
     out
 }
 
+/// 判断一条运行日志是否包含普通用户难以理解的底层技术细节（HTTP 状态、queryString、ifindex 等）。
+/// 默认界面不展示这些行，开启调试模式后再完整呈现。
+pub fn is_technical_log(line: &str) -> bool {
+    let l = line.to_lowercase();
+    const MARKERS: &[&str] = &[
+        "诊断",
+        "querystring",
+        "userindex",
+        "ifindex",
+        "http ",
+        "→http",
+        "location=",
+        "参数=[",
+        "本机ip=",
+        "cookie",
+        "jsessionid",
+        "cas ",
+        "cas ",
+        " cas",
+        "selfurl",
+        "socket",
+        "dns",
+        "302",
+        "401",
+        "404",
+        "500",
+        "json",
+        "解析失败",
+        "响应头",
+        "空响应",
+        "读取超时",
+        "候选[",
+        "mab",
+        "无感认证绑定",
+        "bound",
+        "wlan",
+        "ip:",
+    ];
+    MARKERS.iter().any(|m| l.contains(m))
+}
+
+/// 面向普通用户过滤日志；调试模式返回完整原始日志。
+pub fn public_logs(logs: &[String], debug: bool) -> Vec<String> {
+    if debug {
+        return logs.to_vec();
+    }
+    logs.iter()
+        .filter(|line| !is_technical_log(line))
+        .cloned()
+        .collect()
+}
+
+/// 把底层探测详情转换为普通用户能理解的说明；调试模式保留原文。
+pub fn public_detail(detail: &str, debug: bool) -> String {
+    if debug {
+        return detail.to_string();
+    }
+    let d = detail.trim();
+    if d.is_empty() {
+        return String::new();
+    }
+    let lower = d.to_lowercase();
+    if lower.contains("http")
+        || lower.contains("dns")
+        || lower.contains("链路")
+        || lower.contains("不可达")
+        || lower.contains("超时")
+        || lower.contains("失败")
+        || lower.contains("空响应")
+        || lower.contains("参数")
+    {
+        return "网络暂时不可用，正在持续监测".into();
+    }
+    detail.to_string()
+}
+
+/// 将核心返回的技术性失败说明转成简洁的用户提示；调试模式保留原文。
+pub fn public_message(msg: &str, debug: bool) -> String {
+    if debug {
+        return msg.to_string();
+    }
+    let m = msg.trim();
+    if m.is_empty() {
+        return String::new();
+    }
+    let lower = m.to_lowercase();
+    let technical = lower.contains("querystring")
+        || lower.contains("userindex")
+        || lower.contains("http")
+        || lower.contains("ifindex")
+        || lower.contains("cookie")
+        || lower.contains("jsessionid")
+        || lower.contains("诊断")
+        || lower.contains("本机ip")
+        || lower.contains("候选")
+        || lower.contains("接口")
+        || lower.contains("socket")
+        || lower.contains("json");
+    if !technical {
+        return m.to_string();
+    }
+    if lower.contains("querystring") || lower.contains("认证参数") {
+        "暂时未能刷新门户会话，请稍后重试".into()
+    } else if lower.contains("下发") || lower.contains("门户") {
+        "校园网门户暂时没有返回会话信息，请稍后重试".into()
+    } else {
+        "操作未完成，请稍后重试；如持续失败可前往「关于」开启调试模式查看详情".into()
+    }
+}
+
 pub fn redact_text(text: &str) -> String {
     let base = redact_emails(&redact_log(text));
     let bytes = base.as_bytes();
@@ -229,5 +339,32 @@ mod tests {
         assert!(txt.contains("被其他设备挤掉"));
         assert!(!txt.contains("机密证据"));
         assert!(!txt.contains("10.2.3.4"));
+    }
+
+    #[test]
+    fn public_logs_hide_technical_lines_unless_debug() {
+        let logs = vec![
+            "[10:00:00] 手动重连成功：认证成功".to_string(),
+            "[10:00:01] 门户会话诊断：HTTP 302 Location=http://x".to_string(),
+            "[10:00:02] 自动探测失败：DNS 解析失败".to_string(),
+            "[10:00:03] 自助服务设备同步失败：queryString 为空".to_string(),
+        ];
+        let pub_logs = public_logs(&logs, false);
+        assert_eq!(pub_logs.len(), 1);
+        assert!(pub_logs[0].contains("手动重连成功"));
+        assert_eq!(public_logs(&logs, true).len(), 4);
+    }
+
+    #[test]
+    fn public_message_hides_technical_words_unless_debug() {
+        let raw = "未获取到认证参数 queryString";
+        let shown = public_message(raw, false);
+        assert!(!shown.contains("queryString"));
+        assert!(shown.contains("刷新门户会话"));
+        assert_eq!(public_message(raw, true), raw);
+        assert_eq!(
+            public_detail("探测失败：HTTP 500", false),
+            "网络暂时不可用，正在持续监测"
+        );
     }
 }

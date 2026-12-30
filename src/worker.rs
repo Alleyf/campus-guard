@@ -1,3 +1,4 @@
+use campus_core::diagnostics;
 use crate::config::Config;
 use crate::history::{now_epoch, Cause, DisconnectEvent, History};
 use crate::net::{self, AccountInfo, EvictionSignal, NetStatus};
@@ -349,7 +350,8 @@ impl Guard {
 
     /// 从自助服务系统同步同账号在线设备清单（失败自动冷却，避免账号锁定）
     fn maybe_refresh_devices(&mut self, manual: bool) {
-        if self.cfg.self_service_cookie.trim().is_empty()
+        if !manual
+            && self.cfg.self_service_cookie.trim().is_empty()
             && self.cfg.self_service_password.trim().is_empty()
         {
             return;
@@ -376,7 +378,7 @@ impl Guard {
             return;
         }
         self.last_device_refresh = Some(Instant::now());
-        let fetched = selfservice::fetch_devices(&self.cfg);
+        let fetched = selfservice::fetch_devices_auto(&self.cfg, manual);
         selfservice::sync_session_meta(&mut self.cfg);
         match fetched {
             Ok(devs) => {
@@ -399,10 +401,15 @@ impl Guard {
                 self.wake();
             }
             Err(err) => {
+                let friendly = diagnostics::public_message(&err.message, self.cfg.debug_mode);
                 if let Ok(mut s) = self.snap.write() {
-                    s.devices.error = err.clone();
+                    if !err.suppressed && !friendly.is_empty() {
+                        s.devices.error = friendly.clone();
+                    }
                 }
-                self.log(format!("自助服务设备同步失败：{err}"));
+                if !err.suppressed && !friendly.is_empty() {
+                    self.log(friendly);
+                }
                 self.wake();
             }
         }
@@ -1160,6 +1167,7 @@ impl Guard {
                     match selfservice::import_cookie(&mut cfg, &raw) {
                         Ok(count) => {
                             self.cfg = cfg;
+                            selfservice::reset_auto_fetch();
                             self.last_device_refresh = None;
                             self.log(format!("已导入浏览器自助服务会话，当前 {} 台在线设备", count));
                             self.maybe_refresh_devices(true);

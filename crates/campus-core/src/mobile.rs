@@ -513,10 +513,20 @@ impl MobileCore {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
+        let shown_detail = if self.cfg.debug_mode {
+            self.last_net.1.clone()
+        } else {
+            match status {
+                "online" => String::new(),
+                "portal" => "检测到校园网认证页面，正在等待完成认证".into(),
+                "linkdown" => diagnostics::public_detail(&self.last_net.1, false),
+                _ => "正在确认网络状态".into(),
+            }
+        };
         json!({
             "status": status,
             "status_label": label,
-            "detail": self.last_net.1,
+            "detail": shown_detail,
             "session_status": session_status,
             "session_label": session_label,
             "portal_session_detached": detached,
@@ -538,8 +548,11 @@ impl MobileCore {
                 "last_auth": self.state.last_auth,
                 "uptime_sec": uptime_sec,
                 "paused": auto_paused,
-                "logs": self.state.logs,
+                "logs": diagnostics::public_logs(&self.state.logs, self.cfg.debug_mode),
+                "debug_logs": self.state.logs,
             },
+            "debug_logs": self.state.logs,
+            "debug_mode": self.cfg.debug_mode,
             "schools": schools::load_all(),
             "cooldown_remaining_sec": selfservice::cooldown_remaining(),
             "selfservice_session": selfservice::session_state(&self.cfg),
@@ -557,14 +570,8 @@ impl MobileCore {
     /// 不套用自动守护的失败次数上限与勿扰暂停，但保留防封认证频控。
     fn do_reconnect(&mut self) -> Value {
         self.log("手动触发立即重连");
-        if self.network_wifi == Some(false) {
-            let action = "当前未连接 Wi‑Fi（移动端仅支持 Wi‑Fi），请先连接校园网".to_string();
-            self.log(action.clone());
-            let mut out = self.snapshot_json();
-            out["action"] = Value::String(action);
-            out["auth_ok"] = Value::Bool(false);
-            return out;
-        }
+        // 不再仅凭原生层上报的 Wi‑Fi 标记提前拒绝：VPN / 无感认证 / NWPath 延迟都可能让
+        // 上报短暂为 false，而物理 Wi‑Fi 实际可用。先探测；确实不可达且未连 Wi‑Fi 时再提示。
         let (net_status, mut qs, detail) = net::probe(&self.cfg);
         self.state.checks += 1;
         self.state.record_check(net_status == NetStatus::Online);
@@ -575,8 +582,12 @@ impl MobileCore {
         match net_status {
             NetStatus::LinkDown => {
                 self.set_net(&NetStatus::LinkDown, &detail);
-                action = format!("链路不可达，无法立即重连：{detail}。请检查校园 Wi‑Fi 连接");
-                self.log(action.clone());
+                action = if self.network_wifi == Some(false) {
+                    "当前未连接 Wi‑Fi（移动端仅支持 Wi‑Fi），请先连接校园网".to_string()
+                } else {
+                    "当前网络不可用，请确认已连接校园网后重试".to_string()
+                };
+                self.log(format!("{action}（{detail}）"));
             }
             NetStatus::Portal | NetStatus::Online => {
                 self.set_net(&net_status, &detail);
@@ -597,22 +608,49 @@ impl MobileCore {
                                 }
                                 qs = fetched;
                             }
-                            match net::login(&self.cfg, &qs) {
-                                Ok(msg) => {
-                                    self.portal_detached = false;
-                                    auth_ok = true;
-                                    self.refresh_after_login(&msg);
-                                    self.log("手动重连成功：认证成功");
-                                    action = "手动重连成功：认证成功".into();
+                            // 已在线时网关通常不再拦截下发 queryString。此时先通过门户成功页 /
+                            // 已保存 userIndex 刷新当前会话并取回账号信息，保证各端重复重连都能成功。
+                            if net_status == NetStatus::Online && qs.is_empty() {
+                                match self.refresh_online_account(2) {
+                                    Ok(note) => {
+                                        self.portal_detached = false;
+                                        auth_ok = true;
+                                        self.log(format!("手动重连成功：{note}"));
+                                        action = "手动重连成功：已刷新会话".into();
+                                    }
+                                    Err(e) => {
+                                        self.log(format!("手动重连未能刷新会话：{e}"));
+                                        action = format!(
+                                            "当前已在线，但{}",
+                                            diagnostics::public_message(
+                                                &format!("获取用户信息失败：{e}"),
+                                                self.cfg.debug_mode,
+                                            )
+                                        );
+                                    }
                                 }
-                                Err(e) => {
-                                    self.state.failures = self.state.failures.saturating_add(1);
-                                    self.state.record_failure();
-                                    let text = net::auth_failure_text(&e);
-                                    action = format!("手动重连失败：{text}");
-                                    self.log(action.clone());
-                                    if self.state.failures >= self.cfg.max_failures {
-                                        self.log("连续认证失败已达上限，自动重试已暂停");
+                            } else {
+                                match net::login(&self.cfg, &qs) {
+                                    Ok(msg) => {
+                                        self.portal_detached = false;
+                                        auth_ok = true;
+                                        self.refresh_after_login(&msg);
+                                        self.log("手动重连成功：认证成功");
+                                        action = "手动重连成功：认证成功".into();
+                                    }
+                                    Err(e) => {
+                                        self.state.failures =
+                                            self.state.failures.saturating_add(1);
+                                        self.state.record_failure();
+                                        let text = net::auth_failure_text(&e);
+                                        self.log(format!("手动重连失败：{text}"));
+                                        action = format!(
+                                            "手动重连失败：{}",
+                                            diagnostics::public_message(&text, self.cfg.debug_mode)
+                                        );
+                                        if self.state.failures >= self.cfg.max_failures {
+                                            self.log("连续认证失败已达上限，自动重试已暂停");
+                                        }
                                     }
                                 }
                             }
@@ -1093,7 +1131,8 @@ impl MobileCore {
         (out, current)
     }
 
-    fn do_devices(&mut self) -> Result<Value, String> {
+    fn do_devices(&mut self, payload: &Value) -> Result<Value, String> {
+        let manual = payload.get("manual").and_then(|v| v.as_bool()).unwrap_or(false);
         // 门户 getOnlineUserInfo 会随着会话直接下发当前设备 + mabInfo 无感认证设备清单，
         // 因此即使未登录自助服务也能立即展示真实设备，绝不伪造数据。
         // 已确认处于无门户网页会话状态时不再反复请求门户（省电、减少无效网络请求），
@@ -1108,7 +1147,7 @@ impl MobileCore {
         let norm = |s: &str| -> String {
             s.chars().filter(|c| !matches!(c, ':' | '-')).collect::<String>().to_uppercase()
         };
-        match selfservice::fetch_devices(&self.cfg) {
+        match selfservice::fetch_devices_auto(&self.cfg, manual) {
             Ok(list) => {
                 let mut merged = list;
                 let existing: std::collections::HashSet<String> =
@@ -1129,19 +1168,29 @@ impl MobileCore {
             }
             Err(e) => {
                 if portal.is_empty() {
-                    let suffix = if self.portal_detached {
-                        "；当前无门户网页会话，请先用统一身份认证登录自助服务并取消本机无感认证"
-                    } else {
-                        "；门户也未返回已登录设备，请确认已连接校园网并完成认证"
-                    };
-                    return Err(format!("{e}{suffix}"));
+                    if e.suppressed || e.message.is_empty() {
+                        return Ok(json!({
+                            "devices": [],
+                            "source": "portal",
+                            "hint": "自助服务暂未连接；需要时可手动刷新设备列表",
+                            "local_ip": self.local_ip,
+                            "current_device": "",
+                        }));
+                    }
+                    let msg = diagnostics::public_message(&e.message, self.cfg.debug_mode);
+                    return Err(msg);
                 }
                 let count = portal.len();
                 let (devices, current_device) = self.annotate_devices(portal);
+                let hint = if self.cfg.debug_mode && !e.message.is_empty() {
+                    format!("免登录读取门户已登记 {count} 台设备；{}", e.message)
+                } else {
+                    format!("已读取门户登记的 {count} 台设备；登录自助服务后可管理设备")
+                };
                 Ok(json!({
                     "devices": devices,
                     "source": "portal",
-                    "hint": format!("免登录读取门户已登记 {count} 台设备；改名、强制下线与关闭无感认证需自助服务会话（{e}）"),
+                    "hint": hint,
                     "local_ip": self.local_ip,
                     "current_device": current_device,
                 }))
@@ -1225,6 +1274,7 @@ impl MobileCore {
             }
         };
         let _ = self.cfg.save();
+        selfservice::reset_auto_fetch();
         self.log(format_args!("统一身份认证登录成功，写入 {} 条会话", count));
         Ok(json!({ "imported": count, "config": self.cfg }))
     }
@@ -1316,7 +1366,7 @@ impl MobileCore {
                     Err("未知的学校标识".into())
                 }
             }
-            "devices" => self.do_devices(),
+            "devices" => self.do_devices(&value),
             "device_action" => self.do_device_action(&value),
             "kick_current" => self.do_kick_current(),
             "import_cookie" => {
@@ -1324,6 +1374,7 @@ impl MobileCore {
                 match selfservice::import_cookie(&mut self.cfg, cookie) {
                     Ok(count) => {
                         let _ = self.cfg.save();
+                        selfservice::reset_auto_fetch();
                         self.log(format_args!("浏览器 Cookie 导入：{count}"));
                         Ok(json!({ "imported": count, "config": self.cfg }))
                     }
@@ -1349,12 +1400,46 @@ impl MobileCore {
         };
         selfservice::sync_session_meta(&mut self.cfg);
         match result {
-            Ok(data) => {
+            Ok(mut data) => {
                 // 任何写入日志的操作都立即落盘，避免进程退出后历史记录丢失
                 if self.state.logs.len() != len_before
                     || self.state.logs.last() != log_before.as_ref()
                 {
                     self.save();
+                }
+                if !self.cfg.debug_mode {
+                    if let Some(obj) = data.as_object_mut() {
+                        if let Some(action) = obj
+                            .get("action")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string)
+                        {
+                            obj.insert(
+                                "action".into(),
+                                Value::String(diagnostics::public_message(&action, false)),
+                            );
+                        }
+                        if let Some(hint) = obj
+                            .get("hint")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string)
+                        {
+                            let clean = diagnostics::public_message(&hint, false);
+                            if clean != hint {
+                                obj.insert("hint".into(), Value::String(clean));
+                            }
+                        }
+                        if let Some(detail) = obj
+                            .get("detail")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string)
+                        {
+                            obj.insert(
+                                "detail".into(),
+                                Value::String(diagnostics::public_detail(&detail, false)),
+                            );
+                        }
+                    }
                 }
                 json!({ "ok": true, "data": data }).to_string()
             }
@@ -1364,7 +1449,8 @@ impl MobileCore {
                     self.log(format!("操作失败（{method}）：{error}"));
                 }
                 self.save();
-                json!({ "ok": false, "error": error }).to_string()
+                let shown = diagnostics::public_message(&error, self.cfg.debug_mode);
+                json!({ "ok": false, "error": shown }).to_string()
             }
         }
     }
