@@ -5,7 +5,7 @@
 <h1 align="center">CampusGuard</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.6.8-0D7E74?style=flat-square" alt="version">
+  <img src="https://img.shields.io/badge/version-v1.6.9-0D7E74?style=flat-square" alt="version">
   <img src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20Android%20%C2%B7%20iOS-0A4E4B?style=flat-square" alt="platforms">
   <img src="https://img.shields.io/badge/core-Rust%20%2B%20single%20source-dea584?style=flat-square" alt="rust">
   <img src="https://img.shields.io/badge/privacy-local%20only-4FE0BD?style=flat-square" alt="privacy">
@@ -288,7 +288,9 @@ iOS 任务无需配置 Secrets，任一 macOS 构建池成功即可发布。
 | **v1.4.6** | 无感认证（MAB）自动接管 | 已在线但门户无网页会话、且网关不下发 queryString 时，判定为无感认证：iOS 上报 en0 固定 MAC，调用门户 `cancelMacWithUserNameAndMac` 解除本机无感绑定，再重新触发网关拦截走 web-portal 认证取回真实会话；新增 `http://1.1.1.1/` IP 字面量探测绕过 VPN fake-ip DNS，失败日志附带逐项探测诊断 | 历史版本 |
 | **v1.6.6** | 重连稳定性、关于与更新、调试模式与降噪 | 修复 iOS 在已认证/连通 VPN 或 captive 状态下重复重连失败（Broaden Wi‑Fi 接口识别、不再凭上报提前拒绝、已在线无 queryString 时刷新门户会话）；桌面 Wi‑Fi 回退同时识别错误上报为以太网类型的无线网卡；PC 新增「关于与更新」页面与一键检查更新/静默升级（带 GitHub 重定向兜底）；三端新增隐藏调试入口（连点版本号 5 次），默认隐藏技术日志与诊断细节；自助服务自动查询加入指数退避（45s 起）与连续失败 5 次熔断，手动刷新可恢复且不影响网络探测/保活；Android 底部导航精简为 4 个一级入口，其余收纳进「更多」 | 历史版本 |
 | **v1.6.7** | iOS 已认证场景重连兜底 | iOS 在 VPN 接管 DNS 时外网域名探针失败、只测到门户 IP，会被误判为 Portal 且拿不到 queryString，随后用空参数登录失败；现于重连与自动探测的 Portal 分支先通过门户成功页/已保存 userIndex 刷新现有会话，已认证状态直接返回成功，不再依赖域名 DNS | 历史版本 |
-| **v1.6.8** | 桌面关于页补充作者信息 | 「关于与更新」页新增「关于作者」卡片，展示作者 Alleyf、独立开发者身份、理念文案、GitHub 主页地址与访问按钮，与移动端作者信息保持一致 | **当前版本** |
+| **v1.6.8** | 桌面关于页补充作者信息 | 「关于与更新」页新增「关于作者」卡片，展示作者 Alleyf、独立开发者身份、理念文案、GitHub 主页地址与访问按钮，与移动端作者信息保持一致 | 历史版本 |
+| **v1.6.9** | 桌面切换学校可返回与切换账号替换在线用户 | 「切换学校」改为应用内可取消流程：选校页与登录页均提供「返回工作台」，取消时还原原学校配置；已登录状态下重新登录其他账号遇到「当前已存在在线用户」时，自动调用门户 logout 注销当前会话、刷新 queryString 后重试登录完成替换 | **当前版本** |
+
 
 
 | **v1.6.5** | 三端重连统一、有线/无线区分与时间主题 | 移动端新增真正的「立即重连」强制门户认证入口并保留防封频控，修复桌面可重连而移动端仅探测不生效的问题；桌面端新增以太网有线检测与「有线优先」展示，Wi-Fi 无定位权限时回退 IP Helper 判定；Windows 其余六个页面统一 Studio × Fintech 面板/按钮/数据格；三端默认按时间自动切换深浅色（07:00–19:00 浅色 / 19:00–次日 07:00 深色，仍可固定或跟随系统） | 已发布 |

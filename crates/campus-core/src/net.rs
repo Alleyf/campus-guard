@@ -1111,20 +1111,117 @@ pub fn cancel_mab_binding(cfg: &Config, mac: &str) -> Result<String, String> {
     Ok(json_str(&v, "message"))
 }
 
-pub fn login(cfg: &Config, query_string: &str) -> Result<String, String> {
-    let qs = if query_string.is_empty() {
-        fetch_portal_query(cfg)
-    } else {
-        query_string.to_string()
-    };
-    if qs.is_empty() {
-        return Err("未获取到认证参数 queryString：请确认已连接校园网 Wi‑Fi 并等待门户重定向".into());
+fn current_user_index() -> String {
+    LAST_USER_INDEX
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .map(|(u, _)| u)
+        .unwrap_or_default()
+}
+
+fn clear_user_index() {
+    if let Ok(mut g) = LAST_USER_INDEX.lock() {
+        *g = None;
     }
+    let _ = std::fs::remove_file(user_index_cache_path());
+}
+
+fn is_online_user_conflict(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    msg.contains("当前已存在在线用户")
+        || msg.contains("已存在在线用户")
+        || msg.contains("在线用户已存在")
+        || msg.contains("已经在线")
+        || msg.contains("已在线")
+        || msg.contains("在线用户")
+        || lower.contains("already online")
+        || lower.contains("online user")
+}
+
+/// 主动注销当前设备的门户网页会话，用于“已登录状态下切换账号”：
+/// 门户会以「当前已存在在线用户」拒绝同一终端重新登录另一个账号，
+/// 此时先带 userIndex 调 InterFace.do?method=logout 释放会话，再重新认证即可替换在线账号。
+pub fn portal_logout(cfg: &Config) -> Result<String, String> {
     let base = cfg.portal_base.trim_end_matches('/').to_string() + "/";
-    let timeout = Duration::from_secs(cfg.timeout_sec);
+    let timeout = Duration::from_secs(cfg.timeout_sec.max(2));
+    let mut ui = current_user_index();
+    if ui.is_empty() {
+        if let Ok((found, _)) = get_online_info(cfg) {
+            if !found.is_empty() {
+                ui = found;
+            }
+        }
+    }
+    let url = format!("{base}InterFace.do?method=logout");
+    let mut attempts: Vec<(String, String, Option<String>)> = Vec::new();
+    if !ui.is_empty() {
+        attempts.push((
+            format!("{base}success.jsp?userIndex={ui}"),
+            url.clone(),
+            Some(format!("userIndex={}", dq(&ui))),
+        ));
+        attempts.push((
+            format!("{base}success.jsp?userIndex={ui}"),
+            url.clone(),
+            Some(format!("userIndex={}&queryString=", dq(&ui))),
+        ));
+        attempts.push((
+            format!("{base}success.jsp?userIndex={ui}"),
+            format!("{url}&userIndex={}", dq(&ui)),
+            None,
+        ));
+    } else {
+        attempts.push((format!("{base}index.jsp"), url.clone(), Some(String::new())));
+        attempts.push((format!("{base}index.jsp"), url.clone(), None));
+    }
+    let mut last = String::new();
+    for (referer, endpoint, body) in attempts {
+        let resp = match body.as_deref() {
+            Some(b) => http_req(
+                &endpoint,
+                "POST",
+                b.as_bytes(),
+                &[
+                    ("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8"),
+                    ("Referer", &referer),
+                ],
+                timeout,
+                4096,
+            ),
+            None => http_req(&endpoint, "GET", &[], &[("Referer", &referer)], timeout, 4096),
+        };
+        match resp {
+            Ok(r) => {
+                let text = String::from_utf8_lossy(&r.body).to_string();
+                let ok = text.to_ascii_lowercase().contains("\"success\"")
+                    || text.contains("成功")
+                    || text.contains("已下线")
+                    || text.contains("已注销")
+                    || text.contains("已经下线")
+                    || text.contains("未在线")
+                    || text.contains("不存在");
+                if ok {
+                    clear_user_index();
+                    return Ok("已注销当前在线会话".into());
+                }
+                last = text.chars().filter(|c| !c.is_control()).take(120).collect();
+            }
+            Err(e) => last = e,
+        }
+    }
+    Err(if last.is_empty() {
+        "门户未返回注销结果".into()
+    } else {
+        format!("门户注销失败：{last}")
+    })
+}
+
+fn login_post(cfg: &Config, qs: &str, timeout: Duration) -> Result<serde_json::Value, String> {
+    let base = cfg.portal_base.trim_end_matches('/').to_string() + "/";
     let index_url = format!("{base}index.jsp?{qs}");
     let index_resp = http_req(&index_url, "GET", &[], &[], timeout, 256)?;
-    let pi_body = format!("queryString={}", dq(&qs));
+    let pi_body = format!("queryString={}", dq(qs));
     let pi = http_req(
         &format!("{base}InterFace.do?method=pageInfo"),
         "POST",
@@ -1140,7 +1237,7 @@ pub fn login(cfg: &Config, query_string: &str) -> Result<String, String> {
     let pi_json = parse_json_body(&pi, "pageInfo")?;
     let enc = json_str(&pi_json, "passwordEncrypt").eq_ignore_ascii_case("true");
     let password = if enc {
-        let mac = param_from_query(&qs, "mac");
+        let mac = param_from_query(qs, "mac");
         let mac = if mac.is_empty() { "111111111".to_string() } else { mac };
         let raw = format!("{}>{}", cfg.password, mac);
         let reversed: String = raw.chars().rev().collect();
@@ -1158,7 +1255,7 @@ pub fn login(cfg: &Config, query_string: &str) -> Result<String, String> {
         ("userId", dq(&cfg.username)),
         ("password", dq(&password)),
         ("service", dq(&service)),
-        ("queryString", dq(&qs)),
+        ("queryString", dq(qs)),
         ("operatorPwd", String::new()),
         ("operatorUserId", String::new()),
         ("validcode", String::new()),
@@ -1181,18 +1278,57 @@ pub fn login(cfg: &Config, query_string: &str) -> Result<String, String> {
         timeout,
         16384,
     )?;
-    let res = parse_json_body(&resp, "登录响应")?;
-    if json_str(&res, "result").eq_ignore_ascii_case("success") {
-        // 登录成功响应会带回本次认证的 userIndex，记住它用于后续免重登刷新会话信息
-        let ui = json_str(&res, "userIndex");
-        if !ui.is_empty() {
-            remember_user_index(&ui);
+    parse_json_body(&resp, "登录响应")
+}
+
+pub fn login(cfg: &Config, query_string: &str) -> Result<String, String> {
+    let mut qs = if query_string.is_empty() {
+        fetch_portal_query(cfg)
+    } else {
+        query_string.to_string()
+    };
+    if qs.is_empty() {
+        return Err("未获取到认证参数 queryString：请确认已连接校园网 Wi‑Fi 并等待门户重定向".into());
+    }
+    let timeout = Duration::from_secs(cfg.timeout_sec);
+    let mut logout_tried = false;
+    loop {
+        let res = match login_post(cfg, &qs, timeout) {
+            Ok(res) => res,
+            Err(e) if !logout_tried && is_online_user_conflict(&e) => {
+                logout_tried = true;
+                if portal_logout(cfg).is_ok() {
+                    let fresh = fetch_portal_query(cfg);
+                    if !fresh.is_empty() {
+                        qs = fresh;
+                    }
+                    continue;
+                }
+                return Err(e);
+            }
+            Err(e) => return Err(e),
+        };
+        if json_str(&res, "result").eq_ignore_ascii_case("success") {
+            // 登录成功响应会带回本次认证的 userIndex，记住它用于后续免重登刷新会话信息
+            let ui = json_str(&res, "userIndex");
+            if !ui.is_empty() {
+                remember_user_index(&ui);
+            }
+            let msg = json_str(&res, "message");
+            return Ok(if msg.is_empty() { "认证成功".into() } else { msg });
         }
         let msg = json_str(&res, "message");
-        Ok(if msg.is_empty() { "认证成功".into() } else { msg })
-    } else {
-        let msg = json_str(&res, "message");
-        Err(if msg.is_empty() { "认证被拒绝".into() } else { msg })
+        if !logout_tried && is_online_user_conflict(&msg) {
+            logout_tried = true;
+            if portal_logout(cfg).is_ok() {
+                let fresh = fetch_portal_query(cfg);
+                if !fresh.is_empty() {
+                    qs = fresh;
+                }
+                continue;
+            }
+        }
+        return Err(if msg.is_empty() { "认证被拒绝".into() } else { msg });
     }
 }
 

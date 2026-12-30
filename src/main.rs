@@ -656,6 +656,10 @@ struct GuardApp {
     school_logos: HashMap<String, Bitmap>,
     schools: Vec<SchoolProfile>,
     picker_mode: PickerMode,
+    /// 在应用内主动打开「切换学校」时为 true，可在选校/登录页随时返回工作台
+    school_picker_open: bool,
+    /// 打开切换学校前的配置备份；取消切换时还原，避免误改 school_onboarded
+    picker_return_cfg: Option<Config>,
     school_form: SchoolForm,
     login_portal: String,
     login_url: String,
@@ -747,6 +751,8 @@ impl GuardApp {
             school_logos,
             schools,
             picker_mode: PickerMode::List,
+            school_picker_open: false,
+            picker_return_cfg: None,
             school_form: SchoolForm::blank(),
             login_portal: cfg.portal_base.clone(),
             login_url: cfg.portal_url.clone(),
@@ -1415,6 +1421,9 @@ impl App for GuardApp {
                     cfg.username = self.login_user.clone();
                     cfg.password = self.login_pwd.clone();
                     cfg.school_onboarded = true;
+                    self.school_picker_open = false;
+                    self.picker_return_cfg = None;
+                    self.login_state = LoginState::Idle;
                     self.save_cfg(cfg);
                     self.toast = Some(format!("登录成功：{msg}，配置已持久化"));
                     // 若当前 exe 还不是该校专属图标版本，则重启切换进程图标；否则直接启用守护线程
@@ -1571,7 +1580,7 @@ impl App for GuardApp {
         self.apply_appearance(ui);
         let s = self.school().clone();
 
-        if !self.cfg.school_onboarded {
+        if !self.cfg.school_onboarded || self.school_picker_open {
             self.school_picker(ui);
             return;
         }
@@ -1752,15 +1761,46 @@ impl GuardApp {
 
             ui.column().w_fill().mt(10).gap(4).children(|ui| {
                 if side_link(ui, p, IconName::ArrowLeftRight, "切换学校") {
-                    self.cfg.school_onboarded = false;
-                    self.picker_mode = PickerMode::List;
-                    let _ = self.cfg.save();
+                    self.open_school_picker();
                 }
                 if side_link(ui, p, IconName::EyeOff, "隐藏到托盘") {
                     ui.hide_window();
                 }
             });
         });
+    }
+
+    /// 打开应用内选校页（不修改已保存的 school_onboarded，可随时返回）
+    fn open_school_picker(&mut self) {
+        if self.picker_return_cfg.is_none() && self.cfg.school_onboarded {
+            self.picker_return_cfg = Some(self.cfg.clone());
+        }
+        self.school_picker_open = true;
+        self.picker_mode = PickerMode::List;
+        self.login_state = LoginState::Idle;
+    }
+
+    /// 从应用内选校页返回工作台；若中途改过学校/账号则还原打开前的配置
+    fn close_school_picker(&mut self) {
+        self.login_rx = None;
+        if let Some(prev) = self.picker_return_cfg.take() {
+            let mut cfg = prev;
+            cfg.school_onboarded = true;
+            let _ = cfg.save();
+            self.cfg = cfg.clone();
+            self.draft = cfg.clone();
+            self.targets_text = cfg.check_targets.join("\n");
+            self.refresh_school_brand();
+            if let Some(w) = &self.worker {
+                w.send(Cmd::UpdateConfig(cfg.clone()));
+            } else {
+                self.worker = Some(Worker::start(cfg, self.waker.clone()));
+            }
+            self.toast = Some("已取消切换，返回工作台".into());
+        }
+        self.school_picker_open = false;
+        self.picker_mode = PickerMode::List;
+        self.login_state = LoginState::Idle;
     }
 
     /// 启动选校 / 切换学校：支持内置学校、手动添加学校与复制 Agent 自动配置提示词
@@ -1783,14 +1823,21 @@ impl GuardApp {
         let onboarded = self.cfg.school_onboarded;
         let mut selected: Option<String> = None;
         let mut deleted: Option<String> = None;
+        let mut return_app = false;
 
         ui.scroll().w_fill().h_fill().px(28).py(22).children(|ui| {
-            ui.column().gap(4).children(|ui| {
-                ui.text("欢迎使用 · CampusGuard").muted().text_sm();
-                ui.heading("选择你的学校");
-                ui.text("当前学校决定应用窗口、托盘与进程图标；不同高校的认证地址与规则不同，可手动新增学校或交给 Agent 自动适配。")
-                    .muted()
-                    .text_sm();
+            ui.row().w_fill().items_start().gap(10).children(|ui| {
+                ui.column().gap(4).children(|ui| {
+                    ui.text("欢迎使用 · CampusGuard").muted().text_sm();
+                    ui.heading("选择你的学校");
+                    ui.text("当前学校决定应用窗口、托盘与进程图标；不同高校的认证地址与规则不同，可手动新增学校或交给 Agent 自动适配。")
+                        .muted()
+                        .text_sm();
+                });
+                ui.spacer();
+                if self.picker_return_cfg.is_some() && ui.button("返回工作台").ghost().clicked() {
+                    return_app = true;
+                }
             });
 
             for (s, logo) in schools.iter().zip(logos.iter()) {
@@ -1857,6 +1904,10 @@ impl GuardApp {
             ui.text("校徽版权归各高校所有，本应用仅做本地身份识别展示。").muted().text_sm();
         });
 
+        if return_app {
+            self.close_school_picker();
+            return;
+        }
         if let Some(id) = deleted {
             self.schools.retain(|s| s.id != id);
             self.school_logos.remove(&id);
@@ -1874,19 +1925,23 @@ impl GuardApp {
             self.toast = Some("已删除自定义学校".into());
         }
         if let Some(id) = selected {
+            let switched = id != self.cfg.school_id;
             let mut cfg = self.cfg.clone();
-            if id != self.cfg.school_id {
+            if switched {
                 cfg.apply_school(&id, &self.schools);
-                self.login_portal = cfg.portal_base.clone();
-                self.login_url = cfg.portal_url.clone();
                 self.draft = cfg.clone();
                 self.targets_text = cfg.check_targets.join("\n");
+                cfg.school_onboarded = false;
                 self.save_cfg(cfg.clone());
                 self.refresh_school_brand();
                 self.pending_restart = true;
             }
-            cfg.school_onboarded = false;
-            self.save_cfg(cfg);
+            self.login_portal = cfg.portal_base.clone();
+            self.login_url = cfg.portal_url.clone();
+            if switched {
+                self.login_user = cfg.username.clone();
+                self.login_pwd = cfg.password.clone();
+            }
             self.login_state = LoginState::Idle;
             self.picker_mode = PickerMode::Login;
         }
@@ -2079,6 +2134,7 @@ impl GuardApp {
         let mut submit = false;
         let mut offline_enter = false;
         let mut back = false;
+        let mut exit_picker = false;
 
         ui.scroll().w_fill().h_fill().px(28).py(20).children(|ui| {
             ui.row().w_fill().items_center().gap(12).children(|ui| {
@@ -2090,6 +2146,9 @@ impl GuardApp {
                 ui.spacer();
                 if ui.button("返回选校").ghost().clicked() {
                     back = true;
+                }
+                if self.picker_return_cfg.is_some() && ui.button("返回工作台").ghost().clicked() {
+                    exit_picker = true;
                 }
             });
             ui.text("填写校园网认证门户与账号密码，点击登录验证；成功后配置自动保存到自愈配置（config.json），以后启动直接进入守护，无需反复登录。")
@@ -2172,6 +2231,10 @@ impl GuardApp {
             self.picker_mode = PickerMode::List;
             return;
         }
+        if exit_picker {
+            self.close_school_picker();
+            return;
+        }
         if offline_enter {
             let mut cfg = self.cfg.clone();
             cfg.portal_base = self.login_portal.clone();
@@ -2179,6 +2242,8 @@ impl GuardApp {
             cfg.username = self.login_user.clone();
             cfg.password = self.login_pwd.clone();
             cfg.school_onboarded = true;
+            self.school_picker_open = false;
+            self.picker_return_cfg = None;
             self.save_cfg(cfg);
             let expect = format!("campus_guard_{}.exe", schools::safe_id(&self.cfg.school_id));
             self.pending_restart = std::env::current_exe()
@@ -3389,9 +3454,7 @@ impl GuardApp {
                         self.pending_restart = true;
                     }
                     if soft_button(ui, &p, "切换学校", false) {
-                        self.cfg.school_onboarded = false;
-                        self.picker_mode = PickerMode::List;
-                        let _ = self.cfg.save();
+                        self.open_school_picker();
                     }
                 });
             });
