@@ -276,9 +276,10 @@ impl MobileCore {
             return Err(block);
         }
         let qs = {
-            let saved = net::query_from_url(&self.cfg.portal_url);
-            if !saved.is_empty() {
-                saved
+            let saved_raw = net::query_from_url(&self.cfg.portal_url);
+            let here = net::local_ip();
+            if !saved_raw.is_empty() && net::query_is_for_here(&saved_raw, &here) {
+                saved_raw
             } else {
                 let fetched = net::fetch_portal_query(&self.cfg);
                 if !fetched.is_empty() {
@@ -739,7 +740,12 @@ impl MobileCore {
         };
         // 已在线时网关不会重定向并下发新的 queryString；若也没有历史参数，不应报「获取认证参数失败」
         if net_status == NetStatus::Online && qs.is_empty() {
-            let msg = "当前已连接校园网且外网正常，但门户未返回在线会话信息；请稍后重试或断开重连校园网 Wi‑Fi 后再认证".to_string();
+            let extra = net::last_online_info_diag();
+            let msg = if extra.is_empty() {
+                "当前已连接校园网且外网正常，但门户未返回在线会话信息；请稍后重试或断开重连校园网 Wi‑Fi 后再认证".to_string()
+            } else {
+                format!("当前已连接校园网且外网正常，但门户未返回在线会话信息（{extra}）；请稍后重试或断开重连校园网 Wi‑Fi 后再认证")
+            };
             self.log(msg.clone());
             self.save();
             return Ok(self.no_change_snapshot(msg, false));

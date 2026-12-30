@@ -2694,6 +2694,7 @@ struct ContentView: View {
         guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return ("", 0, "") }
         defer { freeifaddrs(ifaddr) }
         var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        var fallback: (name: String, index: UInt32, ipv4: String)?
         while let cur = ptr {
             defer { ptr = cur.pointee.ifa_next }
             let name = String(cString: cur.pointee.ifa_name)
@@ -2709,8 +2710,12 @@ struct ContentView: View {
             let ip = String(cString: buf)
             if ip.hasPrefix("127.") || ip.hasPrefix("169.254.") { continue }
             let idx = if_nametoindex(name)
-            if idx > 0 { return (name, idx, ip) }
+            guard idx > 0 else { continue }
+            // iPhone 的物理 Wi‑Fi 固定是 en0，优先选它；避免枚举顺序异常时误绑其它 en* 接口
+            if name == "en0" { return (name, idx, ip) }
+            if fallback == nil { fallback = (name, idx, ip) }
         }
+        if let f = fallback { return (f.name, f.index, f.ipv4) }
         return ("", 0, "")
     }
 

@@ -772,15 +772,19 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
 pub fn probe(cfg: &Config) -> (NetStatus, String, String) {
     let timeout = Duration::from_secs(cfg.timeout_sec);
     let marker = cfg.online_marker.trim().to_ascii_lowercase();
+    let here = local_ip();
     let mut empty_portal_detail = String::new();
     let mut tried_portal_index = false;
     for target in &cfg.check_targets {
         if let Ok(resp) = http_req_lenient(target, "GET", &[], &[], timeout, 4096) {
             let body_lower = String::from_utf8_lossy(&resp.body).to_ascii_lowercase();
             let loc_lower = resp.location.to_ascii_lowercase();
-            let mut q = query_from_url(&resp.location);
+            let mut q = query_from_text(&resp.location);
             if q.is_empty() {
-                q = query_from_body(&resp.body);
+                q = query_from_text(&String::from_utf8_lossy(&resp.body));
+            }
+            if !q.is_empty() && !query_is_for_here(&q, &here) {
+                q.clear();
             }
             let is_portal = !q.is_empty()
                 || loc_lower.contains("eportal")
@@ -794,15 +798,11 @@ pub fn probe(cfg: &Config) -> (NetStatus, String, String) {
                         let portal_index =
                             format!("{}/index.jsp", cfg.portal_base.trim_end_matches('/'));
                         if let Ok(r2) = http_req_lenient(&portal_index, "GET", &[], &[], timeout, 4096) {
-                            let q2 = {
-                                let from_loc = query_from_url(&r2.location);
-                                if from_loc.is_empty() {
-                                    query_from_body(&r2.body)
-                                } else {
-                                    from_loc
-                                }
-                            };
-                            if !q2.is_empty() {
+                            let mut q2 = query_from_text(&r2.location);
+                            if q2.is_empty() {
+                                q2 = query_from_text(&String::from_utf8_lossy(&r2.body));
+                            }
+                            if !q2.is_empty() && query_is_for_here(&q2, &here) {
                                 return (NetStatus::Portal, q2, "被认证门户拦截".into());
                             }
                         }
@@ -833,15 +833,11 @@ pub fn probe(cfg: &Config) -> (NetStatus, String, String) {
             "http://www.google.com/",
         ] {
             if let Ok(resp) = http_req_lenient(target, "GET", &[], &[], timeout, 4096) {
-                let q = {
-                    let from_loc = query_from_url(&resp.location);
-                    if from_loc.is_empty() {
-                        query_from_body(&resp.body)
-                    } else {
-                        from_loc
-                    }
-                };
-                if !q.is_empty() {
+                let mut q = query_from_text(&resp.location);
+                if q.is_empty() {
+                    q = query_from_text(&String::from_utf8_lossy(&resp.body));
+                }
+                if !q.is_empty() && query_is_for_here(&q, &here) {
                     return (NetStatus::Portal, q, "被认证门户拦截".into());
                 }
             }
@@ -852,14 +848,13 @@ pub fn probe(cfg: &Config) -> (NetStatus, String, String) {
     let base = cfg.portal_base.trim_end_matches('/');
     let portal = format!("{base}/index.jsp");
     if let Ok(resp) = http_req_lenient(&portal, "GET", &[], &[], timeout, 4096) {
-        let q = {
-            let from_loc = query_from_url(&resp.location);
-            if from_loc.is_empty() {
-                query_from_body(&resp.body)
-            } else {
-                from_loc
-            }
-        };
+        let mut q = query_from_text(&resp.location);
+        if q.is_empty() {
+            q = query_from_text(&String::from_utf8_lossy(&resp.body));
+        }
+        if !q.is_empty() && !query_is_for_here(&q, &here) {
+            q.clear();
+        }
         let detail = if q.is_empty() {
             "外网不通但门户可达（未从响应中取得认证参数）"
         } else {
@@ -917,27 +912,104 @@ fn json_str(v: &serde_json::Value, key: &str) -> String {
 
 /// 主动向门户索取当前设备的 queryString（wlanuserip/mac/nasip 等）。
 /// probe 没拿到参数、或已在线但未建立本账号会话时作为兜底；全部失败才回退同门户记住的参数。
+fn percent_decode_lossy(s: &str) -> String {
+    fn hex(b: u8) -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    }
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push(h * 16 + l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+/// 从任意文本（302 Location、HTML/JS 正文、甚至已 URL 编码的跳转参数）里提取门户认证 queryString。
+/// 部分入口会把原始门户地址作为参数再次编码（如 `index.jsp?redirect=...%3Fwlanuserip%3D...`），
+/// 因此先按原文匹配，再逐层 URL 解码后匹配。
+pub fn query_from_text(source: &str) -> String {
+    let mut cur = source.to_string();
+    for _ in 0..3 {
+        let q = query_from_body(cur.as_bytes());
+        if !q.is_empty() {
+            return q;
+        }
+        let q = query_from_url(&cur);
+        if !q.is_empty() {
+            return q;
+        }
+        let decoded = percent_decode_lossy(&cur);
+        if decoded == cur {
+            break;
+        }
+        cur = decoded;
+    }
+    String::new()
+}
+
+/// 判断门户 queryString 是否可能属于本机：
+/// 真实门户的 wlanuserip 是网关加密令牌（hex），无法与明文 IP 比较；
+/// 仅当它本身是明文 IPv4 时才校验是否等于本机 IP，避免把 VPN/其他设备的明文参数误用于本机登录。
+pub fn query_is_for_here(q: &str, here: &str) -> bool {
+    if q.is_empty() {
+        return false;
+    }
+    if !q.contains("wlanuserip=") && !q.contains("nasip=") {
+        return false;
+    }
+    let raw_ip = percent_decode_lossy(&query_param(q, "wlanuserip"));
+    let plain_ip = raw_ip.parse::<std::net::Ipv4Addr>().is_ok();
+    !(plain_ip && !here.is_empty() && raw_ip != here)
+}
+
 pub fn fetch_portal_query(cfg: &Config) -> String {
-    let timeout = Duration::from_secs(cfg.timeout_sec);
+    let timeout = Duration::from_secs(cfg.timeout_sec.min(2));
     let base = cfg.portal_base.trim_end_matches('/').to_string() + "/";
-    for url in [
+    let here = local_ip();
+    // 1) 门户本地入口：redirectortosuccess.jsp 在未建立网页会话时也会 302 回登录页并带上网关参数
+    //    （如 index.jsp?wlanuserip=...&nasip=...），这是已在线但门户无 userIndex 时最可靠的参数来源；
+    // 2) 外部 HTTP 探测目标：若 Wi‑Fi 实际未认证、只是 VPN 让外网看起来正常，网关会在此返回带参跳转。
+    let mut urls = vec![
+        format!("{base}redirectortosuccess.jsp"),
         format!("{base}index.jsp"),
-        base,
+        base.clone(),
         "http://www.msftconnecttest.com/connecttest.txt".into(),
         "http://www.baidu.com/".into(),
-    ] {
+        "http://captive.apple.com/hotspot-detect.html".into(),
+    ];
+    for url in urls.drain(..) {
         if let Ok(resp) = http_req_lenient(&url, "GET", &[], &[], timeout, 8192) {
-            let q = query_from_url(&resp.location);
-            if !q.is_empty() {
+            let q = query_from_text(&resp.location);
+            if !q.is_empty() && query_is_for_here(&q, &here) {
                 return q;
             }
-            let q = query_from_body(&resp.body);
-            if !q.is_empty() {
+            let body_text = String::from_utf8_lossy(&resp.body);
+            let q = query_from_text(&body_text);
+            if !q.is_empty() && query_is_for_here(&q, &here) {
                 return q;
             }
         }
     }
-    query_from_url(&cfg.portal_url)
+    let saved = query_from_text(&cfg.portal_url);
+    if !saved.is_empty() && query_is_for_here(&saved, &here) {
+        saved
+    } else {
+        String::new()
+    }
 }
 
 pub fn login(cfg: &Config, query_string: &str) -> Result<String, String> {
@@ -1309,6 +1381,8 @@ pub fn disconnect_evidence(cfg: &Config, query_string: &str) -> (EvictionSignal,
 /// 返回 (userIndex, 本次门户会话的 Cookie) 以及用于日志定位的简短诊断。
 struct PortalSuccessProbe {
     pair: Option<(String, String)>,
+    /// 成功页 302/正文里顺带携带的门户认证参数（例如未登录时重定向到 index.jsp?wlanuserip=...）
+    query: String,
     diag: String,
 }
 
@@ -1330,6 +1404,40 @@ fn brief_body_preview(body: &[u8]) -> String {
     out.trim().to_string()
 }
 
+/// 日志用 Location 摘要：只输出路径和查询参数名，不输出参数值与任何凭证/账号信息
+fn describe_portal_location(loc: &str) -> String {
+    if loc.trim().is_empty() {
+        return "Location=空".to_string();
+    }
+    let before_query = loc.split(['?', '#']).next().unwrap_or(loc);
+    let path = match before_query.find("://") {
+        Some(i) => {
+            let rest = &before_query[i + 3..];
+            match rest.find('/') {
+                Some(j) => &rest[j..],
+                None => "/",
+            }
+        }
+        None => before_query,
+    };
+    let path: String = path.chars().take(80).collect();
+    let params = match loc.split_once('?') {
+        Some((_, q)) => q
+            .split('#')
+            .next()
+            .unwrap_or("")
+            .split('&')
+            .filter_map(|p| p.split('=').next())
+            .map(|k| k.trim())
+            .filter(|k| !k.is_empty())
+            .take(16)
+            .collect::<Vec<_>>()
+            .join(","),
+        None => String::new(),
+    };
+    format!("Location路径={path}；参数=[{params}]")
+}
+
 fn portal_success_probe(base: &str, timeout: Duration) -> PortalSuccessProbe {
     let resp = match http_req_lenient(
         &format!("{base}redirectortosuccess.jsp"),
@@ -1343,6 +1451,7 @@ fn portal_success_probe(base: &str, timeout: Duration) -> PortalSuccessProbe {
         Err(e) => {
             return PortalSuccessProbe {
                 pair: None,
+                query: String::new(),
                 diag: format!("成功页请求失败：{e}"),
             }
         }
@@ -1356,18 +1465,33 @@ fn portal_success_probe(base: &str, timeout: Duration) -> PortalSuccessProbe {
             break;
         }
     }
+    let mut query = query_from_text(&resp.location);
+    if query.is_empty() {
+        query = query_from_text(&body_text);
+    }
+    let here = local_ip();
+    let query_ok = query_is_for_here(&query, &here);
+    if !query_ok {
+        query.clear();
+    }
     if ui.is_empty() {
-        let loc_state = if resp.location.is_empty() {
-            "空"
-        } else {
-            "非空但未含可解析的userIndex"
-        };
+        let loc_desc = describe_portal_location(&resp.location);
         let preview = brief_body_preview(&resp.body);
         let preview = if preview.is_empty() { "<空>".to_string() } else { preview };
+        let q_desc = if query_ok {
+            let ip = param_from_query(&query, "wlanuserip");
+            format!(
+                "已从Location/正文取到认证参数(wlanuserip={})",
+                if ip.is_empty() { "未知" } else { ip.as_str() }
+            )
+        } else {
+            "未取到认证参数".to_string()
+        };
         return PortalSuccessProbe {
             pair: None,
+            query,
             diag: format!(
-                "成功页 HTTP {} 未下发userIndex（Location={loc_state}，正文={preview}）",
+                "成功页 HTTP {} 未下发userIndex（{loc_desc}；{q_desc}；正文={preview}）",
                 resp.status
             ),
         };
@@ -1380,6 +1504,7 @@ fn portal_success_probe(base: &str, timeout: Duration) -> PortalSuccessProbe {
     );
     PortalSuccessProbe {
         pair: Some((ui, resp.cookie)),
+        query,
         diag,
     }
 }
@@ -1445,14 +1570,17 @@ pub fn get_online_info_with_retry(
     let mut best: Option<(String, AccountInfo)> = None;
     let mut success_page: Option<(String, String)> = None;
     let mut success_diag = String::new();
+    let mut probe_qs = String::new();
     let mut last_cand_diag: Vec<String> = Vec::new();
-    let qs_ip = query_param(&qs, "wlanuserip");
 
     for i in 0..attempts.max(1) {
         // 每次尝试都可能伴随门户会话刚建立，成功页尚未拿到 userIndex 时重试
         if success_page.is_none() {
             let probe = portal_success_probe(&base, timeout);
             success_diag = probe.diag;
+            if probe_qs.is_empty() && !probe.query.is_empty() {
+                probe_qs = probe.query;
+            }
             if let Some((ui, ck)) = probe.pair {
                 remember_user_index(&ui);
                 success_page = Some((ui, ck));
@@ -1482,17 +1610,26 @@ pub fn get_online_info_with_retry(
                 ));
             }
         }
-        // 旧路径：仅当历史 queryString 仍指向当前在线 IP 时才携带它重试，
-        // 避免手机重连 Wi-Fi 换 IP 后用旧设备参数查询到错误会话
+        // 成功页/历史 queryString 都可以作为门户网页会话入口（官方 index.jsp 流程）：
+        // GET index.jsp?<queryString> 建立会话后，POST getOnlineUserInfo(userIndex=) 即可取当前在线会话。
+        // 仍只使用指向本机在线 IP 的参数，避免手机重连换 IP 后查询到旧设备的错误会话。
+        let saved_qs = if !qs.is_empty() && query_is_for_here(&qs, &here) {
+            qs.clone()
+        } else {
+            String::new()
+        };
+        let active_qs = if !probe_qs.is_empty() { probe_qs.clone() } else { saved_qs };
+        let active_ip = param_from_query(&active_qs, "wlanuserip");
         let ip_matches = best
             .as_ref()
-            .map(|(_, a)| a.user_ip.is_empty() || qs_ip.is_empty() || a.user_ip == qs_ip)
+            .map(|(_, a)| a.user_ip.is_empty() || active_ip.is_empty() || a.user_ip == active_ip)
             .unwrap_or(true);
-        let use_query = i > 0 && !qs.is_empty() && ip_matches;
+        let use_query =
+            !active_qs.is_empty() && (i > 0 || !probe_qs.is_empty()) && ip_matches;
         // 模拟浏览器顺序：先 GET 门户入口建立会话，再带 Referer / Cookie 调 InterFace.do。
         // 已在线、无 queryString 时同样要带门户会话凭证，否则部分终端会被判为「设备未注册」
         let entry = if use_query {
-            format!("{base}index.jsp?{qs}")
+            format!("{base}index.jsp?{active_qs}")
         } else {
             format!("{base}index.jsp")
         };
@@ -1500,7 +1637,7 @@ pub fn get_online_info_with_retry(
             .map(|r| r.cookie)
             .unwrap_or_default();
         let legacy_body = if use_query {
-            format!("queryString={}", dq(&qs))
+            format!("queryString={}", dq(&active_qs))
         } else {
             "userIndex=".to_string()
         };
@@ -1682,6 +1819,44 @@ mod tests {
             query_from_body(html),
             "wlanuserip=abc&mac=123&t=wireless-v2"
         );
+    }
+
+    #[test]
+    fn query_from_text_handles_encoded_redirect_and_location() {
+        // 302 直接跳到登录页并携带网关参数
+        let loc = "http://172.18.18.61:8080/eportal/./index.jsp?wlanuserip=10.12.56.93&wlanacname=HUST-AC&nasip=10.1.1.1&mac=aa:bb:cc";
+        let q = query_from_text(loc);
+        assert!(q.starts_with("wlanuserip=10.12.56.93&wlanacname=HUST-AC"));
+        // 跳转参数被 URL 编码了一层（%3F / %3D / %26）
+        let nested = "http://172.18.18.61:8080/eportal/success.jsp?redirect=http%3A%2F%2F172.18.18.61%3A8080%2Feportal%2Findex.jsp%3Fwlanuserip%3D10.12.56.93%26nasip%3D10.1.1.1";
+        let q = query_from_text(nested);
+        assert_eq!(q, "wlanuserip=10.12.56.93&nasip=10.1.1.1");
+        // 普通无参数跳转不应误判为认证参数
+        assert!(query_from_text("http://172.18.18.61:8080/eportal/index.jsp?message=hello").is_empty());
+    }
+
+    #[test]
+    fn query_is_for_here_checks_plain_ip_only() {
+        let q = "wlanuserip=10.12.56.93&nasip=10.1.1.1&t=wireless-v2";
+        assert!(query_is_for_here(q, "10.12.56.93"));
+        assert!(!query_is_for_here(q, "10.17.120.37"));
+        assert!(query_is_for_here(q, "")); // 本机 IP 未知时不误拦截
+        assert!(!query_is_for_here("message=hello", "10.12.56.93"));
+        // 真实门户参数是网关加密令牌（非明文 IPv4），不能与 IP 直接比较
+        let enc = "wlanuserip=282ea181fb8ddb1c3b31109cdcac1062&wlanacname=abc&nasip=def";
+        assert!(query_is_for_here(enc, "10.12.56.93"));
+        assert!(query_is_for_here(enc, ""));
+    }
+
+    #[test]
+    fn describe_portal_location_hides_query_values() {
+        let d = describe_portal_location(
+            "http://172.18.18.61:8080/eportal/./success.jsp?userIndex=deadbeef&ip=10.0.0.1",
+        );
+        assert!(d.contains("Location路径=/eportal/./success.jsp"));
+        assert!(d.contains("参数=[userIndex,ip]"));
+        assert!(!d.contains("deadbeef"));
+        assert!(describe_portal_location("").contains("空"));
     }
 
     #[test]
