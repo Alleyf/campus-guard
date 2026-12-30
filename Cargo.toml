@@ -3,7 +3,7 @@ members = ["crates/campus-core", "crates/campus-mobile"]
 
 [package]
 name = "campus_guard"
-version = "1.4.8"
+version = "1.4.9"
 edition = "2021"
 
 [dependencies]
@@ -38,4 +38,5 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
 

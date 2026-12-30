@@ -138,7 +138,17 @@ impl MobileCore {
         }
         net::load_user_index_cache();
         let cfg = clamp(Config::load());
-        let state = PersistedState::load();
+        let mut state = PersistedState::load();
+        // 旧版本曾把自助服务兜底账号写入持久化状态；该数据不是门户会话，不能继续显示为「会话有效」。
+        if state
+            .account
+            .as_ref()
+            .map(|a| a.welcome_tip == "来自自助服务会话")
+            .unwrap_or(false)
+        {
+            state.account = None;
+            state.account_at.clear();
+        }
         let last_net = if state.last_status.is_empty() {
             ("待探测".into(), "启动后自动检测网络".into())
         } else {
@@ -368,14 +378,14 @@ impl MobileCore {
         } else {
             format!("门户在线记录里没有本机（IP {ip}）")
         };
-        let hint = if !ip.is_empty() && !ip.starts_with("10.") {
-            "，且本机 IP 不在校园网 10.x 地址段，流量很可能经过路由器/热点/中继等 NAT 出口共享认证"
+        let hint = if ip.starts_with("10.") {
+            "，IP 在校园网 10.x 段但门户没有本机网页会话：通常是连接了 HUST_WIRELESS_AUTO（802.1X 无感认证）或开启了无感认证，ePortal 不会为这类连接建立网页会话。请改连 HUST_WIRELESS / HUST_WIRELESS_2.4G，在 Safari 打开门户完成一次网页登录后再回 App"
+        } else if !ip.is_empty() {
+            "，且本机 IP 不在校园网 10.x 段，流量很可能经过路由器/热点/中继等 NAT 出口共享认证；该出口没有 ePortal 网页会话，App 无法向门户取得 userIndex/会话信息。请让手机直接连接学校 AP（HUST_WIRELESS / HUST_WIRELESS_2.4G，非 AUTO 无感网络），断开重连后再登录"
         } else {
-            "，本机可能通过 802.1X 无感认证或上级路由共享出口在线"
+            "；当前出口没有 ePortal 网页会话，App 无法向门户取得 userIndex/会话信息。请连接学校 AP（HUST_WIRELESS / HUST_WIRELESS_2.4G）后在门户完成登录"
         };
-        format!(
-            "{who}{hint}；该出口没有 ePortal 网页会话，App 无法向门户取得 userIndex/会话信息。请让手机直接连接学校 AP（HUST_WIRELESS / HUST_WIRELESS_2.4G，非 AUTO 无感网络），断开重连后再登录"
-        )
+        format!("{who}{hint}")
     }
 
     /// 自动守护/保活发现“外网正常但门户查不到会话”时，有节流地尝试一次真实重新认证；
