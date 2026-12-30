@@ -74,8 +74,10 @@ pub struct MobileCore {
     keepalive_failures: u32,
     last_account: Option<Instant>,
     last_account_retry_at: Option<Instant>,
+    last_auto_relogin: Option<Instant>,
     last_net: (String, String),
     last_gate_reason: String,
+    last_portal_diag: String,
     network_wifi: Option<bool>,
     network_ssid: String,
     /// 原生层上报的物理 Wi‑Fi IPv4，用于标记当前设备并从自助服务补全在线会话
@@ -131,6 +133,7 @@ impl MobileCore {
         if !data_dir.is_empty() {
             config::set_data_dir_override(data_dir);
         }
+        net::load_user_index_cache();
         let cfg = clamp(Config::load());
         let state = PersistedState::load();
         let last_net = if state.last_status.is_empty() {
@@ -147,8 +150,10 @@ impl MobileCore {
             keepalive_failures: 0,
             last_account: None,
             last_account_retry_at: None,
+            last_auto_relogin: None,
             last_net,
             last_gate_reason: String::new(),
+            last_portal_diag: String::new(),
             network_wifi: None,
             network_ssid: String::new(),
             local_ip: String::new(),
@@ -238,14 +243,95 @@ impl MobileCore {
         reason
     }
 
+    fn log_portal_diag(&mut self) {
+        let d = net::last_online_info_diag();
+        if !d.is_empty() && d != self.last_portal_diag {
+            self.last_portal_diag = d.clone();
+            self.log(format!("门户会话诊断：{d}"));
+        }
+    }
+
     /// 刷新在线账号：直接走门户 getOnlineUserInfo（成功后页面 userIndex / 缓存 userIndex / 旧通道兜底）
     fn refresh_online_account(&mut self, attempts: u32) -> Result<String, String> {
-        let (_, account) = net::get_online_info_with_retry(&self.cfg, attempts)?;
-        self.state.account = Some(account);
-        self.state.account_at = now_hms();
-        self.last_account = Some(Instant::now());
-        self.last_account_retry_at = None;
-        Ok("已刷新账号信息".into())
+        match net::get_online_info_with_retry(&self.cfg, attempts) {
+            Ok((_, account)) => {
+                self.state.account = Some(account);
+                self.state.account_at = now_hms();
+                self.last_account = Some(Instant::now());
+                self.last_account_retry_at = None;
+                Ok("已刷新账号信息".into())
+            }
+            Err(e) => {
+                self.log_portal_diag();
+                Err(e)
+            }
+        }
+    }
+
+    /// 已在线（外网可达）但门户查不到当前会话时，带着本机历史 queryString 重新向门户发起认证：
+    /// 门户在已在线状态下对同账号/同设备重复认证会返回成功并下发新的 userIndex，
+    /// 借此刷新门户会话、取回在线账号信息，而不是用自助服务数据替代门户会话。
+    fn portal_relogin_while_online(&mut self, portal_err: &str) -> Result<String, String> {
+        if let Some(block) = self.wifi_block_reason() {
+            return Err(block);
+        }
+        let qs = {
+            let saved = net::query_from_url(&self.cfg.portal_url);
+            if !saved.is_empty() {
+                saved
+            } else {
+                let fetched = net::fetch_portal_query(&self.cfg);
+                if !fetched.is_empty() {
+                    self.remember_qs(&fetched);
+                }
+                fetched
+            }
+        };
+        if qs.is_empty() {
+            return Err("未获取到认证参数 queryString，无法向门户重新认证".into());
+        }
+        if let Err(gate) = self.auth_gate() {
+            let reason = self.gate_blocked(gate);
+            return Err(format!("自动重新认证被防封策略拦截：{reason}"));
+        }
+        self.log(format!(
+            "门户未返回当前会话（{portal_err}），改向门户重新发起认证以刷新会话"
+        ));
+        self.auth_record();
+        match net::login(&self.cfg, &qs) {
+            Ok(msg) => Ok(self.refresh_after_login(&msg)),
+            Err(e) => {
+                self.state.failures = self.state.failures.saturating_add(1);
+                self.state.record_failure();
+                Err(e)
+            }
+        }
+    }
+
+    /// 自动守护/保活发现“外网正常但门户查不到会话”时，有节流地尝试一次真实重新认证；
+    /// 返回 None 表示不属于会话缺失、或仍在节流窗口内。
+    fn maybe_online_relogin(&mut self, err: &str) -> Option<String> {
+        let missing = err.contains("未获取到在线会话")
+            || err.contains("用户可能已经下线")
+            || err.contains("获取用户信息失败")
+            || err.contains("属于同账号其它设备");
+        if !missing {
+            return None;
+        }
+        let now = Instant::now();
+        if self
+            .last_auto_relogin
+            .map(|t| now.duration_since(t) < Duration::from_secs(120))
+            .unwrap_or(false)
+        {
+            return None;
+        }
+        self.last_auto_relogin = Some(now);
+        self.log_portal_diag();
+        match self.portal_relogin_while_online(err) {
+            Ok(action) => Some(action),
+            Err(re) => Some(format!("自动重新认证未成功：{re}")),
+        }
     }
 
     fn refresh_after_login(&mut self, msg: &str) -> String {
@@ -477,8 +563,21 @@ impl MobileCore {
                             } else {
                                 ""
                             };
-                            action = format!("保活失败{stale}：{e}");
-                            self.log(format!("保活失败：{e}（{sec} 秒后重试）"));
+                            let relogin = self.maybe_online_relogin(&e);
+                            match relogin {
+                                Some(outcome) if !outcome.starts_with("自动重新认证未成功") => {
+                                    action = outcome;
+                                    self.log("门户会话缺失，已自动重新向门户认证并刷新会话");
+                                }
+                                Some(outcome) => {
+                                    action = format!("保活失败{stale}：{e}");
+                                    self.log(format!("保活失败：{e}；{outcome}"));
+                                }
+                                None => {
+                                    action = format!("保活失败{stale}：{e}");
+                                    self.log(format!("保活失败：{e}（{sec} 秒后重试）"));
+                                }
+                            }
                         }
                     }
                 } else if self
@@ -506,8 +605,21 @@ impl MobileCore {
                             } else {
                                 ""
                             };
-                            action = format!("刷新账号信息失败{stale}：{e}");
-                            self.log(format!("刷新账号信息失败：{e}"));
+                            let relogin = self.maybe_online_relogin(&e);
+                            match relogin {
+                                Some(outcome) if !outcome.starts_with("自动重新认证未成功") => {
+                                    action = outcome;
+                                    self.log("门户会话缺失，已自动重新向门户认证并刷新会话");
+                                }
+                                Some(outcome) => {
+                                    action = format!("刷新账号信息失败{stale}：{e}");
+                                    self.log(format!("刷新账号信息失败：{e}；{outcome}"));
+                                }
+                                None => {
+                                    action = format!("刷新账号信息失败{stale}：{e}");
+                                    self.log(format!("刷新账号信息失败：{e}"));
+                                }
+                            }
                         }
                     }
                 }
@@ -576,7 +688,7 @@ impl MobileCore {
         }
         // 已在线且当前会话就是本账号：直接刷新账号信息，无需重复认证
         if net_status == NetStatus::Online {
-            let mut portal_err = String::from("门户返回的在线账号与当前账号不一致");
+            let portal_err: String;
             match net::get_online_info_with_retry(&self.cfg, 3) {
                 Ok((_, acc)) => {
                     if account_matches_user(&acc, user) {
@@ -588,17 +700,33 @@ impl MobileCore {
                         self.save();
                         return Ok(self.no_change_snapshot("当前已在线，已刷新账号信息".into(), true));
                     }
+                    let got = if acc.user_id.is_empty() { &acc.user_name } else { &acc.user_id };
+                    portal_err = format!("门户返回的在线账号（{got}）与当前账号 {user} 不一致");
+                    self.log_portal_diag();
                 }
-                Err(e) => portal_err = e,
+                Err(e) => {
+                    portal_err = e;
+                    self.log_portal_diag();
+                }
             }
-            // 门户官方成功页 userIndex / 已记住的 userIndex / 旧通道都没拿到本账号的在线会话：
-            // 明确报出门户返回的原因，不再用自助服务代替门户会话
-            let action = format!(
-                "当前已连接校园网且外网正常，但门户未返回当前账号的在线会话（{portal_err}）；请稍后重试或断开重连校园网 Wi‑Fi 后再认证"
-            );
-            self.log(action.clone());
-            self.save();
-            return Ok(self.no_change_snapshot(action, false));
+            // 已在线（外网可达）但门户查不到本机会话 / 会话不属于本账号：
+            // 不再停在报错，直接带本机历史 queryString 重新向门户认证，
+            // 由门户下发新的 userIndex 并刷新在线账号信息。
+            match self.portal_relogin_while_online(&portal_err) {
+                Ok(action) => {
+                    self.save();
+                    let ok = self.last_net.0 == "online";
+                    return Ok(self.no_change_snapshot(action, ok));
+                }
+                Err(e) => {
+                    let action = format!(
+                        "当前已连接校园网且外网正常，但门户未返回当前账号的在线会话（{portal_err}）；重新向门户认证未成功：{e}"
+                    );
+                    self.log(action.clone());
+                    self.save();
+                    return Ok(self.no_change_snapshot(action, false));
+                }
+            }
         }
         let qs = if qs.is_empty() {
             let fetched = net::fetch_portal_query(&self.cfg);
