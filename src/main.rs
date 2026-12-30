@@ -4011,6 +4011,61 @@ impl GuardApp {
                     }
                 });
 
+                // 关于作者
+                studio_panel(ui, &p, |ui| {
+                    section_heading(ui, &p, "关于作者", "独立设计、开发与维护");
+                    ui.row().w_fill().items_center().gap(14).mt(12).children(|ui| {
+                        ui.container(
+                            Style::column()
+                                .w(52.0)
+                                .h(52.0)
+                                .items_center()
+                                .justify_center()
+                                .rounded(26)
+                                .bg(p.accent_soft)
+                                .border(1, p.accent.alpha(0.25)),
+                        )
+                        .children(|ui| {
+                            ui.text("A")
+                                .text_size(20.0)
+                                .font_bold()
+                                .text_color(p.accent);
+                        });
+                        ui.column().gap(3).children(|ui| {
+                            ui.row().items_center().gap(8).children(|ui| {
+                                ui.text("Alleyf")
+                                    .text_size(15.5)
+                                    .font_bold()
+                                    .text_color(p.fg);
+                                status_pill(
+                                    ui,
+                                    p.accent,
+                                    p.accent_soft,
+                                    p.accent,
+                                    "独立开发者",
+                                );
+                            });
+                            ui.text("把复杂的连接留给程序，把简单的日常留给你。")
+                                .text_size(12.0)
+                                .text_color(p.muted);
+                            ui.text("github.com/Alleyf")
+                                .text_size(10.5)
+                                .text_color(p.ter)
+                                .mono();
+                        });
+                        ui.spacer();
+                        if action_button(
+                            ui,
+                            &p,
+                            "访问作者主页",
+                            Some(IconName::Globe),
+                            false,
+                        ) {
+                            open_url("https://github.com/Alleyf");
+                        }
+                    });
+                });
+
                 // 应用信息
                 studio_panel(ui, &p, |ui| {
                     section_heading(ui, &p, "应用信息", "本机安装与守护概况");
