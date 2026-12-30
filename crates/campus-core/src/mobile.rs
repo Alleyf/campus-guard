@@ -600,7 +600,6 @@ impl MobileCore {
                             action = self.gate_blocked(reason);
                         }
                         Ok(()) => {
-                            self.auth_record();
                             if qs.is_empty() {
                                 let fetched = net::fetch_portal_query(&self.cfg);
                                 if !fetched.is_empty() {
@@ -608,20 +607,22 @@ impl MobileCore {
                                 }
                                 qs = fetched;
                             }
-                            // 已在线时网关通常不再拦截下发 queryString。此时先通过门户成功页 /
-                            // 已保存 userIndex 刷新当前会话并取回账号信息，保证各端重复重连都能成功。
-                            if net_status == NetStatus::Online && qs.is_empty() {
+                            // 已在线但网关不再下发 queryString（网关被 VPN/DNS 干扰误判为 Portal、
+                            // 或已认证时走门户 IP 才可达）：先通过成功页 / 已保存 userIndex 刷新会话。
+                            // Android 绑定整进程到 Wi‑Fi 通常能直接命中 Online，iOS 受 VPN DNS 影响更易走到这里。
+                            if qs.is_empty() {
                                 match self.refresh_online_account(2) {
                                     Ok(note) => {
                                         self.portal_detached = false;
                                         auth_ok = true;
+                                        self.state.failures = 0;
                                         self.log(format!("手动重连成功：{note}"));
                                         action = "手动重连成功：已刷新会话".into();
                                     }
                                     Err(e) => {
                                         self.log(format!("手动重连未能刷新会话：{e}"));
                                         action = format!(
-                                            "当前已在线，但{}",
+                                            "手动重连失败：{}",
                                             diagnostics::public_message(
                                                 &format!("获取用户信息失败：{e}"),
                                                 self.cfg.debug_mode,
@@ -630,6 +631,7 @@ impl MobileCore {
                                     }
                                 }
                             } else {
+                                self.auth_record();
                                 match net::login(&self.cfg, &qs) {
                                     Ok(msg) => {
                                         self.portal_detached = false;
@@ -716,7 +718,6 @@ impl MobileCore {
                             action = self.gate_blocked(reason);
                         }
                         Ok(()) => {
-                            self.auth_record();
                             let qs = if qs.is_empty() {
                                 let fetched = net::fetch_portal_query(&self.cfg);
                                 if !fetched.is_empty() {
@@ -726,19 +727,44 @@ impl MobileCore {
                             } else {
                                 qs
                             };
-                            match net::login(&self.cfg, &qs) {
-                                Ok(msg) => {
-                                    action = self.refresh_after_login(&msg);
+                            if qs.is_empty() {
+                                // iOS 在 VPN 接管 DNS 时，外网域名探针可能失败而只测到门户 IP，
+                                // 已认证场景会被误判成 Portal 且拿不到 queryString；先刷新现有会话。
+                                match self.refresh_online_account(2) {
+                                    Ok(note) => {
+                                        self.portal_detached = false;
+                                        self.set_net(&NetStatus::Online, "门户会话已刷新");
+                                        self.state.failures = 0;
+                                        action = format!("已在线：{note}");
+                                        self.log("门户已认证在线，已刷新会话");
+                                    }
+                                    Err(e) => {
+                                        action = format!(
+                                            "认证未完成：{}",
+                                            diagnostics::public_message(
+                                                &format!("暂时未能获取门户会话参数（{e}）"),
+                                                self.cfg.debug_mode,
+                                            )
+                                        );
+                                        self.log(format!("门户已拦截但未取得认证参数：{e}"));
+                                    }
                                 }
-                                Err(e) => {
-                                    self.state.failures =
-                                        self.state.failures.saturating_add(1);
-                                    self.state.record_failure();
-                                    let text = net::auth_failure_text(&e);
-                                    action = text.clone();
-                                    self.log(format!("{text}"));
-                                    if self.state.failures >= self.cfg.max_failures {
-                                        self.log("连续认证失败已达上限，自动重试已暂停");
+                            } else {
+                                self.auth_record();
+                                match net::login(&self.cfg, &qs) {
+                                    Ok(msg) => {
+                                        action = self.refresh_after_login(&msg);
+                                    }
+                                    Err(e) => {
+                                        self.state.failures =
+                                            self.state.failures.saturating_add(1);
+                                        self.state.record_failure();
+                                        let text = net::auth_failure_text(&e);
+                                        action = text.clone();
+                                        self.log(format!("{text}"));
+                                        if self.state.failures >= self.cfg.max_failures {
+                                            self.log("连续认证失败已达上限，自动重试已暂停");
+                                        }
                                     }
                                 }
                             }
