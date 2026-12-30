@@ -168,6 +168,8 @@ struct ContentView: View {
     @State private var sortAscending = true
     @State private var deviceFilter = 0 // 0 全部 · 1 本机 · 2 无感认证 · 3 临时设备
     @State private var selectedIds: Set<String> = []
+    @State private var logSelecting = false
+    @State private var selectedLogIds: Set<Int> = []
     @State private var showDeviceMenu = false
     @State private var menuDevice: [String: Any]?
     @State private var lastDeviceSync = ""
@@ -308,6 +310,8 @@ struct ContentView: View {
         searchFocused = false
         editing = false
         selectedIds.removeAll()
+        logSelecting = false
+        selectedLogIds.removeAll()
         if tab == .devices && devices.isEmpty {
             loadDevices(announce: true)
         }
@@ -1362,26 +1366,72 @@ struct ContentView: View {
         let entries = logEntries()
         return VStack(spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
-                Text("日志")
+                Text(logSelecting ? "选择日志" : "日志")
                     .font(.system(size: 33, weight: .bold))
                     .tracking(-0.7)
                     .foregroundColor(HIG.label)
                 Spacer(minLength: 0)
-                Button(action: { requestClearLogsAlert() }) {
-                    Text("清空")
-                        .font(.system(size: 17))
-                        .foregroundColor(HIG.red)
-                        .padding(.vertical, 6)
-                        .padding(.horizontal, 4)
-                        .contentShape(Rectangle())
+                if logSelecting {
+                    Button(action: {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            logSelecting = false
+                            selectedLogIds.removeAll()
+                        }
+                    }) {
+                        Text("完成")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundColor(HIG.blue)
+                            .padding(.vertical, 6)
+                            .padding(.horizontal, 4)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    HStack(spacing: 16) {
+                        Button(action: {
+                            withAnimation(.easeInOut(duration: 0.15)) {
+                                logSelecting = true
+                                selectedLogIds.removeAll()
+                            }
+                        }) {
+                            Text("选择")
+                                .font(.system(size: 17))
+                                .foregroundColor(entries.isEmpty ? HIG.tertiary : HIG.blue)
+                                .padding(.vertical, 6)
+                                .padding(.horizontal, 2)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(entries.isEmpty)
+                        Button(action: { copyLogEntries(entries, filtered: !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }) {
+                            Text("复制")
+                                .font(.system(size: 17))
+                                .foregroundColor(entries.isEmpty ? HIG.tertiary : HIG.blue)
+                                .padding(.vertical, 6)
+                                .padding(.horizontal, 2)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(entries.isEmpty)
+                        Button(action: { requestClearLogsAlert() }) {
+                            Text("清空")
+                                .font(.system(size: 17))
+                                .foregroundColor(HIG.red)
+                                .padding(.vertical, 6)
+                                .padding(.horizontal, 2)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-                .buttonStyle(.plain)
             }
             .padding(.top, 4)
             .padding(.horizontal, 4)
             .padding(.bottom, 10)
 
-            Text((searchText.isEmpty ? "最近活动" : "搜索结果") + " · \(entries.count) 条")
+            Text(logSelecting
+                 ? "已选 \(selectedLogIds.count) 条 · 共 \(entries.count) 条"
+                 : (searchText.isEmpty ? "最近活动" : "搜索结果") + " · \(entries.count) 条")
                 .font(.system(size: 13))
                 .foregroundColor(HIG.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1414,8 +1464,26 @@ struct ContentView: View {
         }
     }
 
+    @ViewBuilder
     private func logRow(_ entry: LogEntry, first: Bool) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        let picked = selectedLogIds.contains(entry.id)
+        let content = HStack(alignment: .top, spacing: 10) {
+            if logSelecting {
+                ZStack {
+                    Circle()
+                        .fill(picked ? HIG.blue : Color.clear)
+                        .frame(width: 22, height: 22)
+                    Circle()
+                        .strokeBorder(picked ? HIG.blue : Color(red: 60 / 255, green: 60 / 255, blue: 67 / 255).opacity(0.34), lineWidth: 1.5)
+                        .frame(width: 22, height: 22)
+                    if picked {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(.white)
+                    }
+                }
+                .padding(.top, -1)
+            }
             Text(entry.time)
                 .font(.system(size: 12, design: .monospaced))
                 .monospacedDigit()
@@ -1429,11 +1497,30 @@ struct ContentView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
-        .padding(.leading, 16)
+        .padding(.leading, logSelecting ? 12 : 16)
         .padding(.trailing, 14)
         .padding(.vertical, 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
         .overlay(alignment: .top) {
-            if !first { rowDivider(inset: 16) }
+            if !first { rowDivider(inset: logSelecting ? 44 : 16) }
+        }
+
+        if logSelecting {
+            Button(action: {
+                withAnimation(.easeInOut(duration: 0.12)) {
+                    if picked { selectedLogIds.remove(entry.id) } else { selectedLogIds.insert(entry.id) }
+                }
+            }) {
+                content
+            }
+            .buttonStyle(.plain)
+        } else {
+            content.contextMenu {
+                Button(action: { copyLogEntries([entry], filtered: false) }) {
+                    Label("复制这条日志", systemImage: "doc.on.doc")
+                }
+            }
         }
     }
 
@@ -1446,6 +1533,9 @@ struct ContentView: View {
             }
             if selectedTab == .devices && editing {
                 batchBar
+            }
+            if selectedTab == .logs && logSelecting {
+                logBatchBar
             }
             tabBar
         }
@@ -1508,6 +1598,50 @@ struct ContentView: View {
         .padding(.horizontal, 16)
         .padding(.top, 8)
         .padding(.bottom, 6)
+    }
+
+    private var logBatchBar: some View {
+        let entries = logEntries()
+        let allIds = Set(entries.map { $0.id })
+        let allSelected = !entries.isEmpty && allIds.isSubset(of: selectedLogIds)
+        return HStack(spacing: 18) {
+            Text(selectedLogIds.isEmpty ? "选择日志" : "已选 \(selectedLogIds.count) 条")
+                .font(.system(size: 15))
+                .foregroundColor(HIG.secondary)
+            Spacer(minLength: 0)
+            Button(action: {
+                if allSelected {
+                    selectedLogIds.subtract(allIds)
+                } else {
+                    selectedLogIds.formUnion(allIds)
+                }
+            }) {
+                Text(allSelected ? "取消全选" : "全选")
+                    .font(.system(size: 16))
+                    .foregroundColor(entries.isEmpty ? HIG.tertiary : HIG.blue)
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 2)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(entries.isEmpty)
+            Button(action: {
+                let chosen = entries.filter { selectedLogIds.contains($0.id) }
+                copyLogEntries(chosen, filtered: false)
+            }) {
+                Text(selectedLogIds.isEmpty ? "复制" : "复制(\(selectedLogIds.count))")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(selectedLogIds.isEmpty ? HIG.tertiary : HIG.blue)
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 2)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(selectedLogIds.isEmpty)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(HIG.card.opacity(0.96))
     }
 
     private var batchBar: some View {
@@ -3238,6 +3372,17 @@ struct ContentView: View {
                 }
             }
         }
+    }
+
+    private func copyLogEntries(_ entries: [LogEntry], filtered: Bool) {
+        guard !entries.isEmpty else {
+            showToast("暂无日志可复制")
+            return
+        }
+        // 按时间正序输出（界面为新到旧），保留原始时间与完整消息
+        let text = entries.reversed().map { "[\($0.time)] \($0.message)" }.joined(separator: "\n")
+        UIPasteboard.general.string = text
+        showToast(filtered ? "已复制 \(entries.count) 条筛选日志" : "已复制 \(entries.count) 条日志")
     }
 
     private func requestClearLogsAlert() {

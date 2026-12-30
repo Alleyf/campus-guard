@@ -89,6 +89,23 @@ pub struct MobileCore {
     started_at: Instant,
 }
 
+/// 日志滚动清理：始终只保留最新 limit 条，并限制单条长度，防止状态文件无限增长。
+/// 启动加载、每次写入与每次落盘都会执行，等价于持续性的定期清理。
+pub(crate) fn trim_logs(logs: &mut Vec<String>, limit: usize) {
+    let keep = limit.clamp(20, 1000);
+    if logs.len() > keep {
+        let drop = logs.len() - keep;
+        logs.drain(0..drop);
+    }
+    const MAX_LINE_CHARS: usize = 2000;
+    for line in logs.iter_mut() {
+        if line.chars().count() > MAX_LINE_CHARS {
+            let cut: String = line.chars().take(MAX_LINE_CHARS).collect();
+            *line = format!("{cut}…");
+        }
+    }
+}
+
 /// 日志脱敏：避免把个人门户参数、RSA 密文与会话 Cookie 原文写入可导出的历史记录
 pub(crate) fn redact_log(text: &str) -> String {
     const KEYS: &[&str] = &[
@@ -149,6 +166,8 @@ impl MobileCore {
             state.account = None;
             state.account_at.clear();
         }
+        // 旧版本可能遗留大量历史日志，启动时立刻按上限裁剪，避免状态文件继续膨胀。
+        trim_logs(&mut state.logs, cfg.log_limit);
         let last_net = if state.last_status.is_empty() {
             ("待探测".into(), "启动后自动检测网络".into())
         } else {
@@ -179,10 +198,7 @@ impl MobileCore {
     fn log(&mut self, text: impl std::fmt::Display) {
         let line = format!("[{}] {}", now_hms(), redact_log(&text.to_string()));
         self.state.logs.push(line);
-        let limit = self.cfg.log_limit.clamp(20, 1000);
-        while self.state.logs.len() > limit {
-            self.state.logs.remove(0);
-        }
+        trim_logs(&mut self.state.logs, self.cfg.log_limit);
     }
 
     fn save(&mut self) {
@@ -191,6 +207,7 @@ impl MobileCore {
         self.state.last_status = self.last_net.0.clone();
         self.state.last_detail = self.last_net.1.clone();
         let mut st = self.state.clone();
+        trim_logs(&mut st.logs, self.cfg.log_limit);
         st.uptime_sec = self.state.uptime_sec.saturating_add(self.started_at.elapsed().as_secs());
         st.trim_daily();
         st.save();
@@ -1299,6 +1316,18 @@ mod tests {
         assert!(!s.contains("ABC123"));
         assert!(s.contains("queryString=***"));
         assert!(s.contains("JSESSIONID=***"));
+    }
+
+    #[test]
+    fn trim_logs_bounds_count_and_line_length() {
+        let mut logs: Vec<String> = (0..1500).map(|i| format!("[{i}] line")).collect();
+        trim_logs(&mut logs, 400);
+        assert_eq!(logs.len(), 400);
+        assert!(logs.first().unwrap().starts_with("[1100]"));
+        assert!(logs.last().unwrap().starts_with("[1499]"));
+        let mut huge = vec!["x".repeat(5000)];
+        trim_logs(&mut huge, 400);
+        assert!(huge[0].chars().count() <= 2001);
     }
 
     #[test]
