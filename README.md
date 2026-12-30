@@ -5,7 +5,7 @@
 <h1 align="center">CampusGuard</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.6.1-0D7E74?style=flat-square" alt="version">
+  <img src="https://img.shields.io/badge/version-v1.6.2-0D7E74?style=flat-square" alt="version">
   <img src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20Android%20%C2%B7%20iOS-0A4E4B?style=flat-square" alt="platforms">
   <img src="https://img.shields.io/badge/core-Rust%20%2B%20single%20source-dea584?style=flat-square" alt="rust">
   <img src="https://img.shields.io/badge/privacy-local%20only-4FE0BD?style=flat-square" alt="privacy">
@@ -286,7 +286,8 @@ iOS 任务无需配置 Secrets，任一 macOS 构建池成功即可发布。
 | v1.4.4 | 已在线重认证与会话持久化 | 已在线但门户查不到会话/账号不一致时直接带本机 queryString 重新向门户认证并刷新账号；userIndex 跨 App 重启持久化；失败日志附成功页 HTTP 状态、正文预览与各候选通道结果 | 已发布 |
 | **v1.4.5** | 成功页参数回捞 | 从 `redirectortosuccess.jsp` 的 302 Location/正文（含多层 URL 编码与外部网关拦截页）提取认证 queryString；成功页未下发 userIndex 时直接复用参数走官方 index.jsp → getOnlineUserInfo 流程或重新认证；诊断日志只输出 Location 路径与参数名 | 历史版本 |
 | **v1.4.6** | 无感认证（MAB）自动接管 | 已在线但门户无网页会话、且网关不下发 queryString 时，判定为无感认证：iOS 上报 en0 固定 MAC，调用门户 `cancelMacWithUserNameAndMac` 解除本机无感绑定，再重新触发网关拦截走 web-portal 认证取回真实会话；新增 `http://1.1.1.1/` IP 字面量探测绕过 VPN fake-ip DNS，失败日志附带逐项探测诊断 | 历史版本 |
-| **v1.6.1** | Android / PC 同步 Studio × Fintech 改版与深浅模式 | 将 iOS v1.6.0 的视觉体系同步到 Android 与 Windows 桌面端：Android 新增动态语义色板（浅色 `#F5F5F7` / 深色 `#0B0C0F`）、浅色光晕 Hero 卡与主操作按钮、Fintech KPI 看板、悬浮胶囊底部导航、品牌头部，并在「关于 → 外观」提供跟随系统 / 浅色 / 深色切换；深色下同步适配状态栏、导航栏、弹窗与开关配色。Windows 桌面端改用冷灰底 + 白卡 / 墨黑底 + 墨灰卡、青蓝强调色、20px 大圆角，重构品牌头部与总览 Hero + 六项 KPI 看板 + 实时倒计时 + 运行记录双栏；沿用设置页外观切换（跟随系统 / 浅色 / 深色） | **当前版本** |
+| **v1.6.2** | 桌面端侧栏工作台重构（Studio × Fintech） | Windows 桌面端从横向 Tab 改为左侧固定导航栏 + 右侧工作区的完整桌面布局：品牌区、当前学校卡片、7 个功能入口、底部守护状态与「切换学校 / 隐藏到托盘」；总览重做为 Hero 状态卡 + 当前校园网卡、六项 Fintech KPI、实时倒计时与运行记录双栏、低资源策略说明条；默认窗口扩大为 1320×900，浅色 / 深色模式与移动端同一套语义色板，保留全部桌面端功能与设置页外观切换 | **当前版本** |
+| **v1.6.1** | Android / PC 同步 Studio × Fintech 改版与深浅模式 | 将 iOS v1.6.0 的视觉体系同步到 Android 与 Windows 桌面端：Android 新增动态语义色板（浅色 `#F5F5F7` / 深色 `#0B0C0F`）、浅色光晕 Hero 卡与主操作按钮、Fintech KPI 看板、悬浮胶囊底部导航、品牌头部，并在「关于 → 外观」提供跟随系统 / 浅色 / 深色切换；深色下同步适配状态栏、导航栏、弹窗与开关配色。Windows 桌面端改用冷灰底 + 白卡 / 墨黑底 + 墨灰卡、青蓝强调色、20px 大圆角，重构品牌头部与总览 Hero + 六项 KPI 看板 + 实时倒计时 + 运行记录双栏；沿用设置页外观切换（跟随系统 / 浅色 / 深色） | 已发布 |
 | **v1.6.0** | Studio × Fintech 界面改版与深浅模式（iOS） | 参考 ScreenBench 的 Studio 极简轻白与 Fintech 数据看板：总览改为品牌头部 + 三列统计条 + 浅色光晕 Hero 卡（状态/会话胶囊、校徽、立即探测 / 门户登录）+「运行概况」双 KPI 卡（会话倒计时与下次探测进度）；守护项与账号卡重构；全局卡片统一 18pt 圆角、细描边与轻阴影，底部改为悬浮胶囊 Tab；新增「跟随系统 / 浅色 / 深色」外观设置（更多页持久化切换），全部颜色改为动态语义色，修复固定浅色模式；日志、设备、门户、报告、关于与弹层同步适配深浅色 | 已发布 |
 | **v1.5.1** | 移动端性能与稳定性专项 | 1 秒计时器仅在总览页驱动，非总览页不再每秒重算视图树；设备自动同步降频为设备页 60 秒 / 其他页 5 分钟，并加入探测去重与后台任务计数；iOS 后台刷新到期回调防重复 `setTaskCompleted`；日志批量选择改用稳定下标 id；Rust 核心无变化探测最多 60 秒落盘一次、短日志行跳过字符扫描、无门户会话时跳过无效门户请求、C FFI 捕获 panic 并从锁中毒恢复；修正 2.4G 无感认证诊断文案与自助服务统一身份认证密码说明 | 已发布 |
 | **v1.5.0** | 日志复制与滚动清理 | 日志页支持「选择」批量勾选 / 全选 / 复制所选，支持一键复制全部或当前搜索结果，「复制」按钮与长按单条复制；核心层启动、写入、落盘三处统一按 log_limit（默认 400，最大 1000）滚动裁剪日志并限制单条 2000 字，防止状态文件无限增长 | 历史版本 |

@@ -13,8 +13,8 @@ use campus_core::{
     schools, selfservice, state,
 };
 use cpui::{
-    App, AppControl, Appearance, Bitmap, ClipboardImage, Color, IconName, Options, Theme, Ui,
-    Window,
+    App, AppControl, Appearance, Bitmap, ClipboardImage, Color, CursorIcon, Gradient, IconName,
+    Options, Rect, Sizing, Style, Theme, Ui, Window,
 };
 use cpui_desktop::{Acquired, SingleInstance, Tray, TrayEvent, TrayItem, TrayMenu};
 use std::collections::HashMap;
@@ -95,6 +95,430 @@ impl SchoolForm {
 fn parse_hex_color(s: &str, fallback: u32) -> u32 {
     let t = s.trim().trim_start_matches("0x").trim_start_matches('#');
     u32::from_str_radix(t, 16).unwrap_or(fallback)
+}
+
+/// 桌面端 Studio × Fintech 语义色板：与 iOS / Android 保持同一套视觉语言。
+#[derive(Clone, Copy)]
+struct Palette {
+    dark: bool,
+    bg: Color,
+    side: Color,
+    card: Color,
+    card2: Color,
+    line: Color,
+    line2: Color,
+    fg: Color,
+    muted: Color,
+    ter: Color,
+    accent: Color,
+    accent_soft: Color,
+    action: Color,
+    on_action: Color,
+    green: Color,
+    green_soft: Color,
+    console: Color,
+    console_fg: Color,
+    console_sub: Color,
+    hero_a: Color,
+    hero_b: Color,
+    shadow: Color,
+}
+
+impl Palette {
+    fn of(t: &Theme) -> Self {
+        let dark = t.is_dark();
+        if dark {
+            Self {
+                dark,
+                bg: Color::hex(0x0B0C0F),
+                side: Color::hex(0x0F1115),
+                card: Color::hex(0x15171B),
+                card2: Color::hex(0x1A1D22),
+                line: Color::hex(0xFFFFFF).alpha(0.08),
+                line2: Color::hex(0xFFFFFF).alpha(0.12),
+                fg: Color::hex(0xF3F4F6),
+                muted: Color::hex(0xA0A3AD),
+                ter: Color::hex(0x6F727C),
+                accent: Color::hex(0x5AD8E6),
+                accent_soft: Color::hex(0x1A3E46),
+                action: Color::hex(0xF2F3F5),
+                on_action: Color::hex(0x111113),
+                green: Color::hex(0x3DD68C),
+                green_soft: Color::hex(0x3DD68C).alpha(0.12),
+                console: Color::hex(0x161B22),
+                console_fg: Color::hex(0xF3F4F6),
+                console_sub: Color::hex(0x9BA6B2),
+                hero_a: Color::hex(0x1C2128),
+                hero_b: Color::hex(0x12161B),
+                shadow: Color::hex(0x000000).alpha(0.35),
+            }
+        } else {
+            Self {
+                dark,
+                bg: Color::hex(0xF5F5F7),
+                side: Color::hex(0xFBFBFC),
+                card: Color::hex(0xFFFFFF),
+                card2: Color::hex(0xF7F8FA),
+                line: Color::hex(0x111113).alpha(0.07),
+                line2: Color::hex(0x111113).alpha(0.10),
+                fg: Color::hex(0x111113),
+                muted: Color::hex(0x60616A),
+                ter: Color::hex(0x9496A0),
+                accent: Color::hex(0x0B7A86),
+                accent_soft: Color::hex(0xDDF5F8),
+                action: Color::hex(0x111113),
+                on_action: Color::hex(0xFFFFFF),
+                green: Color::hex(0x15803D),
+                green_soft: Color::hex(0xE4F6EC),
+                console: Color::hex(0x111820),
+                console_fg: Color::hex(0xF3F4F6),
+                console_sub: Color::hex(0xA9E9F0),
+                hero_a: Color::hex(0xFFFFFF),
+                hero_b: Color::hex(0xEAF3F7),
+                shadow: Color::hex(0x111827).alpha(0.07),
+            }
+        }
+    }
+}
+
+fn canvas_dot(ui: &mut Ui<'_>, size: f32, color: Color) {
+    ui.canvas(size, size).paint(move |p| {
+        p.rounded(Rect::new(0.0, 0.0, size, size), size / 2.0, color);
+    });
+}
+
+fn progress_bar(ui: &mut Ui<'_>, p: &Palette, fraction: f64, soft: bool) {
+    let track = p.card2;
+    let accent = p.accent;
+    let soft_color = p.ter.alpha(0.55);
+    let frac = fraction.clamp(0.0, 1.0) as f32;
+    ui.canvas(Sizing::FILL, 6).paint(move |pnt| {
+        let (w, h) = pnt.size();
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        pnt.rounded(Rect::new(0.0, 0.0, w, h), h / 2.0, track);
+        if soft {
+            pnt.rounded(Rect::new(0.0, 0.0, w, h), h / 2.0, soft_color);
+        } else if frac > 0.0 {
+            let fw = (w * frac).max(h);
+            pnt.rounded(Rect::new(0.0, 0.0, fw, h), h / 2.0, accent);
+        }
+    });
+}
+
+fn studio_card_style(p: &Palette) -> Style {
+    Style::column()
+        .w_fill()
+        .px(20)
+        .py(18)
+        .gap(12)
+        .bg(p.card)
+        .border(1, p.line)
+        .rounded(20)
+        .shadow(14, 3, p.shadow)
+}
+
+fn page_heading(ui: &mut Ui<'_>, p: &Palette, title: &str, subtitle: &str) {
+    ui.container(Style::column().w_fill().px(28).pt(22).gap(0)).children(|ui| {
+        ui.text(title).text_size(26.0).font_bold().text_color(p.fg);
+        ui.text(subtitle).text_size(12.0).text_color(p.muted).mt(5);
+    });
+}
+
+fn action_button(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    label: &str,
+    icon: Option<IconName>,
+    primary: bool,
+) -> bool {
+    let (bg, fg, border) = if primary {
+        (p.action, p.on_action, p.action)
+    } else {
+        (p.card, p.fg, p.line2)
+    };
+    let hover_bg = if primary {
+        if p.dark {
+            Color::hex(0xE4E6EA)
+        } else {
+            Color::hex(0x24252A)
+        }
+    } else {
+        p.card2
+    };
+    let (_, resp) = ui
+        .container(
+            Style::row()
+                .h(36)
+                .px(15)
+                .gap(7)
+                .items_center()
+                .rounded(11)
+                .bg(bg)
+                .border(1, border),
+        )
+        .hover(move |s| s.bg(hover_bg))
+        .children_with_response(|ui| {
+            if let Some(ic) = icon {
+                ui.icon(ic).size(15.0).text_color(fg);
+            }
+            ui.text(label).text_size(12.5).font_semibold().text_color(fg);
+        });
+    if resp.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    resp.clicked()
+}
+
+fn status_pill(
+    ui: &mut Ui<'_>,
+    fg: Color,
+    bg: Color,
+    dot_color: Color,
+    label: &str,
+) {
+    ui.container(
+        Style::row()
+            .h(28)
+            .px(12)
+            .gap(6)
+            .items_center()
+            .rounded(14)
+            .bg(bg),
+    )
+    .children(|ui| {
+        canvas_dot(ui, 6.0, dot_color);
+        ui.text(label).text_size(11.5).font_semibold().text_color(fg);
+    });
+}
+
+fn nav_item(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    icon: IconName,
+    label: &str,
+    active: bool,
+    badge: Option<usize>,
+) -> bool {
+    let fg = if active { p.on_action } else { p.muted };
+    let bg = if active {
+        p.action
+    } else {
+        Color::hex(0x000000).alpha(0.0)
+    };
+    let hover_bg = p.card2;
+    let badge_bg = if active {
+        if p.dark {
+            Color::hex(0x111113).alpha(0.10)
+        } else {
+            Color::hex(0xFFFFFF).alpha(0.16)
+        }
+    } else {
+        p.card2
+    };
+    let badge_line = if active {
+        Color::hex(0x000000).alpha(0.0)
+    } else {
+        p.line
+    };
+    let (_, resp) = ui
+        .container(
+            Style::row()
+                .w_fill()
+                .h(40)
+                .px(12)
+                .gap(11)
+                .items_center()
+                .rounded(11)
+                .bg(bg)
+                .border(1, bg),
+        )
+        .hover(move |s| s.bg(hover_bg))
+        .children_with_response(|ui| {
+            ui.icon(icon).size(17.0).text_color(fg);
+            ui.text(label)
+                .text_size(13.0)
+                .font_semibold()
+                .text_color(fg);
+            ui.spacer();
+            if let Some(n) = badge {
+                ui.container(
+                    Style::row()
+                        .h(19)
+                        .px(6)
+                        .items_center()
+                        .justify_center()
+                        .rounded(9.5)
+                        .bg(badge_bg)
+                        .border(1, badge_line),
+                )
+                .children(|ui| {
+                    ui.text(n.to_string())
+                        .text_size(10.5)
+                        .font_semibold()
+                        .text_color(fg);
+                });
+            }
+        });
+    if resp.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    resp.clicked()
+}
+
+fn side_link(ui: &mut Ui<'_>, p: &Palette, icon: IconName, label: &str) -> bool {
+    let hover_bg = p.card2;
+    let (_, resp) = ui
+        .container(
+            Style::row()
+                .w_fill()
+                .h(34)
+                .px(10)
+                .gap(9)
+                .items_center()
+                .rounded(9),
+        )
+        .hover(move |s| s.bg(hover_bg))
+        .children_with_response(|ui| {
+            ui.icon(icon).size(15.0).text_color(p.muted);
+            ui.text(label).text_size(12.0).font_medium().text_color(p.muted);
+        });
+    if resp.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    resp.clicked()
+}
+
+fn kpi_card(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    label: &str,
+    value: &str,
+    suffix: Option<&str>,
+    sub: &str,
+    icon: IconName,
+    healthy: bool,
+) {
+    let style = Style::column()
+        .w_fill()
+        .min_h(104.0)
+        .px(16)
+        .py(14)
+        .justify_between()
+        .bg(p.card)
+        .border(1, p.line)
+        .rounded(17)
+        .shadow(12, 2, p.shadow);
+    ui.container(style).children(|ui| {
+        ui.row().w_fill().items_center().children(|ui| {
+            ui.text(label).text_size(11.0).text_color(p.muted);
+            ui.spacer();
+            ui.container(
+                Style::row()
+                    .w(23.0)
+                    .h(23.0)
+                    .items_center()
+                    .justify_center()
+                    .rounded(7)
+                    .bg(p.accent_soft),
+            )
+            .children(|ui| {
+                ui.icon(icon).size(12.5).text_color(p.accent);
+            });
+        });
+        ui.row().items_baseline().gap(2).children(|ui| {
+            ui.text(value).text_size(26.0).font_bold().text_color(p.fg);
+            if let Some(s) = suffix {
+                ui.text(s).text_size(12.0).font_semibold().text_color(p.muted);
+            }
+        });
+        ui.row().items_center().gap(5).children(|ui| {
+            if healthy {
+                canvas_dot(ui, 5.0, p.green);
+            }
+            ui.text(sub).text_size(10.5).text_color(p.ter);
+        });
+    });
+}
+
+fn task_row(
+    ui: &mut Ui<'_>,
+    p: &Palette,
+    name: &str,
+    time: &str,
+    title: &str,
+    tag: Option<&str>,
+    sub: &str,
+    progress: Option<f64>,
+    soft: bool,
+) {
+    ui.container(Style::row().w_fill().gap(20).items_center().py(11)).children(|ui| {
+        ui.column().w(148.0).gap(2).children(|ui| {
+            ui.text(name).text_size(11.5).text_color(p.muted);
+            ui.text(time)
+                .text_size(22.0)
+                .font_bold()
+                .mono()
+                .text_color(p.fg);
+        });
+        ui.column().w_fill().gap(4).children(|ui| {
+            ui.row().items_center().gap(6).children(|ui| {
+                ui.text(title).text_size(12.0).font_semibold().text_color(p.fg);
+                if let Some(t) = tag {
+                    ui.container(
+                        Style::row()
+                            .px(7)
+                            .py(2)
+                            .rounded(6)
+                            .bg(p.accent_soft),
+                    )
+                    .children(|ui| {
+                        ui.text(t).text_size(10.0).font_semibold().text_color(p.accent);
+                    });
+                }
+            });
+            ui.text(sub).text_size(11.0).text_color(p.ter);
+            progress_bar(ui, p, progress.unwrap_or(0.0), soft);
+        });
+    });
+}
+
+fn record_tile(ui: &mut Ui<'_>, p: &Palette, label: &str, value: usize) {
+    ui.container(
+        Style::column()
+            .w_fill()
+            .px(12)
+            .py(11)
+            .gap(4)
+            .rounded(12)
+            .bg(p.card2)
+            .border(1, p.line),
+    )
+    .children(|ui| {
+        ui.text(label).text_size(10.5).text_color(p.muted);
+        ui.row().items_baseline().gap(3).children(|ui| {
+            ui.text(value.to_string())
+                .text_size(20.0)
+                .font_bold()
+                .text_color(p.fg);
+            ui.text("次").text_size(10.5).text_color(p.muted);
+        });
+    });
+}
+
+fn chip(ui: &mut Ui<'_>, p: &Palette, label: &str) {
+    ui.container(
+        Style::row()
+            .px(10)
+            .py(5)
+            .rounded(14)
+            .bg(p.card2)
+            .border(1, p.line),
+    )
+    .children(|ui| {
+        ui.text(label).text_size(10.5).font_medium().text_color(p.muted);
+    });
 }
 
 struct GuardApp {
@@ -289,8 +713,8 @@ impl GuardApp {
 
     fn options(&self) -> Options {
         Options::new(format!("CampusGuard · {}", self.school().name))
-            .size(800, 640)
-            .min_size(640, 500)
+            .size(1320, 900)
+            .min_size(1040, 700)
             .centered()
             .appearance(self.appearance)
             .icon(self.logo.clone())
@@ -656,46 +1080,22 @@ impl App for GuardApp {
             .unwrap_or(0);
         ui.request_repaint_after(Duration::from_millis((1000 - sub_ms).max(20) as u64));
 
-        // 品牌头部：盾牌标 + CampusGuard + 学校 / 守护状态 + 胶囊操作
-        ui.row().w_fill().px(20).py(14).gap(12).items_center().children(|ui| {
-            ui.image(&self.brand_logo).size(38.0, 38.0);
-            ui.column().gap(2).children(|ui| {
-                ui.heading("CampusGuard");
-                ui.text(format_args!("{} · {}", s.short, snap.label)).muted().text_sm();
+        let p = Palette::of(&ui.theme());
+        // 桌面端：左侧固定导航 + 右侧工作区；所有页面共享同一套 Studio × Fintech 外壳
+        ui.row().w_fill().h_fill().gap(0).children(|ui| {
+            self.sidebar(ui, &snap, &s, &p);
+            ui.container(Style::column().w_fill().h_fill().bg(p.bg)).children(|ui| {
+                match self.tab {
+                    Tab::Overview => self.overview(ui, &snap),
+                    Tab::Account => self.account(ui, &snap),
+                    Tab::Devices => self.devices(ui, &snap),
+                    Tab::Reports => self.reports(ui, &snap),
+                    Tab::History => self.history(ui, &snap),
+                    Tab::Settings => self.settings(ui),
+                    Tab::Logs => self.logs(ui, &snap),
+                }
             });
-            ui.spacer();
-            ui.badge(if self.cfg.enabled { "校园网守护中" } else { "自愈已关闭" })
-                .when(self.cfg.enabled, |b| b.success());
-            ui.button("切换学校").ghost().small().clicked().then(|| {
-                self.cfg.school_onboarded = false;
-                self.picker_mode = PickerMode::List;
-                let _ = self.cfg.save();
-            });
-            ui.button("隐藏到托盘").ghost().small().clicked().then(|| ui.hide_window());
         });
-
-        ui.tabs(
-            &mut self.tab,
-            &[
-                (Tab::Overview, "总览"),
-                (Tab::Account, "账号信息"),
-                (Tab::Devices, "设备管理"),
-                (Tab::Reports, "守护报告"),
-                (Tab::History, "断线记录"),
-                (Tab::Settings, "自愈配置"),
-                (Tab::Logs, "运行日志"),
-            ],
-        );
-
-        match self.tab {
-            Tab::Overview => self.overview(ui, &snap),
-            Tab::Account => self.account(ui, &snap),
-            Tab::Devices => self.devices(ui, &snap),
-            Tab::Reports => self.reports(ui, &snap),
-            Tab::History => self.history(ui, &snap),
-            Tab::Settings => self.settings(ui),
-            Tab::Logs => self.logs(ui, &snap),
-        }
 
         if let Some(msg) = self.toast.take() {
             ui.alert(&msg).success();
@@ -704,6 +1104,160 @@ impl App for GuardApp {
 }
 
 impl GuardApp {
+    fn sidebar(&mut self, ui: &mut Ui<'_>, snap: &Snapshot, s: &SchoolProfile, p: &Palette) {
+        let probe_cd = fmt_countdown(snap.next_probe_at);
+        let uptime = fmt_duration(snap.uptime_sec.saturating_add(snap.started_at.elapsed().as_secs()));
+        ui.container(
+            Style::column()
+                .w(232.0)
+                .h_fill()
+                .px(14)
+                .pt(20)
+                .pb(16)
+                .gap(0)
+                .bg(p.side)
+                .border(1, p.line),
+        )
+        .children(|ui| {
+            // 品牌区
+            ui.row().w_fill().px(6).gap(11).items_center().children(|ui| {
+                ui.container(
+                    Style::row()
+                        .w(38.0)
+                        .h(38.0)
+                        .items_center()
+                        .justify_center()
+                        .rounded(12)
+                        .bg(p.action)
+                        .shadow(8, 2, p.shadow),
+                )
+                .children(|ui| {
+                    ui.icon(IconName::ShieldCheck)
+                        .size(20.0)
+                        .text_color(p.on_action);
+                });
+                ui.column().gap(2).children(|ui| {
+                    ui.text("CampusGuard").text_size(16.0).font_bold().text_color(p.fg);
+                    ui.text(format_args!("v{} · DESKTOP", env!("CARGO_PKG_VERSION")))
+                        .text_size(10.5)
+                        .text_color(p.ter);
+                });
+            });
+
+            // 当前学校卡片
+            ui.container(
+                Style::row()
+                    .w_fill()
+                    .mt(16)
+                    .px(11)
+                    .py(10)
+                    .gap(10)
+                    .items_center()
+                    .rounded(14)
+                    .bg(p.card)
+                    .border(1, p.line)
+                    .shadow(8, 2, p.shadow),
+            )
+            .children(|ui| {
+                ui.container(
+                    Style::row()
+                        .w(34.0)
+                        .h(34.0)
+                        .items_center()
+                        .justify_center()
+                        .rounded(17)
+                        .bg(Color::hex(0xFFFFFF))
+                        .border(1, p.line),
+                )
+                .children(|ui| {
+                    ui.image(&self.logo).size(27.0, 27.0);
+                });
+                ui.column().w_fill().gap(2).children(|ui| {
+                    ui.text(&s.name)
+                        .text_size(12.5)
+                        .font_semibold()
+                        .text_color(p.fg)
+                        .truncate();
+                    ui.text(format_args!("{} · 校园网守护", s.short))
+                        .text_size(10.0)
+                        .text_color(p.ter)
+                        .truncate();
+                });
+            });
+
+            ui.row().w_fill().px(10).mt(22).mb(8).children(|ui| {
+                ui.text("工作台").text_size(10.5).font_semibold().text_color(p.ter);
+            });
+
+            let history_count = snap.history.len();
+            let tabs: [(Tab, IconName, &str, Option<usize>); 7] = [
+                (Tab::Overview, IconName::Home, "总览", None),
+                (Tab::Account, IconName::User, "账号信息", None),
+                (Tab::Devices, IconName::Monitor, "设备管理", None),
+                (Tab::Reports, IconName::FileText, "守护报告", None),
+                (Tab::History, IconName::History, "断线记录", Some(history_count)),
+                (Tab::Settings, IconName::Settings, "自愈配置", None),
+                (Tab::Logs, IconName::Terminal, "运行日志", None),
+            ];
+            ui.column().w_fill().gap(3).children(|ui| {
+                for (tab, icon, label, badge) in tabs {
+                    let active = self.tab == tab;
+                    if nav_item(ui, p, icon, label, active, badge) {
+                        self.tab = tab;
+                    }
+                }
+            });
+
+            ui.spacer();
+
+            // 底部常驻守护状态卡
+            ui.container(
+                Style::column()
+                    .w_fill()
+                    .px(14)
+                    .py(13)
+                    .gap(0)
+                    .rounded(16)
+                    .bg(p.console)
+                    .border(1, p.line),
+            )
+            .children(|ui| {
+                ui.row().items_center().gap(7).children(|ui| {
+                    canvas_dot(ui, 7.0, p.green);
+                    ui.text(if self.cfg.enabled {
+                        "守护中 · 出口正常"
+                    } else {
+                        "守护已暂停"
+                    })
+                    .text_size(11.5)
+                    .font_medium()
+                    .text_color(p.console_sub);
+                });
+                ui.text(&probe_cd)
+                    .text_size(18.0)
+                    .font_bold()
+                    .mono()
+                    .text_color(p.console_fg)
+                    .mt(8);
+                ui.text(format_args!("下次网络探测 · 已守护 {uptime}"))
+                    .text_size(10.0)
+                    .text_color(Color::hex(0x8F9AA6))
+                    .mt(4);
+            });
+
+            ui.column().w_fill().mt(10).gap(4).children(|ui| {
+                if side_link(ui, p, IconName::ArrowLeftRight, "切换学校") {
+                    self.cfg.school_onboarded = false;
+                    self.picker_mode = PickerMode::List;
+                    let _ = self.cfg.save();
+                }
+                if side_link(ui, p, IconName::EyeOff, "隐藏到托盘") {
+                    ui.hide_window();
+                }
+            });
+        });
+    }
+
     /// 启动选校 / 切换学校：支持内置学校、手动添加学校与复制 Agent 自动配置提示词
     fn school_picker(&mut self, ui: &mut Ui<'_>) {
         match self.picker_mode {
@@ -1174,18 +1728,11 @@ impl GuardApp {
 
     fn overview(&mut self, ui: &mut Ui<'_>, snap: &Snapshot) {
         let t = ui.theme();
+        let p = Palette::of(&t);
         let s = self.school().clone();
         let (_, _, kind) = tray_icon_for(&snap.label, &s);
-        let status_color = match kind {
-            1 => t.success,
-            3 => t.warning,
-            _ => t.danger,
-        };
-        let welcome = snap
-            .account
-            .as_ref()
-            .map(|a| a.welcome_tip.clone())
-            .unwrap_or_default();
+        let online = kind == 1;
+        let warn = kind == 3;
         let probe_cd = fmt_countdown(snap.next_probe_at);
         let keepalive_cd = fmt_countdown(snap.next_keepalive_at);
         let probe_mode = probe_mode_label(snap.probe_mode, snap.failures);
@@ -1211,196 +1758,495 @@ impl GuardApp {
         } else {
             self.cfg.wifi_ssid.clone()
         };
+        let status_short = if online {
+            "在线".to_string()
+        } else if warn {
+            "确认中".to_string()
+        } else if snap.label.is_empty() {
+            "离线".to_string()
+        } else {
+            snap.label.clone()
+        };
+        let (status_fg, status_bg, status_dot) = if online {
+            (p.green, p.green_soft, p.green)
+        } else if warn {
+            (t.warning, t.warning.alpha(0.14), t.warning)
+        } else {
+            (t.danger, t.danger.alpha(0.12), t.danger)
+        };
+        let (eyebrow, hero_title) = if online {
+            ("网络在线 · 可以放心做事", "出口正常，正在安静守护。")
+        } else if warn {
+            ("状态确认中 · 守护不中断", "正在确认当前网络状态。")
+        } else {
+            ("网络离线 · 自动自愈中", "网络暂不可用，正在自愈。")
+        };
+        let hero_desc = if snap.detail.is_empty() {
+            format!("上次探测耗时 {} ms · 自动探测与自愈保持开启", snap.last_probe_ms)
+        } else {
+            format!("{} · 上次探测耗时 {} ms", snap.detail, snap.last_probe_ms)
+        };
+        let probe_tag = format!("本轮 {}s", snap.probe_total_sec);
+        let probe_sub = format!(
+            "上次探测耗时 {} ms · 外网探针只读数百字节，命中即断开",
+            snap.last_probe_ms
+        );
+        let keepalive_sub = format!(
+            "保活周期 {}s · 累计保活 {} 次",
+            self.cfg.keepalive_interval_sec, snap.keepalives
+        );
+        let auth_sub = format!(
+            "近 5 分钟认证 {}/{} 次 · 最小间隔 {}s · 随机抖动{}",
+            snap.auth_window_count,
+            self.cfg.auth_window_max,
+            self.cfg.auth_cooldown_sec,
+            if self.cfg.jitter { "开" } else { "关" },
+        );
+        let auth_title = if snap.auth_blocked_reason.is_empty() {
+            "防封策略生效中 · 未触发限流"
+        } else {
+            &snap.auth_blocked_reason
+        };
+        let auth_cd = fmt_countdown(snap.auth_cooldown_at);
+        let last_check = if snap.last_check.is_empty() { "-" } else { &snap.last_check };
+        let last_auth = if snap.last_auth.is_empty() { "-" } else { &snap.last_auth };
 
-        ui.scroll().w_fill().h_fill().px(20).py(12).children(|ui| {
-            // Hero 状态卡：身份 + 在线状态 + 主操作
-            ui.card().w_fill().p(20).children(|ui| {
-                ui.row().w_fill().gap(14).items_center().children(|ui| {
-                    ui.image(&self.logo).size(52.0, 52.0);
-                    ui.column().gap(3).children(|ui| {
-                        ui.text(format_args!(
-                            "{}{}",
-                            s.name,
-                            if welcome.is_empty() { String::new() } else { format!(" · {welcome}") }
-                        ))
-                        .font_bold();
-                        ui.text(format_args!(
-                            "{}{}",
-                            snap.label,
-                            if snap.detail.is_empty() { String::new() } else { format!(" · {}", snap.detail) }
-                        ))
-                        .text_color(status_color)
-                        .font_semibold()
-                        .text_sm();
-                    });
-                    ui.spacer();
-                    ui.badge(if self.cfg.enabled { "自愈已启用" } else { "自愈已关闭" })
-                        .when(self.cfg.enabled, |b| b.success());
+        // 顶部页面标题 + 主操作：固定在内容区顶部，下方内容独立滚动
+        ui.container(Style::row().w_fill().px(28).pt(22).gap(12).items_center()).children(|ui| {
+            ui.column().gap(0).children(|ui| {
+                ui.text("总览").text_size(26.0).font_bold().text_color(p.fg);
+                ui.row().items_center().gap(6).mt(5).children(|ui| {
+                    ui.text(&s.name).text_size(12.0).text_color(p.muted);
+                    ui.text("·").text_size(12.0).text_color(p.ter);
+                    ui.text(format_args!("上次探测 {last_check}"))
+                        .text_size(12.0)
+                        .text_color(p.muted);
+                    ui.text("·").text_size(12.0).text_color(p.ter);
+                    ui.text(format_args!("上次认证 {last_auth}"))
+                        .text_size(12.0)
+                        .text_color(p.muted);
                 });
-                ui.row().w_fill().gap(8).mt(14).children(|ui| {
-                    if ui.button("立即重连").icon(IconName::Refresh).primary().clicked() {
-                        if let Some(w) = &self.worker {
-                            w.send(Cmd::Reconnect);
-                        }
-                    }
-                    if ui.button("立即检测").outline().clicked() {
-                        if let Some(w) = &self.worker {
-                            w.send(Cmd::Check);
-                        }
-                    }
-                    if ui.button("查看账号").ghost().clicked() {
-                        self.tab = Tab::Account;
-                    }
-                    if ui.button("设备与自助服务").ghost().clicked() {
-                        self.tab = Tab::Devices;
-                    }
-                });
-                ui.text(format_args!(
-                    "Wi-Fi：{} · 目标：{} · 链路自愈{}",
-                    wifi_label,
-                    target_label,
-                    if self.cfg.wifi_reconnect { "已启用" } else { "已关闭" }
-                ))
-                .muted()
-                .text_sm()
-                .mt(10);
             });
-
-            // Fintech 双列 KPI 数据看板
-            ui.text("运行概况").font_semibold().mt(16);
-            ui.grid(150).gap(12).mt(8).children(|ui| {
-                for (name, value) in [
-                    ("累计探测", snap.checks.to_string()),
-                    ("自愈次数", snap.heals.to_string()),
-                    ("在线设备", snap.devices.devices.len().to_string()),
-                    ("连续失败", snap.failures.to_string()),
-                    ("保活次数", snap.keepalives.to_string()),
-                    ("在线 / 离线间隔", format!("{}s / {}s", self.cfg.idle_interval_sec, self.cfg.offline_interval_sec)),
-                ] {
-                    ui.card().children(|ui| {
-                        ui.text(name).muted().text_sm();
-                        ui.heading(value);
-                    });
+            ui.spacer();
+            status_pill(ui, status_fg, status_bg, status_dot, &status_short);
+            if action_button(ui, &p, "立即检测", Some(IconName::Refresh), false) {
+                if let Some(w) = &self.worker {
+                    w.send(Cmd::Check);
                 }
+            }
+            if action_button(ui, &p, "立即重连", Some(IconName::Zap), true) {
+                if let Some(w) = &self.worker {
+                    w.send(Cmd::Reconnect);
+                }
+            }
+        });
+
+        ui.scroll().w_fill().h_fill().px(28).pt(16).pb(20).children(|ui| {
+            // 第一行：Hero 状态卡 + 当前校园网身份卡
+            ui.grid_cols(2)
+                .w_fill()
+                .col_weights(&[1.62, 1.0])
+                .gap(16)
+                .children(|ui| {
+                    let hero_style = Style::column()
+                        .w_fill()
+                        .h_fill()
+                        .min_h(222.0)
+                        .px(24)
+                        .py(22)
+                        .gap(0)
+                        .justify_between()
+                        .rounded(20)
+                        .border(1, p.line)
+                        .bg_gradient(Gradient::linear(135.0, p.hero_a, p.hero_b))
+                        .overflow_hidden()
+                        .shadow(16, 4, p.shadow);
+                    ui.container(hero_style).children(|ui| {
+                        ui.row().w_fill().items_start().gap(12).children(|ui| {
+                            ui.column().w_fill().gap(0).children(|ui| {
+                                ui.row().items_center().gap(7).children(|ui| {
+                                    canvas_dot(ui, 7.0, status_dot);
+                                    ui.text(eyebrow)
+                                        .text_size(11.5)
+                                        .font_semibold()
+                                        .text_color(p.accent);
+                                });
+                                ui.text(hero_title)
+                                    .text_size(25.0)
+                                    .font_bold()
+                                    .text_color(p.fg)
+                                    .mt(10);
+                                ui.text(&hero_desc)
+                                    .text_size(12.5)
+                                    .text_color(p.muted)
+                                    .mt(7);
+                            });
+                            ui.container(
+                                Style::row()
+                                    .w(64.0)
+                                    .h(64.0)
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(18)
+                                    .bg(p.card)
+                                    .border(1, p.line)
+                                    .shadow(12, 3, p.shadow),
+                            )
+                            .children(|ui| {
+                                ui.icon(IconName::Wifi).size(30.0).text_color(p.accent);
+                            });
+                        });
+                        ui.row().w_fill().items_center().gap(26).mt(16).children(|ui| {
+                            ui.column().gap(3).children(|ui| {
+                                ui.text("当前网络").text_size(10.5).text_color(p.ter);
+                                ui.row().items_center().gap(6).children(|ui| {
+                                    ui.icon(IconName::Wifi).size(14.0).text_color(p.accent);
+                                    ui.text(format_args!("{wifi_label} · 目标 {target_label}"))
+                                        .text_size(12.5)
+                                        .font_semibold()
+                                        .text_color(p.fg);
+                                });
+                            });
+                            ui.column().gap(3).children(|ui| {
+                                ui.text("下次自动探测").text_size(10.5).text_color(p.ter);
+                                ui.text(&probe_cd)
+                                    .text_size(12.5)
+                                    .font_semibold()
+                                    .mono()
+                                    .text_color(p.fg);
+                            });
+                            ui.column().gap(3).children(|ui| {
+                                ui.text("链路自愈").text_size(10.5).text_color(p.ter);
+                                ui.text(if self.cfg.wifi_reconnect { "已启用" } else { "已关闭" })
+                                    .text_size(12.5)
+                                    .font_semibold()
+                                    .text_color(if self.cfg.wifi_reconnect { p.green } else { p.muted });
+                            });
+                        });
+                    });
+
+                    let identity_style = Style::column()
+                        .w_fill()
+                        .h_fill()
+                        .min_h(222.0)
+                        .px(20)
+                        .py(18)
+                        .gap(0)
+                        .rounded(20)
+                        .bg(p.card)
+                        .border(1, p.line)
+                        .shadow(14, 3, p.shadow);
+                    ui.container(identity_style).children(|ui| {
+                        ui.row().w_fill().items_center().gap(12).children(|ui| {
+                            ui.container(
+                                Style::row()
+                                    .w(48.0)
+                                    .h(48.0)
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(15)
+                                    .bg(Color::hex(0xFFFFFF))
+                                    .border(1, p.line)
+                                    .shadow(10, 2, p.shadow),
+                            )
+                            .children(|ui| {
+                                ui.image(&self.logo).size(38.0, 38.0);
+                            });
+                            ui.column().w_fill().gap(3).children(|ui| {
+                                ui.text("当前校园网").text_size(15.5).font_bold().text_color(p.fg);
+                                ui.text(format_args!("在线设备 {} 台", snap.devices.devices.len()))
+                                .text_size(11.0)
+                                .text_color(p.muted)
+                                .truncate();
+                            });
+                            ui.container(
+                                Style::row()
+                                    .px(8)
+                                    .py(4)
+                                    .rounded(7)
+                                    .bg(p.accent_soft),
+                            )
+                            .children(|ui| {
+                                ui.text(if self.cfg.enabled { "守护中" } else { "已关闭" })
+                                    .text_size(10.5)
+                                    .font_semibold()
+                                    .text_color(p.accent);
+                            });
+                        });
+                        ui.column().w_fill().mt(10).gap(0).children(|ui| {
+                            ui.container(Style::row().w_fill().justify_between().items_center().py(9))
+                                .children(|ui| {
+                                    ui.text("Wi-Fi 状态").text_size(12.0).text_color(p.muted);
+                                    ui.text(&wifi_label)
+                                        .text_size(12.0)
+                                        .font_semibold()
+                                        .text_color(if snap.wifi_connected_ssid.is_some() {
+                                            p.fg
+                                        } else {
+                                            p.muted
+                                        });
+                                });
+                            ui.separator();
+                            ui.container(Style::row().w_fill().justify_between().items_center().py(9))
+                                .children(|ui| {
+                                    ui.text("目标网络").text_size(12.0).text_color(p.muted);
+                                    ui.text(&target_label)
+                                        .text_size(12.0)
+                                        .font_semibold()
+                                        .text_color(p.fg);
+                                });
+                            ui.separator();
+                            ui.container(Style::row().w_fill().justify_between().items_center().py(9))
+                                .children(|ui| {
+                                    ui.text("链路自愈").text_size(12.0).text_color(p.muted);
+                                    ui.row().items_center().gap(5).children(|ui| {
+                                        if self.cfg.wifi_reconnect {
+                                            ui.icon(IconName::Check)
+                                                .size(13.0)
+                                                .text_color(p.accent);
+                                        }
+                                        ui.text(if self.cfg.wifi_reconnect { "已启用" } else { "已关闭" })
+                                            .text_size(12.0)
+                                            .font_semibold()
+                                            .text_color(p.fg);
+                                    });
+                                });
+                            ui.separator();
+                            ui.container(Style::row().w_fill().justify_between().items_center().py(7))
+                                .children(|ui| {
+                                    ui.text("账号与设备").text_size(12.0).text_color(p.muted);
+                                    ui.row().items_center().gap(6).children(|ui| {
+                                        if ui.button("查看账号").link().small().clicked() {
+                                            self.tab = Tab::Account;
+                                        }
+                                        if ui.button("自助服务").link().small().clicked() {
+                                            self.tab = Tab::Devices;
+                                        }
+                                    });
+                                });
+                        });
+                    });
+                });
+
+            // 第二行：Fintech 六项 KPI
+            ui.grid_cols(6).w_fill().gap(12).mt(16).children(|ui| {
+                kpi_card(
+                    ui,
+                    &p,
+                    "累计探测",
+                    &snap.checks.to_string(),
+                    None,
+                    "探针稳定运行",
+                    IconName::Globe,
+                    snap.checks > 0,
+                );
+                kpi_card(
+                    ui,
+                    &p,
+                    "自愈次数",
+                    &snap.heals.to_string(),
+                    None,
+                    "累计自动恢复",
+                    IconName::Zap,
+                    false,
+                );
+                kpi_card(
+                    ui,
+                    &p,
+                    "连续失败",
+                    &snap.failures.to_string(),
+                    None,
+                    if snap.failures == 0 { "当前无异常" } else { "正在自动恢复" },
+                    IconName::ShieldCheck,
+                    snap.failures == 0,
+                );
+                kpi_card(
+                    ui,
+                    &p,
+                    "保活次数",
+                    &snap.keepalives.to_string(),
+                    None,
+                    "会话持续有效",
+                    IconName::Refresh,
+                    false,
+                );
+                kpi_card(
+                    ui,
+                    &p,
+                    "在线探测",
+                    &self.cfg.idle_interval_sec.to_string(),
+                    Some("秒"),
+                    "在线探测间隔",
+                    IconName::Timer,
+                    false,
+                );
+                kpi_card(
+                    ui,
+                    &p,
+                    "离线重试",
+                    &self.cfg.offline_interval_sec.to_string(),
+                    Some("秒"),
+                    "指数退避保护",
+                    IconName::Timer,
+                    false,
+                );
             });
 
-            // 实时倒计时卡：探测 / 保活 / 退避均由 worker 的截止时刻逐秒计算
-            ui.card().w_fill().mt(12).p(18).children(|ui| {
-                ui.row().w_fill().items_center().gap(8).children(|ui| {
-                    ui.text("守护任务 · 实时倒计时").font_semibold();
-                    ui.spacer();
-                    ui.text(format_args!("已守护 {uptime}"))
-                        .muted()
-                        .mono()
-                        .text_sm();
+            // 第三行：守护任务倒计时 + 运行记录
+            ui.grid_cols(2)
+                .w_fill()
+                .col_weights(&[1.68, 1.0])
+                .gap(16)
+                .mt(16)
+                .children(|ui| {
+                    ui.container(studio_card_style(&p).h_fill().gap(0)).children(|ui| {
+                        ui.row().w_fill().items_center().gap(8).children(|ui| {
+                            ui.icon(IconName::Clock).size(16.0).text_color(p.accent);
+                            ui.text("守护任务 · 实时倒计时")
+                                .text_size(14.0)
+                                .font_bold()
+                                .text_color(p.fg);
+                            ui.spacer();
+                            ui.text("已守护").text_size(11.0).text_color(p.ter);
+                            ui.text(&uptime)
+                                .text_size(11.0)
+                                .font_semibold()
+                                .mono()
+                                .text_color(p.fg);
+                        });
+                        task_row(
+                            ui,
+                            &p,
+                            "下次网络探测",
+                            &probe_cd,
+                            &probe_mode,
+                            Some(probe_tag.as_str()),
+                            &probe_sub,
+                            progress_fraction(snap.next_probe_at, snap.probe_total_sec),
+                            false,
+                        );
+                        ui.separator();
+                        task_row(
+                            ui,
+                            &p,
+                            "下次会话保活",
+                            &keepalive_cd,
+                            &keepalive_desc,
+                            None,
+                            &keepalive_sub,
+                            progress_fraction(snap.next_keepalive_at, snap.keepalive_total_sec),
+                            false,
+                        );
+                        ui.separator();
+                        task_row(
+                            ui,
+                            &p,
+                            "认证冷却",
+                            &auth_cd,
+                            auth_title,
+                            None,
+                            &auth_sub,
+                            Some(1.0),
+                            true,
+                        );
+                    });
+
+                    ui.container(studio_card_style(&p).h_fill().gap(0)).children(|ui| {
+                        ui.row().w_fill().items_center().gap(8).children(|ui| {
+                            ui.icon(IconName::History).size(16.0).text_color(p.accent);
+                            ui.text("运行记录")
+                                .text_size(14.0)
+                                .font_bold()
+                                .text_color(p.fg);
+                            ui.spacer();
+                            ui.text("最近事件").text_size(11.0).text_color(p.ter);
+                        });
+                        ui.grid_cols(2).w_fill().gap(10).mt(12).children(|ui| {
+                            record_tile(ui, &p, "累计断线", snap.history.len());
+                            record_tile(ui, &p, "被挤掉", evicted_n);
+                            record_tile(ui, &p, "自动失活", expired_n);
+                            record_tile(ui, &p, "链路中断", link_n);
+                        });
+                        ui.container(Style::row().w_fill().justify_between().items_center().mt(12))
+                            .children(|ui| {
+                                ui.row().items_center().gap(6).children(|ui| {
+                                    ui.icon(IconName::Clock).size(13.0).text_color(p.accent);
+                                    ui.text("上次认证").text_size(11.0).text_color(p.muted);
+                                });
+                                ui.text(last_auth)
+                                    .text_size(11.0)
+                                    .font_semibold()
+                                    .mono()
+                                    .text_color(p.fg);
+                            });
+                        ui.container(Style::row().w_fill().justify_between().items_center().mt(6))
+                            .children(|ui| {
+                                ui.row().items_center().gap(6).children(|ui| {
+                                    ui.icon(IconName::Clock).size(13.0).text_color(p.accent);
+                                    ui.text("上次探测").text_size(11.0).text_color(p.muted);
+                                });
+                                ui.text(last_check)
+                                    .text_size(11.0)
+                                    .font_semibold()
+                                    .mono()
+                                    .text_color(p.fg);
+                            });
+                    });
                 });
 
-                ui.row().w_fill().gap(14).items_center().mt(12).children(|ui| {
-                    ui.column().w(150.0).gap(2).children(|ui| {
-                        ui.text("下次网络探测").muted().text_sm();
-                        ui.heading(&probe_cd).mono();
-                    });
-                    ui.column().w_fill().gap(4).children(|ui| {
-                        ui.text(&probe_mode).text_sm();
-                        ui.text(format_args!(
-                            "本轮间隔 {}s · 上次探测耗时 {} ms",
-                            snap.probe_total_sec, snap.last_probe_ms
-                        ))
-                        .muted()
-                        .text_sm();
-                        if let Some(f) = progress_fraction(snap.next_probe_at, snap.probe_total_sec) {
-                            ui.progress(f);
-                        }
-                    });
+            // 底部：低资源策略说明条
+            ui.container(
+                Style::row()
+                    .w_fill()
+                    .mt(16)
+                    .px(18)
+                    .py(13)
+                    .gap(12)
+                    .items_center()
+                    .rounded(16)
+                    .bg(p.card)
+                    .border(1, p.line)
+                    .shadow(10, 2, p.shadow),
+            )
+            .children(|ui| {
+                ui.container(
+                    Style::row()
+                        .w(30.0)
+                        .h(30.0)
+                        .items_center()
+                        .justify_center()
+                        .rounded(9)
+                        .bg(p.accent_soft),
+                )
+                .children(|ui| {
+                    ui.icon(IconName::Cpu).size(16.0).text_color(p.accent);
                 });
-
-                ui.row().w_fill().gap(14).items_center().mt(10).children(|ui| {
-                    ui.column().w(150.0).gap(2).children(|ui| {
-                        ui.text("下次会话保活").muted().text_sm();
-                        ui.heading(&keepalive_cd).mono();
-                    });
-                    ui.column().w_fill().gap(4).children(|ui| {
-                        ui.text(&keepalive_desc).text_sm();
-                        ui.text(format_args!(
-                            "保活周期 {}s · 累计保活 {} 次",
-                            self.cfg.keepalive_interval_sec, snap.keepalives
-                        ))
-                        .muted()
-                        .text_sm();
-                        if let Some(f) = progress_fraction(snap.next_keepalive_at, snap.keepalive_total_sec) {
-                            ui.progress(f);
-                        }
-                    });
+                ui.column().w_fill().gap(2).children(|ui| {
+                    ui.text("低资源策略").text_size(12.0).font_bold().text_color(p.fg);
+                    ui.text("无 WebView / 无浏览器内核，运行负载更低；隐藏到托盘后零重绘。")
+                        .text_size(10.5)
+                        .text_color(p.muted)
+                        .truncate();
                 });
-
-                let auth_cd = fmt_countdown(snap.auth_cooldown_at);
-                ui.row().w_fill().gap(14).items_center().mt(10).children(|ui| {
-                    ui.column().w(150.0).gap(2).children(|ui| {
-                        ui.text("认证冷却").muted().text_sm();
-                        ui.heading(&auth_cd).mono();
-                    });
-                    ui.column().w_fill().gap(4).children(|ui| {
-                        ui.text(if snap.auth_blocked_reason.is_empty() {
-                            "防封策略生效中 · 未触发限流"
-                        } else {
-                            &snap.auth_blocked_reason
-                        })
-                        .text_sm();
-                        ui.text(format_args!(
-                            "近 5 分钟认证 {}/{} 次 · 最小间隔 {}s · 随机抖动{}",
-                            snap.auth_window_count,
-                            self.cfg.auth_window_max,
-                            self.cfg.auth_cooldown_sec,
-                            if self.cfg.jitter { "开" } else { "关" },
-                        ))
-                        .muted()
-                        .text_sm();
-                        if let Some(f) = progress_fraction(snap.auth_cooldown_at, snap.auth_cooldown_total_sec) {
-                            ui.progress(f);
-                        }
-                    });
-                });
-            });
-
-            // 运行记录 + 低资源策略双栏信息
-            ui.row().w_fill().gap(12).mt(12).children(|ui| {
-                ui.column().w_fill().children(|ui| {
-                    ui.card().w_fill().children(|ui| {
-                        ui.text("运行记录").font_semibold();
-                        ui.text(format_args!(
-                            "累计断线 {} 次 · 被挤掉 {} 次 · 自动失活 {} 次 · 链路中断 {} 次",
-                            snap.history.len(), evicted_n, expired_n, link_n
-                        ))
-                        .muted()
-                        .text_sm()
-                        .mt(4);
-                        ui.text(format_args!(
-                            "上次探测 {} · 上次认证 {}",
-                            if snap.last_check.is_empty() { "-" } else { &snap.last_check },
-                            if snap.last_auth.is_empty() { "-" } else { &snap.last_auth },
-                        ))
-                        .muted()
-                        .text_sm()
-                        .mt(4);
-                    });
-                });
-                ui.column().w_fill().children(|ui| {
-                    ui.card().w_fill().children(|ui| {
-                        ui.text("低资源策略").font_semibold();
-                        ui.text("无 WebView / 无浏览器内核；探针只读数百字节；最小间隔 + 频次上限 + 指数退避 + 失败熔断；隐藏到托盘后零重绘。")
-                            .muted()
-                            .text_sm()
-                            .mt(4);
-                    });
+                ui.row().gap(7).items_center().children(|ui| {
+                    chip(ui, &p, "无 WebView");
+                    chip(ui, &p, "只读探针");
+                    chip(ui, &p, "指数退避");
+                    chip(ui, &p, "托盘零重绘");
                 });
             });
         });
     }
 
     fn account(&mut self, ui: &mut Ui<'_>, snap: &Snapshot) {
-        ui.scroll().w_fill().h_fill().px(16).children(|ui| {
+        let p = Palette::of(&ui.theme());
+        page_heading(ui, &p, "账号信息", "当前认证账号、套餐与会话标识");
+        ui.scroll().w_fill().h_fill().px(28).pt(16).pb(20).children(|ui| {
             ui.row().w_fill().items_center().gap(8).mb(10).children(|ui| {
-                ui.text("当前认证账号").font_semibold();
+                ui.text("当前认证账号")
+                    .text_size(14.0)
+                    .font_bold()
+                    .text_color(p.fg);
                 ui.spacer();
                 ui.text(format_args!(
                     "更新于 {}",
@@ -1477,9 +2323,14 @@ impl GuardApp {
     }
 
     fn devices(&mut self, ui: &mut Ui<'_>, snap: &Snapshot) {
+        let p = Palette::of(&ui.theme());
+        page_heading(ui, &p, "设备管理", "本机当前会话、同账号在线设备与自助服务");
         let s = self.school().clone();
-        ui.scroll().w_fill().h_fill().px(16).children(|ui| {
-            ui.text("本机当前会话").font_semibold();
+        ui.scroll().w_fill().h_fill().px(28).pt(16).pb(20).children(|ui| {
+            ui.text("本机当前会话")
+                .text_size(14.0)
+                .font_bold()
+                .text_color(p.fg);
             let a = snap.account.as_ref();
             let get = |k: &str| -> &str {
                 a.and_then(|x| match k {
@@ -1741,9 +2592,14 @@ impl GuardApp {
             (Some(Cause::LinkDown), "链路中断", link),
         ];
 
-        ui.scroll().w_fill().h_fill().px(16).py(8).children(|ui| {
+        let p = Palette::of(&ui.theme());
+        page_heading(ui, &p, "断线记录", "断线原因、门户证据与自愈结果");
+        ui.scroll().w_fill().h_fill().px(28).pt(16).pb(20).children(|ui| {
             ui.row().w_fill().items_center().gap(8).children(|ui| {
-                ui.text("断线记录").font_semibold();
+                ui.text("断线事件")
+                    .text_size(14.0)
+                    .font_bold()
+                    .text_color(p.fg);
                 ui.spacer();
                 ui.text(format_args!(
                     "共 {} 条 · 持久化保存，重启不丢失",
@@ -1806,10 +2662,12 @@ impl GuardApp {
     }
 
     fn settings(&mut self, ui: &mut Ui<'_>) {
+        let p = Palette::of(&ui.theme());
+        page_heading(ui, &p, "自愈配置", "网络探测、会话保活、防封策略与外观");
         let snap = self.worker.as_ref().map(|w| w.snapshot()).unwrap_or_default();
         let probe_cd = fmt_countdown(snap.next_probe_at);
         let keepalive_cd = fmt_countdown(snap.next_keepalive_at);
-        ui.scroll().w_fill().h_fill().px(16).children(|ui| {
+        ui.scroll().w_fill().h_fill().px(28).pt(16).pb(20).children(|ui| {
             let s = self.school().clone();
             ui.card().w_fill().children(|ui| {
                 ui.text("当前调度状态").font_semibold();
@@ -2238,9 +3096,14 @@ impl GuardApp {
             .unwrap_or_else(|| report::current_report(range, &self.cfg));
         let share = report::share_text(&rep);
 
-        ui.column().w_fill().h_fill().px(16).py(8).children(|ui| {
+        let p = Palette::of(&ui.theme());
+        page_heading(ui, &p, "守护报告", "日报与周报、守护评分与分享卡片");
+        ui.column().w_fill().h_fill().px(28).pt(16).pb(20).children(|ui| {
             ui.row().w_fill().items_center().gap(8).mb(8).children(|ui| {
-                ui.text("守护报告").font_semibold();
+                ui.text("报告摘要")
+                    .text_size(14.0)
+                    .font_bold()
+                    .text_color(p.fg);
                 ui.badge(&rep.label).primary();
                 ui.text(format_args!("{} · {}", rep.from, rep.to))
                     .muted()
@@ -2373,7 +3236,9 @@ impl GuardApp {
     }
 
     fn logs(&mut self, ui: &mut Ui<'_>, snap: &Snapshot) {
-        ui.column().w_fill().h_fill().px(16).py(8).children(|ui| {
+        let p = Palette::of(&ui.theme());
+        page_heading(ui, &p, "运行日志", "最近运行事件、探测细节与即时操作");
+        ui.column().w_fill().h_fill().px(28).pt(16).pb(20).children(|ui| {
             ui.row().w_fill().gap(8).mb(8).children(|ui| {
                 ui.text(format_args!("最近 {} 条（最多 {} 条）", snap.logs.len(), self.cfg.log_limit))
                     .muted();
