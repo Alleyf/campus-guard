@@ -238,15 +238,29 @@ public class MainActivity extends Activity {
     // ---------- 外观主题 ----------
 
     private String appearancePref() {
-        String v = prefs().getString(KEY_APPEARANCE, "system");
-        return "light".equals(v) || "dark".equals(v) ? v : "system";
+        String v = prefs().getString(KEY_APPEARANCE, "auto");
+        if (v == null || v.isEmpty()) return "auto";
+        return v;
     }
+
+    private boolean isTimeDark() {
+        int hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
+        return hour < 7 || hour >= 19;
+    }
+
+    private boolean isAutoMode() {
+        return "auto".equals(appearancePref());
+    }
+
+    private boolean isDarkTheme = false;
 
     private void applyTheme() {
         String mode = appearancePref();
         boolean systemDark = (getResources().getConfiguration().uiMode
                 & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        boolean dark = "dark".equals(mode) || ("system".equals(mode) && systemDark);
+        boolean dark = "dark".equals(mode) || ("light".equals(mode) ? false
+                : ("system".equals(mode) ? systemDark : isTimeDark()));
+        isDarkTheme = dark;
         if (dark) {
             C_PRIMARY = Color.parseColor("#5AD8E6");
             C_ON_PRIMARY = Color.parseColor("#0B0C0F");
@@ -941,7 +955,7 @@ public class MainActivity extends Activity {
         LinearLayout heroActions = new LinearLayout(this);
         heroActions.setOrientation(LinearLayout.HORIZONTAL);
         heroActions.setGravity(Gravity.CENTER_VERTICAL);
-        View probeBtn = filledButton("立即探测", R.drawable.ic_bolt, false, v -> probeNow());
+        View probeBtn = filledButton("立即重连", R.drawable.ic_bolt, false, v -> reconnectNow());
         TextView portalBtn = outlinedButton("门户登录", v -> switchTab(TAB_PORTAL));
         heroActions.addView(probeBtn, new LinearLayout.LayoutParams(0, dp(48), 1.25f));
         LinearLayout.LayoutParams pblp = new LinearLayout.LayoutParams(0, dp(48), 1f);
@@ -1182,6 +1196,10 @@ public class MainActivity extends Activity {
         overviewTicker = new Runnable() {
             @Override
             public void run() {
+                if (isAutoMode() && isDarkTheme != isTimeDark()) {
+                    applyTheme();
+                    renderAll();
+                }
                 if (tab == TAB_OVERVIEW) updateLiveStats();
                 // 关闭「自动探测与自愈」后：不再周期探测、不刷新设备、进度条静止
                 if (guardEnabled()) {
@@ -2535,6 +2553,23 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void reconnectNow() {
+        NetworkState.sync(this);
+        toast("正在立即重连…");
+        runAsync(p -> Core.call("reconnect"), "{}", resp -> {
+            if (resp.optBoolean("ok")) {
+                JSONObject data = resp.optJSONObject("data");
+                applySnapshot(data);
+                String action = data != null ? data.optString("action", "") : "";
+                toast(action.isEmpty() ? "重连完成" : action);
+            } else {
+                toastError(resp);
+            }
+            renderAll();
+            autoLoadDevicesIfNeeded();
+        });
+    }
+
     private void autoProbe() {
         NetworkState.sync(this);
         runAsync(p -> Core.call("auto_probe"), "{}", resp -> {
@@ -3296,15 +3331,15 @@ public class MainActivity extends Activity {
         contentHost.addView(author, new LinearLayout.LayoutParams(MATCH, WRAP));
 
         // 外观
-        contentHost.addView(sectionTitle("外观", "浅色 · 深色 · 跟随系统"));
+        contentHost.addView(sectionTitle("外观", "按时间 · 浅色 · 深色 · 跟随系统"));
         LinearLayout appearanceCard = card(22, 16);
         appearanceCard.addView(tv("主题外观", 15f, C_ON_SURFACE, true));
-        TextView appearanceSub = hintText("跟随系统会自动适配手机的浅色与深色模式，选择后立即生效。");
+        TextView appearanceSub = hintText("默认按当前时间自动切换：07:00–19:00 浅色，19:00–次日 07:00 深色；也可固定浅色/深色或跟随系统。");
         LinearLayout.LayoutParams aslp = new LinearLayout.LayoutParams(MATCH, WRAP);
         aslp.topMargin = dp(4);
         appearanceCard.addView(appearanceSub, aslp);
-        final String[] appModes = {"system", "light", "dark"};
-        final String[] appLabels = {"跟随系统", "浅色", "深色"};
+        final String[] appModes = {"auto", "light", "dark", "system"};
+        final String[] appLabels = {"自动", "浅色", "深色", "跟随系统"};
         String curMode = appearancePref();
         int appSel = 0;
         for (int i = 0; i < appModes.length; i++) if (appModes[i].equals(curMode)) appSel = i;

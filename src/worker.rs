@@ -79,6 +79,9 @@ pub struct Snapshot {
     pub wifi_radio_on: bool,
     pub wifi_profiles: Vec<String>,
     pub wifi_last_action: String,
+    /// 桌面端有线以太网状态（移动端无此能力，仅 Wi-Fi）
+    pub ethernet_connected: bool,
+    pub ethernet_name: Option<String>,
     /// 自助服务系统在线设备清单（含无感认证设备）
     pub devices: selfservice::DeviceCache,
 }
@@ -117,6 +120,8 @@ impl Default for Snapshot {
             wifi_radio_on: true,
             wifi_profiles: Vec::new(),
             wifi_last_action: String::new(),
+            ethernet_connected: false,
+            ethernet_name: None,
             devices: selfservice::DeviceCache::default(),
         }
     }
@@ -745,18 +750,26 @@ impl Guard {
     /// 同步无线状态与系统已保存配置，供总览与 Wi-Fi 下拉实时展示
     fn refresh_wifi_status(&self) -> wifi::WifiStatus {
         let st = wifi::status();
+        let eth = wifi::ethernet_status();
         if let Ok(mut s) = self.snap.write() {
             s.wifi_connected_ssid = st.connected_ssid.clone();
             s.wifi_radio_on = st.radio_on;
             s.wifi_profiles = st.profiles.clone();
+            s.ethernet_connected = eth.connected;
+            s.ethernet_name = eth.name.clone();
         }
         st
     }
 
-    /// Wi-Fi 链路自愈：仅在链路断开时按独立冷却策略尝试重连已保存的校园网络
+    /// Wi-Fi 链路自愈：仅在链路断开时按独立冷却策略尝试重连已保存的校园网络。
+    /// 桌面端若已接入有线以太网，则自动自愈不再强行切换 Wi-Fi；用户仍可手动点击“立即重连 Wi-Fi”。
     fn maybe_wifi_reconnect(&mut self, manual: bool) {
         let st = self.refresh_wifi_status();
+        let eth_connected = self.snap.read().map(|s| s.ethernet_connected).unwrap_or(false);
         if !manual {
+            if eth_connected {
+                return;
+            }
             if !self.cfg.wifi_reconnect {
                 return;
             }

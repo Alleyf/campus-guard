@@ -551,6 +551,83 @@ impl MobileCore {
         })
     }
 
+    /// 手动「立即重连」：与桌面端 Cmd::Reconnect 对齐。
+    /// 移动端只有 Wi-Fi，因此先确认物理 Wi-Fi 在线；随后无论当前探测结果是
+    /// Portal 还是 Online，都主动向门户发起一次登录，刷新/重建网页会话。
+    /// 不套用自动守护的失败次数上限与勿扰暂停，但保留防封认证频控。
+    fn do_reconnect(&mut self) -> Value {
+        self.log("手动触发立即重连");
+        if self.network_wifi == Some(false) {
+            let action = "当前未连接 Wi‑Fi（移动端仅支持 Wi‑Fi），请先连接校园网".to_string();
+            self.log(action.clone());
+            let mut out = self.snapshot_json();
+            out["action"] = Value::String(action);
+            out["auth_ok"] = Value::Bool(false);
+            return out;
+        }
+        let (net_status, mut qs, detail) = net::probe(&self.cfg);
+        self.state.checks += 1;
+        self.state.record_check(net_status == NetStatus::Online);
+        self.state.last_check = now_hms();
+        self.remember_qs(&qs);
+        let mut auth_ok = false;
+        let action;
+        match net_status {
+            NetStatus::LinkDown => {
+                self.set_net(&NetStatus::LinkDown, &detail);
+                action = format!("链路不可达，无法立即重连：{detail}。请检查校园 Wi‑Fi 连接");
+                self.log(action.clone());
+            }
+            NetStatus::Portal | NetStatus::Online => {
+                self.set_net(&net_status, &detail);
+                if self.cfg.username.trim().is_empty() || self.cfg.password.is_empty() {
+                    action = "未配置账号，请先填写校园网账号与密码".into();
+                    self.log(action.clone());
+                } else {
+                    match self.auth_gate() {
+                        Err(reason) => {
+                            action = self.gate_blocked(reason);
+                        }
+                        Ok(()) => {
+                            self.auth_record();
+                            if qs.is_empty() {
+                                let fetched = net::fetch_portal_query(&self.cfg);
+                                if !fetched.is_empty() {
+                                    self.remember_qs(&fetched);
+                                }
+                                qs = fetched;
+                            }
+                            match net::login(&self.cfg, &qs) {
+                                Ok(msg) => {
+                                    self.portal_detached = false;
+                                    auth_ok = true;
+                                    self.refresh_after_login(&msg);
+                                    self.log("手动重连成功：认证成功");
+                                    action = "手动重连成功：认证成功".into();
+                                }
+                                Err(e) => {
+                                    self.state.failures = self.state.failures.saturating_add(1);
+                                    self.state.record_failure();
+                                    let text = net::auth_failure_text(&e);
+                                    action = format!("手动重连失败：{text}");
+                                    self.log(action.clone());
+                                    if self.state.failures >= self.cfg.max_failures {
+                                        self.log("连续认证失败已达上限，自动重试已暂停");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.save();
+        let mut out = self.snapshot_json();
+        out["action"] = Value::String(action);
+        out["auth_ok"] = Value::Bool(auth_ok);
+        out
+    }
+
     fn do_probe(&mut self, manual: bool, after_wake: bool) -> Value {
         // 自动探测与自愈开关关闭时，周期任务不再发起任何网络探测，
         // 统计数字与进度条保持静止；手动「立即探测」仍可查看当前状态，但不会自动登录。
@@ -1206,6 +1283,7 @@ impl MobileCore {
                 let after_wake = value.get("after_wake").and_then(|v| v.as_bool()).unwrap_or(false);
                 Ok(self.do_probe(manual, after_wake))
             }
+            "reconnect" => Ok(self.do_reconnect()),
             "auto_probe" => {
                 let after_wake = value.get("after_wake").and_then(|v| v.as_bool()).unwrap_or(false);
                 Ok(self.do_probe(false, after_wake))

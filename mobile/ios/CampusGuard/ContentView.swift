@@ -65,24 +65,32 @@ private enum HIG {
 }
 
 private enum AppearanceMode: String, CaseIterable, Identifiable {
-    case system, light, dark
+    case auto, system, light, dark
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
+        case .auto: return "自动"
         case .system: return "跟随系统"
         case .light: return "浅色"
         case .dark: return "深色"
         }
     }
 
-    var colorScheme: ColorScheme? {
+    func colorScheme(autoDark: Bool) -> ColorScheme? {
         switch self {
+        case .auto: return autoDark ? .dark : .light
         case .system: return nil
         case .light: return .light
         case .dark: return .dark
         }
+    }
+
+    /// 07:00–19:00 浅色，19:00–次日 07:00 深色。
+    static func isNightTime(_ date: Date = Date()) -> Bool {
+        let hour = Calendar.current.component(.hour, from: date)
+        return hour < 7 || hour >= 19
     }
 }
 
@@ -290,11 +298,12 @@ struct ContentView: View {
     @State private var shareItems: [Any] = []
     private let uiSecondTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
-    // 外观：跟随系统 / 浅色 / 深色（持久化，默认跟随系统）
-    @AppStorage("campusguard.appearance") private var appearanceRaw = AppearanceMode.system.rawValue
+    // 外观：按时间自动 / 跟随系统 / 浅色 / 深色（持久化，默认按时间自动）
+    @AppStorage("campusguard.appearance") private var appearanceRaw = AppearanceMode.auto.rawValue
+    @State private var autoDark = AppearanceMode.isNightTime()
 
     private var appearance: AppearanceMode {
-        AppearanceMode(rawValue: appearanceRaw) ?? .system
+        AppearanceMode(rawValue: appearanceRaw) ?? .auto
     }
 
     var body: some View {
@@ -334,13 +343,20 @@ struct ContentView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .preferredColorScheme(appearance.colorScheme)
-        .onAppear { bootstrap() }
+        .preferredColorScheme(appearance.colorScheme(autoDark: autoDark))
+        .onAppear {
+            autoDark = AppearanceMode.isNightTime()
+            bootstrap()
+        }
         // 1 秒计时器只在总览页前台运行时驱动倒计时，避免在设备/日志页每秒重算整个视图树。
         .onReceive(uiSecondTimer) { tick in
             if selectedTab == .overview && scenePhase == .active { now = tick }
         }
-        .onReceive(autoProbeTimer) { _ in autoProbeTick() }
+        .onReceive(autoProbeTimer) { _ in
+            let night = AppearanceMode.isNightTime()
+            if autoDark != night { autoDark = night }
+            autoProbeTick()
+        }
         .onChange(of: searchText) { _ in
             // 搜索过滤会改变可见日志集合，清空已选避免把不可见/错位的条目复制出去。
             if logSelecting { selectedLogIds.removeAll() }
@@ -605,7 +621,7 @@ struct ContentView: View {
             }
 
             HStack(spacing: 8) {
-                Button(action: { probe() }) {
+                Button(action: { probe(reconnect: true) }) {
                     HStack(spacing: 6) {
                         if busy {
                             ProgressView().scaleEffect(0.68).tint(HIG.onAction)
@@ -613,7 +629,7 @@ struct ContentView: View {
                             Image(systemName: "bolt.fill")
                                 .font(.system(size: 12.5, weight: .semibold))
                         }
-                        Text("立即探测")
+                        Text("立即重连")
                             .font(.system(size: 13.5, weight: .semibold))
                     }
                     .foregroundColor(HIG.onAction)
@@ -2369,7 +2385,7 @@ struct ContentView: View {
             footNote("底部只保留常用入口；守护报告、自助服务与关于收纳在这里。")
             sectionTitle("外观", top: 6)
             VStack(alignment: .leading, spacing: 10) {
-                Text("跟随系统，或固定使用浅色 / 深色界面。")
+                Text("默认按当前时间自动切换：07:00–19:00 浅色，19:00–次日 07:00 深色；也可跟随系统或固定浅色 / 深色。")
                     .font(.system(size: 12.5))
                     .foregroundColor(HIG.secondary)
                 Picker("外观模式", selection: $appearanceRaw) {
@@ -3382,16 +3398,17 @@ struct ContentView: View {
         }
     }
 
-    private func probe(silent: Bool = false, afterWake: Bool = false) {
+    private func probe(silent: Bool = false, afterWake: Bool = false, reconnect: Bool = false) {
         guard !probeInFlight else {
-            if !silent { showToast("正在探测网络，请稍候…") }
+            if !silent { showToast(reconnect ? "正在重连网络，请稍候…" : "正在探测网络，请稍候…") }
             return
         }
         probeInFlight = true
-        if !silent { showToast("正在探测网络…") }
+        if !silent { showToast(reconnect ? "正在立即重连…" : "正在探测网络…") }
         runInBackground {
             let payload: [String: Any] = afterWake ? ["after_wake": true] : [:]
-            let resp = Core.shared.call(silent ? "auto_probe" : "probe", payload)
+            let method = reconnect ? "reconnect" : (silent ? "auto_probe" : "probe")
+            let resp = Core.shared.call(method, payload)
             DispatchQueue.main.async {
                 probeInFlight = false
                 if resp["ok"] as? Bool == true, let data = resp["data"] as? [String: Any] {

@@ -25,6 +25,13 @@ impl WifiStatus {
     }
 }
 
+/// 桌面端有线以太网状态（移动端无此能力，仅 Wi-Fi）。
+#[derive(Clone, Debug, Default)]
+pub struct EthernetStatus {
+    pub connected: bool,
+    pub name: Option<String>,
+}
+
 /// 校园网络关键词，用于从已保存配置中自动识别目标 SSID
 const CAMPUS_HINTS: &[&str] = &[
     "hust", "华中", "campus", "校园", "eduroam", "student", "edu", "wlan", "wifi",
@@ -57,8 +64,12 @@ pub fn auto_select_ssid(status: &WifiStatus, preferred: &str) -> Option<String> 
 #[cfg(windows)]
 mod win {
     use super::WifiStatus;
-    use windows::core::{GUID, HSTRING, PCWSTR};
+    use windows::core::{GUID, HSTRING, PCWSTR, PWSTR};
     use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::NetworkManagement::IpHelper::{
+        GetAdaptersAddresses, GAA_FLAG_INCLUDE_GATEWAYS, IP_ADAPTER_ADDRESSES_LH,
+    };
+    use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
     use windows::Win32::NetworkManagement::WiFi::{
         dot11_BSS_type_infrastructure, dot11_radio_state_off, wlan_connection_mode_profile,
         wlan_intf_opcode_current_connection, wlan_intf_opcode_radio_state,
@@ -178,6 +189,145 @@ mod win {
         on
     }
 
+    unsafe fn pwstr_string(p: PWSTR) -> Option<String> {
+        if p.is_null() {
+            return None;
+        }
+        let mut len = 0usize;
+        while *p.0.add(len) != 0 && len < 512 {
+            len += 1;
+        }
+        if len == 0 {
+            return None;
+        }
+        Some(String::from_utf16_lossy(std::slice::from_raw_parts(p.0, len)))
+    }
+
+    fn looks_virtual(name: &str) -> bool {
+        let n = name.to_lowercase();
+        [
+            "hyper-v",
+            "vethernet",
+            "virtual",
+            "vmware",
+            "virtualbox",
+            "loopback",
+            "tap-windows",
+            "wintun",
+            "wireguard",
+            "zerotier",
+            "tailscale",
+            "bluetooth",
+            "teredo",
+            "isatap",
+            "pseudo",
+            "vpn",
+            "docker",
+            "wsl",
+        ]
+        .iter()
+        .any(|k| n.contains(k))
+    }
+
+    pub fn ethernet_status() -> super::EthernetStatus {
+        let flags = GAA_FLAG_INCLUDE_GATEWAYS;
+        let mut size = 0u32;
+        let first = unsafe { GetAdaptersAddresses(0, flags, None, None, &mut size) };
+        // ERROR_BUFFER_OVERFLOW = 111，首次调用只获取所需缓冲区大小
+        if first != 111 && first != 0 {
+            return super::EthernetStatus::default();
+        }
+        if size == 0 {
+            return super::EthernetStatus::default();
+        }
+        let mut buf = vec![0u8; size as usize];
+        let code = unsafe {
+            GetAdaptersAddresses(
+                0,
+                flags,
+                None,
+                Some(buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH),
+                &mut size,
+            )
+        };
+        if code != 0 {
+            return super::EthernetStatus::default();
+        }
+        let mut cur = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+        let mut count = 0usize;
+        while !cur.is_null() && count < 256 {
+            count += 1;
+            let a = unsafe { &*cur };
+            // IF_TYPE_ETHERNET_CSMACD = 6；要求链路 Up、已获取单播地址且存在网关，避免把无网关虚拟网卡当成主网络。
+            if a.IfType == 6
+                && a.OperStatus == IfOperStatusUp
+                && !a.FirstUnicastAddress.is_null()
+                && !a.FirstGatewayAddress.is_null()
+            {
+                let friendly = unsafe { pwstr_string(a.FriendlyName) };
+                let desc = unsafe { pwstr_string(a.Description) };
+                let label = friendly.clone().or(desc.clone()).unwrap_or_default();
+                let check_text =
+                    format!("{} {}", friendly.unwrap_or_default(), desc.unwrap_or_default());
+                if !looks_virtual(&check_text) {
+                    return super::EthernetStatus {
+                        connected: true,
+                        name: if label.is_empty() {
+                            Some("以太网".into())
+                        } else {
+                            Some(label)
+                        },
+                    };
+                }
+            }
+            cur = a.Next;
+        }
+        super::EthernetStatus::default()
+    }
+
+    /// 当系统未授予“定位”权限时，WLAN API 会返回错误 5 导致读不到 SSID；
+    /// 此时退回到 IP Helper 判断 802.11 接口是否已 Up 且拥有默认网关，避免把已联网误判成未连接。
+    fn wifi_adapter_up() -> bool {
+        let flags = GAA_FLAG_INCLUDE_GATEWAYS;
+        let mut size = 0u32;
+        let first = unsafe { GetAdaptersAddresses(0, flags, None, None, &mut size) };
+        if first != 111 && first != 0 {
+            return false;
+        }
+        if size == 0 {
+            return false;
+        }
+        let mut buf = vec![0u8; size as usize];
+        let code = unsafe {
+            GetAdaptersAddresses(
+                0,
+                flags,
+                None,
+                Some(buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH),
+                &mut size,
+            )
+        };
+        if code != 0 {
+            return false;
+        }
+        let mut cur = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+        let mut count = 0usize;
+        while !cur.is_null() && count < 256 {
+            count += 1;
+            let a = unsafe { &*cur };
+            // IF_TYPE_IEEE80211 = 71
+            if a.IfType == 71
+                && a.OperStatus == IfOperStatusUp
+                && !a.FirstUnicastAddress.is_null()
+                && !a.FirstGatewayAddress.is_null()
+            {
+                return true;
+            }
+            cur = a.Next;
+        }
+        false
+    }
+
     pub fn status() -> WifiStatus {
         let Some(wlan) = WlanHandle::open() else {
             return WifiStatus {
@@ -209,6 +359,9 @@ mod win {
                 }
             }
             WlanFreeMemory(raw);
+            if connected.is_none() && wifi_adapter_up() {
+                connected = Some("（SSID需定位权限）".into());
+            }
             WifiStatus {
                 available: true,
                 radio_on: radio,
@@ -294,10 +447,18 @@ mod win {
     pub fn connect(_ssid: &str) -> Result<String, String> {
         Err("当前平台不支持 WLAN 链路自愈".into())
     }
+
+    pub fn ethernet_status() -> super::EthernetStatus {
+        super::EthernetStatus::default()
+    }
 }
 
 pub fn status() -> WifiStatus {
     win::status()
+}
+
+pub fn ethernet_status() -> EthernetStatus {
+    win::ethernet_status()
 }
 
 pub fn connect(ssid: &str) -> Result<String, String> {
