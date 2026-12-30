@@ -5,33 +5,98 @@ import Network
 import UserNotifications
 import Darwin
 
-// MARK: - Apple HIG Design Tokens
+// MARK: - Design Tokens (Studio × Fintech, adaptive light / dark)
 
 private enum HIG {
-    static let bg = Color(red: 242 / 255, green: 242 / 255, blue: 247 / 255)              // #f2f2f7
-    static let card = Color.white
-    static let label = Color.primary
-    static let secondary = Color(red: 60 / 255, green: 60 / 255, blue: 67 / 255).opacity(0.60)
-    static let tertiary = Color(red: 60 / 255, green: 60 / 255, blue: 67 / 255).opacity(0.30)
-    static let sep = Color(red: 60 / 255, green: 60 / 255, blue: 67 / 255).opacity(0.20)
-    static let fill = Color(red: 118 / 255, green: 118 / 255, blue: 128 / 255).opacity(0.12)
-    static let blue = Color(red: 0, green: 122 / 255, blue: 1)                              // #007aff
-    static let green = Color(red: 52 / 255, green: 199 / 255, blue: 89 / 255)               // #34c759
-    static let orange = Color(red: 1, green: 149 / 255, blue: 0)                            // #ff9500
-    static let red = Color(red: 1, green: 59 / 255, blue: 48 / 255)                         // #ff3b30
-    static let indigo = Color(red: 88 / 255, green: 86 / 255, blue: 214 / 255)              // #5856d6
-    static let teal = Color(red: 48 / 255, green: 176 / 255, blue: 199 / 255)               // #30b0c7
-    static let gray = Color(red: 142 / 255, green: 142 / 255, blue: 147 / 255)              // #8e8e93
-    static let logOK = Color(red: 27 / 255, green: 138 / 255, blue: 58 / 255)
-    static let logWarn = Color(red: 178 / 255, green: 94 / 255, blue: 0)
-    static let logErr = Color(red: 201 / 255, green: 39 / 255, blue: 29 / 255)
-    static let avatarBg = Color(red: 229 / 255, green: 229 / 255, blue: 234 / 255)
-    static let avatarFg = Color(red: 58 / 255, green: 58 / 255, blue: 60 / 255)
-    static let barBg = Color(red: 249 / 255, green: 249 / 255, blue: 249 / 255)
-    static let brand = Color(red: 0, green: 106 / 255, blue: 106 / 255)
-    static let brandSoft = Color(red: 156 / 255, green: 246 / 255, blue: 246 / 255)
-    static let gold = Color(red: 168 / 255, green: 118 / 255, blue: 62 / 255)
-    static let goldSoft = Color(red: 247 / 255, green: 239 / 255, blue: 229 / 255)
+    private static func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> UIColor {
+        UIColor(red: r / 255, green: g / 255, blue: b / 255, alpha: a)
+    }
+
+    private static func dynamic(light: UIColor, dark: UIColor) -> Color {
+        Color(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark ? dark : light
+        })
+    }
+
+    // Surfaces
+    static let bg = dynamic(light: rgb(245, 245, 247), dark: rgb(11, 12, 15))
+    static let card = dynamic(light: rgb(255, 255, 255), dark: rgb(21, 23, 27))
+    static let elevated = dynamic(light: rgb(244, 247, 249), dark: rgb(29, 32, 38))
+    static let headerTint = dynamic(light: rgb(226, 244, 247), dark: rgb(12, 25, 29))
+    static let heroTop = dynamic(light: rgb(255, 255, 255), dark: rgb(28, 33, 40))
+    static let heroBottom = dynamic(light: rgb(235, 243, 247), dark: rgb(18, 22, 27))
+    static let cardBorder = dynamic(light: rgb(17, 17, 19, 0.06), dark: rgb(255, 255, 255, 0.08))
+    static let cardShadow = dynamic(light: rgb(17, 24, 39, 0.07), dark: rgb(0, 0, 0, 0.35))
+    static let barBg = dynamic(light: rgb(251, 251, 252), dark: rgb(17, 19, 23))
+
+    // Text
+    static let label = dynamic(light: rgb(17, 17, 19), dark: rgb(243, 244, 246))
+    static let secondary = dynamic(light: rgb(96, 97, 106), dark: rgb(160, 163, 173))
+    static let tertiary = dynamic(light: rgb(148, 150, 160), dark: rgb(111, 114, 124))
+    static let sep = dynamic(light: rgb(17, 17, 19, 0.08), dark: rgb(255, 255, 255, 0.09))
+    static let fill = dynamic(light: rgb(118, 118, 128, 0.10), dark: rgb(255, 255, 255, 0.07))
+
+    // Brand / accents
+    static let blue = dynamic(light: rgb(11, 122, 134), dark: rgb(90, 216, 230))
+    static let action = dynamic(light: rgb(17, 17, 19), dark: rgb(242, 243, 245))
+    static let onAction = dynamic(light: rgb(255, 255, 255), dark: rgb(17, 17, 19))
+    static let brand = dynamic(light: rgb(11, 110, 122), dark: rgb(18, 126, 140))
+    static let brandSoft = dynamic(light: rgb(221, 245, 248), dark: rgb(26, 62, 70))
+    static let onBrand = Color.white
+    static let onBrandSoft = dynamic(light: rgb(156, 246, 246), dark: rgb(185, 244, 250))
+    static let green = dynamic(light: rgb(31, 166, 104), dark: rgb(61, 214, 140))
+    static let orange = dynamic(light: rgb(217, 130, 0), dark: rgb(255, 179, 64))
+    static let red = dynamic(light: rgb(217, 56, 46), dark: rgb(255, 107, 97))
+    static let indigo = dynamic(light: rgb(88, 86, 214), dark: rgb(165, 163, 255))
+    static let teal = dynamic(light: rgb(11, 135, 148), dark: rgb(90, 216, 230))
+    static let gray = dynamic(light: rgb(142, 142, 147), dark: rgb(142, 144, 154))
+    static let logOK = dynamic(light: rgb(27, 138, 58), dark: rgb(86, 214, 128))
+    static let logWarn = dynamic(light: rgb(178, 94, 0), dark: rgb(255, 184, 92))
+    static let logErr = dynamic(light: rgb(201, 39, 29), dark: rgb(255, 118, 108))
+    static let avatarBg = dynamic(light: rgb(229, 229, 234), dark: rgb(42, 45, 51))
+    static let avatarFg = dynamic(light: rgb(58, 58, 60), dark: rgb(229, 231, 235))
+    static let gold = dynamic(light: rgb(168, 118, 62), dark: rgb(226, 182, 128))
+    static let goldSoft = dynamic(light: rgb(247, 239, 229), dark: rgb(46, 39, 30))
+    static let toastBg = dynamic(light: rgb(28, 28, 30, 0.94), dark: rgb(242, 243, 245, 0.95))
+    static let toastFg = dynamic(light: rgb(255, 255, 255), dark: rgb(17, 17, 19))
+
+    // Shape
+    static let radius: CGFloat = 18
+}
+
+private enum AppearanceMode: String, CaseIterable, Identifiable {
+    case system, light, dark
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .light: return "浅色"
+        case .dark: return "深色"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
+
+private extension View {
+    func cgCard(radius: CGFloat = HIG.radius) -> some View {
+        self
+            .background(HIG.card)
+            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .stroke(HIG.cardBorder, lineWidth: 0.75)
+            )
+            .shadow(color: HIG.cardShadow, radius: 14, x: 0, y: 6)
+    }
 }
 
 // MARK: - Models
@@ -225,9 +290,26 @@ struct ContentView: View {
     @State private var shareItems: [Any] = []
     private let uiSecondTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
+    // 外观：跟随系统 / 浅色 / 深色（持久化，默认跟随系统）
+    @AppStorage("campusguard.appearance") private var appearanceRaw = AppearanceMode.system.rawValue
+
+    private var appearance: AppearanceMode {
+        AppearanceMode(rawValue: appearanceRaw) ?? .system
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
-            HIG.bg.ignoresSafeArea()
+            ZStack(alignment: .top) {
+                HIG.bg.ignoresSafeArea()
+                LinearGradient(
+                    colors: [HIG.headerTint, HIG.bg.opacity(0)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(maxWidth: .infinity)
+                .frame(height: 320)
+                .ignoresSafeArea(edges: .top)
+            }
 
             VStack(spacing: 0) {
                 ScrollView {
@@ -252,7 +334,7 @@ struct ContentView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .preferredColorScheme(.light)
+        .preferredColorScheme(appearance.colorScheme)
         .onAppear { bootstrap() }
         // 1 秒计时器只在总览页前台运行时驱动倒计时，避免在设备/日志页每秒重算整个视图树。
         .onReceive(uiSecondTimer) { tick in
@@ -331,165 +413,276 @@ struct ContentView: View {
 
     private var overviewPage: some View {
         VStack(spacing: 0) {
-            HStack(alignment: .center, spacing: 2) {
-                Text("总览")
-                    .font(.system(size: 33, weight: .bold))
-                    .tracking(-0.7)
-                    .foregroundColor(HIG.label)
-                Spacer(minLength: 0)
-                Button(action: { prepareShareSummary() }) {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 19, weight: .medium))
-                        .foregroundColor(HIG.blue)
-                        .frame(width: 40, height: 40)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                Button(action: { probe() }) {
-                    Group {
-                        if busy {
-                            ProgressView()
-                                .scaleEffect(0.75)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 18, weight: .semibold))
-                        }
-                    }
-                    .foregroundColor(HIG.blue)
-                    .frame(width: 40, height: 40)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.top, 2)
-            .padding(.bottom, 8)
+            overviewHeader
+                .padding(.top, 2)
+                .padding(.bottom, 14)
+
+            overviewStatStrip
+                .padding(.bottom, 14)
 
             bannerCard
 
             if wifiReconnectNeeded {
                 wifiReconnectBanner
+                    .padding(.top, 12)
             }
 
             liveStatsCard
+                .padding(.top, 14)
 
-            sectionTitle("守护")
+            sectionTitle("守护项", top: 22)
             guardianCard
             footNote("「自动探测」开启时，后台守护会按周期探测并自愈；关闭后周期探测与进度条即停止，仅保留手动探测。其余三项开关独立生效。")
 
-            sectionTitle("账号")
+            sectionTitle("账号", top: 22)
             accountCard
         }
     }
 
-    private var bannerCard: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .center, spacing: 10) {
-                Circle()
-                    .fill(statusColor.opacity(0.18))
-                    .frame(width: 17, height: 17)
-                    .overlay(Circle().fill(statusColor).frame(width: 11, height: 11))
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(statusTitle)
-                        .font(.system(size: 27, weight: .bold))
-                        .tracking(-0.5)
-                        .foregroundColor(HIG.label)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                    Text(bannerSubtitle)
-                        .font(.system(size: 15))
-                        .foregroundColor(HIG.secondary)
-                        .lineSpacing(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.bottom, 14)
-
-            HStack(spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.white)
-                    if let logo = schoolLogo {
-                        Image(uiImage: logo)
-                            .resizable()
-                            .scaledToFit()
-                            .padding(4)
-                    } else {
-                        Image(systemName: "building.columns")
-                            .font(.system(size: 20, weight: .medium))
-                            .foregroundColor(HIG.brand)
-                    }
-                }
-                .frame(width: 48, height: 48)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(HIG.sep, lineWidth: 0.5)
-                )
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("当前校园网")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(HIG.brand)
-                    Text(currentSchoolName)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(HIG.label)
-                        .lineLimit(1)
-                    if !str(snapshot["wifi_ssid"]).isEmpty {
-                        Text(str(snapshot["wifi_ssid"]))
-                            .font(.system(size: 11.5))
-                            .foregroundColor(HIG.secondary)
-                            .lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 0)
-                if !boolValue(snapshot["wifi_connected"]) {
-                    Text("未连接 Wi‑Fi")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(HIG.orange)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(HIG.orange.opacity(0.12))
-                        .clipShape(Capsule())
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(HIG.barBg)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .padding(.bottom, 4)
-
-            HStack(spacing: 0) {
-                metricCell("\(checks)", label: "探测次数")
-                metricCell(devicesSynced ? "\(devices.count)" : "—", label: "在线设备")
-                    .padding(.leading, 16)
-                    .overlay(Rectangle().fill(HIG.sep).frame(width: 0.5), alignment: .leading)
-                metricCell("\(heals)", label: "自愈次数")
-                    .padding(.leading, 16)
-                    .overlay(Rectangle().fill(HIG.sep).frame(width: 0.5), alignment: .leading)
-            }
-            .padding(.top, 13)
-            .padding(.bottom, 15)
-            .overlay(Rectangle().fill(HIG.sep).frame(height: 0.5), alignment: .top)
+    private var displayUserName: String {
+        if let acc = stateDict["account"] as? [String: Any] {
+            let name = str(acc["user_name"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty { return name }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 16)
-        .padding(.bottom, 2)
-        .background(HIG.card)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        return accountName
+    }
+
+    private var overviewHeader: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle().fill(HIG.action)
+                Image(systemName: "shield.lefthalf.filled")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(HIG.onAction)
+            }
+            .frame(width: 42, height: 42)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text("CampusGuard")
+                    .font(.system(size: 17, weight: .semibold))
+                    .tracking(-0.2)
+                    .foregroundColor(HIG.label)
+                Text(displayUserName == "未登录" ? "校园网守护中" : "\(displayUserName) · 校园网守护中")
+                    .font(.system(size: 12))
+                    .foregroundColor(HIG.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            Button(action: { prepareShareSummary() }) {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundColor(HIG.label)
+                    .frame(width: 40, height: 40)
+                    .background(HIG.card)
+                    .clipShape(Circle())
+                    .overlay(Circle().stroke(HIG.cardBorder, lineWidth: 0.75))
+                    .shadow(color: HIG.cardShadow, radius: 6, x: 0, y: 2)
+            }
+            .buttonStyle(.plain)
+
+            Button(action: { probe() }) {
+                Group {
+                    if busy {
+                        ProgressView().scaleEffect(0.72)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 16, weight: .semibold))
+                    }
+                }
+                .foregroundColor(HIG.label)
+                .frame(width: 40, height: 40)
+                .background(HIG.card)
+                .clipShape(Circle())
+                .overlay(Circle().stroke(HIG.cardBorder, lineWidth: 0.75))
+                .shadow(color: HIG.cardShadow, radius: 6, x: 0, y: 2)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var overviewStatStrip: some View {
+        HStack(spacing: 0) {
+            metricCell("\(checks)", label: "累计探测")
+            Rectangle().fill(HIG.sep).frame(width: 1, height: 32)
+            metricCell(devicesSynced ? "\(devices.count)" : "—", label: "在线设备")
+            Rectangle().fill(HIG.sep).frame(width: 1, height: 32)
+            metricCell("\(heals)", label: "自愈次数")
+        }
+    }
+
+    private var overviewHeadline: String {
+        switch statusKey {
+        case "online": return "网络在线，\n可以放心做事。"
+        case "portal": return "需要认证，\n点一下就好。"
+        case "linkdown": return "链路断开，\n先连上校园网。"
+        default: return "尚未探测，\n点一下确认。"
+        }
+    }
+
+    private var overviewNetworkLine: String {
+        var parts: [String] = []
+        let ssid = str(snapshot["wifi_ssid"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !ssid.isEmpty { parts.append(ssid) }
+        var ip = str(snapshot["local_ip"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if ip.isEmpty, let acc = stateDict["account"] as? [String: Any] {
+            ip = str(acc["user_ip"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if !ip.isEmpty { parts.append(ip) }
+        if parts.isEmpty { return currentSchoolName }
+        return parts.joined(separator: " · ")
+    }
+
+    private func heroPill(dot: Color, text: String) -> some View {
+        HStack(spacing: 5) {
+            Circle().fill(dot).frame(width: 6, height: 6)
+            Text(text)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(HIG.label)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 26)
+        .background(HIG.card.opacity(0.78))
+        .clipShape(Capsule())
+        .overlay(Capsule().stroke(HIG.cardBorder, lineWidth: 0.75))
+    }
+
+    private var heroSchoolBadge: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(HIG.card)
+            if let logo = schoolLogo {
+                Image(uiImage: logo)
+                    .resizable()
+                    .scaledToFit()
+                    .padding(6)
+            } else {
+                Image(systemName: "building.columns")
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundColor(HIG.brand)
+            }
+        }
+        .frame(width: 48, height: 48)
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(HIG.cardBorder, lineWidth: 0.75)
+        )
+        .shadow(color: HIG.cardShadow, radius: 10, x: 0, y: 4)
+    }
+
+    private var bannerCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 8) {
+                HStack(spacing: 6) {
+                    heroPill(dot: statusColor, text: statusTitle)
+                    heroPill(dot: sessionColor, text: sessionText)
+                }
+                Spacer(minLength: 4)
+                heroSchoolBadge
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(overviewHeadline)
+                    .font(.system(size: 27, weight: .bold))
+                    .tracking(-0.9)
+                    .lineSpacing(1)
+                    .foregroundColor(HIG.label)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(overviewNetworkLine)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundColor(HIG.secondary)
+                    .lineLimit(1)
+                Text(bannerSubtitle)
+                    .font(.system(size: 12))
+                    .foregroundColor(HIG.secondary)
+                    .lineSpacing(1.5)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 8) {
+                Button(action: { probe() }) {
+                    HStack(spacing: 6) {
+                        if busy {
+                            ProgressView().scaleEffect(0.68).tint(HIG.onAction)
+                        } else {
+                            Image(systemName: "bolt.fill")
+                                .font(.system(size: 12.5, weight: .semibold))
+                        }
+                        Text("立即探测")
+                            .font(.system(size: 13.5, weight: .semibold))
+                    }
+                    .foregroundColor(HIG.onAction)
+                    .padding(.horizontal, 18)
+                    .frame(height: 44)
+                    .background(HIG.action)
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button(action: { selectTab(.config) }) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "globe")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("门户登录")
+                            .font(.system(size: 13.5, weight: .semibold))
+                    }
+                    .foregroundColor(HIG.label)
+                    .padding(.horizontal, 18)
+                    .frame(height: 44)
+                    .background(HIG.card.opacity(0.8))
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(HIG.cardBorder, lineWidth: 0.75))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.top, 2)
+        }
+        .padding(16)
+        .background(
+            ZStack(alignment: .topTrailing) {
+                LinearGradient(
+                    colors: [HIG.heroTop, HIG.heroBottom],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                Circle()
+                    .fill(HIG.blue.opacity(0.13))
+                    .frame(width: 180, height: 180)
+                    .offset(x: 52, y: -72)
+                Circle()
+                    .stroke(HIG.blue.opacity(0.16), lineWidth: 1)
+                    .frame(width: 132, height: 132)
+                    .offset(x: 10, y: -48)
+            }
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .stroke(HIG.cardBorder, lineWidth: 0.75)
+        )
+        .shadow(color: HIG.cardShadow, radius: 18, x: 0, y: 8)
     }
 
     private func metricCell(_ value: String, label: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(value)
-                .font(.system(size: 22, weight: .semibold))
+                .font(.system(size: 24, weight: .bold))
+                .tracking(-0.6)
                 .monospacedDigit()
                 .foregroundColor(HIG.label)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
             Text(label)
-                .font(.system(size: 12))
+                .font(.system(size: 11.5, weight: .medium))
                 .foregroundColor(HIG.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 4)
     }
 
     // MARK: - 动态统计与倒计时动画
@@ -520,10 +713,10 @@ struct ContentView: View {
     private var wifiReconnectBanner: some View {
         HStack(spacing: 10) {
             Image(systemName: "wifi.exclamationmark")
-                .font(.system(size: 17, weight: .semibold))
+                .font(.system(size: 16, weight: .semibold))
                 .foregroundColor(HIG.orange)
             Text("Wi‑Fi 链路重连已开启，当前未连接校园网")
-                .font(.system(size: 13.5))
+                .font(.system(size: 13))
                 .foregroundColor(HIG.label)
                 .lineLimit(2)
             Spacer(minLength: 4)
@@ -536,9 +729,13 @@ struct ContentView: View {
             .foregroundColor(HIG.blue)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .background(HIG.card)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.vertical, 12)
+        .background(HIG.orange.opacity(0.10))
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(HIG.orange.opacity(0.28), lineWidth: 0.75)
+        )
     }
 
     private var probeRemainSec: Int {
@@ -573,99 +770,101 @@ struct ContentView: View {
         str(lastDevicesData["hint"])
     }
 
+    private var countdownDisplay: String {
+        if countdownTotal > 0 {
+            return countdownLeft > 0 ? formatCountdown(countdownLeft) : "会话已到期"
+        }
+        return snapshot["portal_session_detached"] as? Bool == true ? "无门户会话" : "等待同步"
+    }
+
+    private var countdownTint: Color {
+        if countdownTotal > 0 {
+            return countdownLeft > 0 ? HIG.blue : HIG.orange
+        }
+        return HIG.secondary
+    }
+
+    private func liveMetricBox(title: String, value: String, detail: String, tint: Color, progress: Double, barColor: Color) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundColor(HIG.secondary)
+            Text(value)
+                .font(.system(size: 20, weight: .bold))
+                .tracking(-0.4)
+                .monospacedDigit()
+                .foregroundColor(tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.62)
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(HIG.sep.opacity(0.7))
+                    Capsule().fill(barColor)
+                        .frame(width: max(0, geo.size.width * min(1, max(0, progress))))
+                        .animation(.easeInOut(duration: 0.9), value: progress)
+                }
+            }
+            .frame(height: 5)
+            Text(detail)
+                .font(.system(size: 10.5))
+                .foregroundColor(HIG.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(HIG.elevated)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
     private var liveStatsCard: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("动态统计")
-                    .font(.system(size: 16, weight: .semibold))
+        VStack(alignment: .leading, spacing: 11) {
+            HStack(alignment: .center, spacing: 8) {
+                Text("运行概况")
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundColor(HIG.label)
-                Spacer(minLength: 8)
+                Text("实时")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(HIG.secondary)
+                Spacer(minLength: 6)
                 Text(guardEnabled ? "每 \(probeIntervalSec) 秒刷新" : "自动探测已暂停")
-                    .font(.system(size: 12))
-                    .foregroundColor(guardEnabled ? HIG.secondary : HIG.orange)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(guardEnabled ? HIG.blue : HIG.orange)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background((guardEnabled ? HIG.blue : HIG.orange).opacity(0.12))
+                    .clipShape(Capsule())
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
 
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("会话剩余倒计时")
-                        .font(.system(size: 12))
-                        .foregroundColor(HIG.secondary)
-                    Text(countdownTotal > 0
-                            ? (countdownLeft > 0 ? formatCountdown(countdownLeft) : "会话已到期")
-                            : (snapshot["portal_session_detached"] as? Bool == true ? "无门户会话" : "等待账号信息"))
-                        .font(.system(size: 21, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundColor(HIG.blue)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                        .animation(.easeInOut(duration: 0.25), value: Int(countdownLeft))
-                }
-                Spacer(minLength: 8)
-                Text(liveStatsMeta)
-                    .font(.system(size: 12))
-                    .foregroundColor(HIG.secondary)
-                    .multilineTextAlignment(.trailing)
-                    .lineLimit(2)
+            HStack(spacing: 10) {
+                liveMetricBox(
+                    title: "会话倒计时",
+                    value: countdownDisplay,
+                    detail: countdownTotal > 0 ? liveStatsMeta : (snapshot["portal_session_detached"] as? Bool == true ? "出口已认证，无网页会话" : liveStatsMeta),
+                    tint: countdownTint,
+                    progress: countdownProgress,
+                    barColor: HIG.blue
+                )
+                liveMetricBox(
+                    title: "下次自动探测",
+                    value: guardEnabled ? "\(probeRemainSec) 秒" : "已暂停",
+                    detail: "设备 \(devicesSynced ? devices.count : 0) 台 · 探测 \(checks) 次",
+                    tint: guardEnabled ? HIG.label : HIG.orange,
+                    progress: probeProgress,
+                    barColor: HIG.green
+                )
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(HIG.sep.opacity(0.5)).frame(height: 7)
-                    Capsule().fill(HIG.blue)
-                        .frame(width: max(0, geo.size.width * countdownProgress), height: 7)
-                        .animation(.easeInOut(duration: 0.9), value: countdownProgress)
-                }
-            }
-            .frame(height: 7)
-            .padding(.horizontal, 16)
-            .padding(.top, 10)
-
-            HStack(spacing: 6) {
-                Text(guardEnabled ? "\(probeRemainSec) 秒后自动探测" : "自动探测与自愈已关闭 · 仅手动探测")
-                    .font(.system(size: 12.5))
-                    .foregroundColor(guardEnabled ? HIG.secondary : HIG.orange)
-                    .monospacedDigit()
-                Text("·")
-                    .font(.system(size: 12.5))
-                    .foregroundColor(HIG.secondary)
-                Text("设备 \(devicesSynced ? devices.count : 0) 台")
-                    .font(.system(size: 12.5))
-                    .foregroundColor(HIG.secondary)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 10)
-
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(HIG.sep.opacity(0.5)).frame(height: 4)
-                    Capsule().fill(HIG.green)
-                        .frame(width: max(0, geo.size.width * probeProgress), height: 4)
-                        .animation(.easeInOut(duration: 0.9), value: probeProgress)
-                }
-            }
-            .frame(height: 4)
-            .padding(.horizontal, 16)
-            .padding(.top, 6)
 
             if !deviceHint.isEmpty {
                 Text(deviceHint)
                     .font(.system(size: 11.5))
                     .foregroundColor(HIG.secondary)
+                    .lineSpacing(1.5)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 10)
-                    .padding(.bottom, 12)
-            } else {
-                Spacer(minLength: 10)
             }
         }
-        .background(HIG.card)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(14)
+        .cgCard()
     }
 
     private var guardianCard: some View {
@@ -675,8 +874,7 @@ struct ContentView: View {
             toggleRow(icon: "wifi", color: HIG.teal, title: "Wi‑Fi 链路重连", key: "wifi_reconnect", first: false)
             toggleRow(icon: "bell.fill", color: HIG.indigo, title: "系统通知", key: "notify", first: false)
         }
-        .background(HIG.card)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .cgCard()
     }
 
     private func toggleHint(_ key: String, _ on: Bool) -> String {
@@ -694,16 +892,16 @@ struct ContentView: View {
         let on = boolValue(config[key])
         return HStack(spacing: 12) {
             ZStack {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(on ? color : HIG.gray.opacity(0.45))
-                    .frame(width: 30, height: 30)
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(color.opacity(on ? 0.14 : 0.08))
+                    .frame(width: 34, height: 34)
                 Image(systemName: icon)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(.white)
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundColor(on ? color : HIG.tertiary)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundColor(HIG.label)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
@@ -711,40 +909,70 @@ struct ContentView: View {
                     .font(.system(size: 11.5))
                     .foregroundColor(HIG.secondary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    .minimumScaleFactor(0.8)
             }
             Spacer(minLength: 8)
             Toggle("", isOn: configBoolBinding(key))
                 .labelsHidden()
                 .toggleStyle(SwitchToggleStyle(tint: HIG.green))
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .frame(minHeight: 60)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .frame(minHeight: 58)
         .overlay(alignment: .top) {
-            if !first { rowDivider(inset: 58) }
+            if !first { rowDivider(inset: 60) }
         }
     }
 
     private var accountCard: some View {
-        VStack(spacing: 0) {
+        let initial = String(displayUserName.prefix(1))
+        return VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle().fill(HIG.action)
+                    Text(initial)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(HIG.onAction)
+                }
+                .frame(width: 38, height: 38)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(displayUserName)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(HIG.label)
+                        .lineLimit(1)
+                    Text(schoolDisplayName)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(HIG.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                Text(sessionText)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(sessionColor)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(sessionColor.opacity(0.12))
+                    .clipShape(Capsule())
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+
             kvRow("学号", accountName, first: true, mono: true)
-            if let acc = stateDict["account"] as? [String: Any] {
-                let name = str(acc["user_name"]).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !name.isEmpty { kvRow("姓名", name, first: false) }
-                let pkg = str(acc["user_package"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let a = stateDict["account"] as? [String: Any] {
+                let pkg = str(a["user_package"]).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !pkg.isEmpty { kvRow("套餐", pkg, first: false) }
-                let ip = str(acc["user_ip"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let ip = str(a["user_ip"]).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !ip.isEmpty { kvRow("IP 地址", ip, first: false, mono: true) }
-                if str(acc["welcome_tip"]) == "来自自助服务会话" {
+                if str(a["welcome_tip"]) == "来自自助服务会话" {
                     kvRow("信息来源", "自助服务会话", first: false)
                 }
             }
             kvRow("学校", schoolDisplayName, first: false)
             kvRow("会话", sessionText, first: false, valueColor: sessionColor, weight: .medium)
         }
-        .background(HIG.card)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .cgCard()
     }
 
     // MARK: - 设备页
@@ -753,7 +981,7 @@ struct ContentView: View {
         VStack(spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
                 Text("设备")
-                    .font(.system(size: 33, weight: .bold))
+                    .font(.system(size: 30, weight: .bold))
                     .tracking(-0.7)
                     .foregroundColor(HIG.label)
                 Spacer(minLength: 0)
@@ -866,8 +1094,7 @@ struct ContentView: View {
                 deviceRow(d, first: idx == 0)
             }
         }
-        .background(HIG.card)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .cgCard()
     }
 
     private var devicesEmptyCard: some View {
@@ -886,10 +1113,10 @@ struct ContentView: View {
                 Button(action: { activeSheet = .importCookie }) {
                     Text("导入会话")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(.white)
+                        .foregroundColor(HIG.onAction)
                         .padding(.horizontal, 22)
                         .frame(height: 40)
-                        .background(HIG.blue)
+                        .background(HIG.action)
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -899,8 +1126,7 @@ struct ContentView: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 30)
         .padding(.horizontal, 16)
-        .background(HIG.card)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .cgCard()
     }
 
     private func deviceRow(_ d: [String: Any], first: Bool) -> some View {
@@ -924,10 +1150,10 @@ struct ContentView: View {
                 if editing {
                     ZStack {
                         Circle()
-                            .fill(picked ? HIG.blue : Color.clear)
+                            .fill(picked ? HIG.brand : Color.clear)
                             .frame(width: 22, height: 22)
                         Circle()
-                            .strokeBorder(picked ? HIG.blue : Color(red: 60 / 255, green: 60 / 255, blue: 67 / 255).opacity(0.34), lineWidth: 1.5)
+                            .strokeBorder(picked ? HIG.brand : HIG.gray.opacity(0.45), lineWidth: 1.5)
                             .frame(width: 22, height: 22)
                         if picked {
                             Image(systemName: "checkmark")
@@ -960,10 +1186,10 @@ struct ContentView: View {
                         if isCurrent {
                             Text("本机")
                                 .font(.system(size: 10, weight: .semibold))
-                                .foregroundColor(.white)
+                                .foregroundColor(HIG.onBrand)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
-                                .background(HIG.blue)
+                                .background(HIG.brand)
                                 .clipShape(Capsule())
                         }
                     }
@@ -1129,8 +1355,7 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
         }
-        .background(HIG.card)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .cgCard()
     }
 
     private func confirmKickCurrent() {
@@ -1179,8 +1404,7 @@ struct ContentView: View {
             fieldRow(label: "门户地址", text: $portal, placeholder: "http://172.18.18.61:8080/eportal/", keyboard: .URL, secure: false, first: false)
             schoolRow(first: false)
         }
-        .background(HIG.card)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .cgCard()
     }
 
     private func fieldRow(label: String, text: Binding<String>, placeholder: String, keyboard: UIKeyboardType, secure: Bool, first: Bool) -> some View {
@@ -1269,8 +1493,7 @@ struct ContentView: View {
                     .overlay(alignment: .top) { rowDivider(inset: 16) }
             }
         }
-        .background(HIG.card)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .cgCard()
     }
 
     private var captchaCard: some View {
@@ -1323,11 +1546,11 @@ struct ContentView: View {
                     Button(action: { captchaLogin() }) {
                         Text("验证码登录")
                             .font(.system(size: 15, weight: .semibold))
-                            .foregroundColor(.white)
+                            .foregroundColor(HIG.onAction)
                             .padding(.horizontal, 16)
                             .frame(height: 40)
-                            .background(HIG.blue)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .background(HIG.action)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
@@ -1344,8 +1567,7 @@ struct ContentView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(HIG.card)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .cgCard()
     }
 
     private var backgroundCard: some View {
@@ -1366,8 +1588,7 @@ struct ContentView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(HIG.card)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .cgCard()
     }
 
     // MARK: - 日志页
@@ -1377,7 +1598,7 @@ struct ContentView: View {
         return VStack(spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
                 Text(logSelecting ? "选择日志" : "日志")
-                    .font(.system(size: 33, weight: .bold))
+                    .font(.system(size: 30, weight: .bold))
                     .tracking(-0.7)
                     .foregroundColor(HIG.label)
                 Spacer(minLength: 0)
@@ -1460,16 +1681,14 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 34)
                 .padding(.horizontal, 16)
-                .background(HIG.card)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .cgCard()
             } else {
                 VStack(spacing: 0) {
                     ForEach(Array(entries.enumerated()), id: \.offset) { idx, entry in
                         logRow(entry, first: idx == 0)
                     }
                 }
-                .background(HIG.card)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .cgCard()
             }
         }
     }
@@ -1481,10 +1700,10 @@ struct ContentView: View {
             if logSelecting {
                 ZStack {
                     Circle()
-                        .fill(picked ? HIG.blue : Color.clear)
+                        .fill(picked ? HIG.brand : Color.clear)
                         .frame(width: 22, height: 22)
                     Circle()
-                        .strokeBorder(picked ? HIG.blue : Color(red: 60 / 255, green: 60 / 255, blue: 67 / 255).opacity(0.34), lineWidth: 1.5)
+                        .strokeBorder(picked ? HIG.brand : HIG.gray.opacity(0.45), lineWidth: 1.5)
                         .frame(width: 22, height: 22)
                     if picked {
                         Image(systemName: "checkmark")
@@ -1550,8 +1769,7 @@ struct ContentView: View {
             tabBar
         }
         .background(
-            HIG.barBg.opacity(0.86)
-                .background(BlurView(style: .systemChromeMaterial))
+            BlurView(style: .systemChromeMaterial)
                 .ignoresSafeArea(edges: .bottom)
         )
     }
@@ -1584,11 +1802,11 @@ struct ContentView: View {
             }
             .padding(.horizontal, 12)
             .frame(height: 38)
-            .background(Color.white.opacity(0.82))
+            .background(HIG.card.opacity(0.94))
             .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 19, style: .continuous)
-                    .stroke(searchFocused ? HIG.blue.opacity(0.75) : Color.black.opacity(0.09), lineWidth: searchFocused ? 1.5 : 0.5)
+                    .stroke(searchFocused ? HIG.blue.opacity(0.75) : HIG.cardBorder, lineWidth: searchFocused ? 1.5 : 0.75)
             )
             if searchFocused || !searchText.isEmpty {
                 Button(action: {
@@ -1688,36 +1906,45 @@ struct ContentView: View {
     }
 
     private var tabBar: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 2) {
             ForEach(AppTab.allCases, id: \.self) { tab in
+                let active = selectedTab == tab
                 Button(action: { selectTab(tab) }) {
-                    VStack(spacing: 3) {
-                        Image(systemName: selectedTab == tab ? tab.activeIcon : tab.icon)
-                            .font(.system(size: 18, weight: selectedTab == tab ? .semibold : .regular))
-                            .frame(height: 24)
+                    HStack(spacing: 5) {
+                        Image(systemName: active ? tab.activeIcon : tab.icon)
+                            .font(.system(size: 15, weight: active ? .semibold : .regular))
                         Text(tab.title)
-                            .font(.system(size: 9.5, weight: .medium))
+                            .font(.system(size: 10.5, weight: active ? .semibold : .medium))
                     }
-                    .foregroundColor(selectedTab == tab ? HIG.blue : HIG.gray)
+                    .foregroundColor(active ? HIG.label : HIG.secondary)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 52)
+                    .frame(height: 46)
+                    .background(active ? HIG.fill : Color.clear)
+                    .clipShape(Capsule())
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
         }
-        .overlay(Rectangle().fill(HIG.sep).frame(height: 0.5), alignment: .top)
+        .padding(6)
+        .background(HIG.card.opacity(0.96))
+        .clipShape(Capsule())
+        .overlay(Capsule().stroke(HIG.cardBorder, lineWidth: 0.75))
+        .shadow(color: HIG.cardShadow, radius: 14, x: 0, y: 6)
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 4)
     }
 
     private var toastView: some View {
         Text(toast)
             .font(.system(size: 13.5, weight: .medium))
-            .foregroundColor(.white)
+            .foregroundColor(HIG.toastFg)
             .multilineTextAlignment(.center)
             .lineLimit(2)
             .padding(.horizontal, 18)
             .padding(.vertical, 10)
-            .background(Color(red: 28 / 255, green: 28 / 255, blue: 30 / 255).opacity(0.92))
+            .background(HIG.toastBg)
             .clipShape(Capsule())
     }
 
@@ -1725,22 +1952,23 @@ struct ContentView: View {
 
     private func largeTitle(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 33, weight: .bold))
+            .font(.system(size: 30, weight: .bold))
             .tracking(-0.7)
             .foregroundColor(HIG.label)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 4)
-            .padding(.bottom, 12)
+            .padding(.top, 2)
+            .padding(.bottom, 10)
     }
 
     private func sectionTitle(_ text: String, top: CGFloat = 18) -> some View {
         Text(text)
-            .font(.system(size: 13))
-            .foregroundColor(HIG.secondary)
+            .font(.system(size: 15, weight: .semibold))
+            .tracking(-0.1)
+            .foregroundColor(HIG.label)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, top)
-            .padding(.bottom, 7)
-            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
+            .padding(.horizontal, 4)
     }
 
     private func footNote(_ text: String) -> some View {
@@ -1750,7 +1978,7 @@ struct ContentView: View {
             .lineSpacing(2)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 4)
             .padding(.top, 8)
     }
 
@@ -1764,32 +1992,32 @@ struct ContentView: View {
     private func kvRow(_ key: String, _ value: String, first: Bool, valueColor: Color = HIG.secondary, mono: Bool = false, weight: Font.Weight = .regular) -> some View {
         HStack(spacing: 12) {
             Text(key)
-                .font(.system(size: 17))
+                .font(.system(size: 14.5, weight: .medium))
                 .foregroundColor(HIG.label)
             Spacer(minLength: 8)
             Text(value)
-                .font(.system(size: mono ? 15 : 17, weight: weight, design: mono ? .monospaced : .default))
+                .font(.system(size: mono ? 13 : 14.5, weight: weight, design: mono ? .monospaced : .default))
                 .foregroundColor(valueColor)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .multilineTextAlignment(.trailing)
         }
-        .padding(.horizontal, 16)
-        .frame(minHeight: 48)
+        .padding(.horizontal, 14)
+        .frame(minHeight: 46)
         .overlay(alignment: .top) {
-            if !first { rowDivider(inset: 16) }
+            if !first { rowDivider(inset: 14) }
         }
     }
 
     private func primaryButton(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundColor(.white)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(HIG.onAction)
                 .frame(maxWidth: .infinity)
-                .frame(height: 50)
-                .background(HIG.blue)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .frame(height: 48)
+                .background(HIG.action)
+                .clipShape(Capsule())
         }
         .buttonStyle(.plain)
         .padding(.top, 14)
@@ -1963,11 +2191,15 @@ struct ContentView: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(primary ? .white : HIG.brand)
+                .foregroundColor(primary ? HIG.onAction : HIG.label)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 11)
-                .background(primary ? HIG.brand : HIG.brandSoft)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .padding(.vertical, 12)
+                .background(primary ? HIG.action : HIG.card)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(primary ? Color.clear : HIG.cardBorder, lineWidth: 0.75)
+                )
         }
         .buttonStyle(.plain)
     }
@@ -2008,14 +2240,14 @@ struct ContentView: View {
                     .foregroundColor(.white)
                 Text("/ 100")
                     .font(.system(size: 14))
-                    .foregroundColor(HIG.brandSoft)
+                    .foregroundColor(HIG.onBrandSoft)
                 Spacer()
                 Text(str(reportData["grade"]).isEmpty ? "—" : str(reportData["grade"]))
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(HIG.brand)
+                    .foregroundColor(.white)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .background(HIG.brandSoft)
+                    .background(Color.white.opacity(0.18))
                     .clipShape(Capsule())
             }
             Text(str(reportData["verdict"]))
@@ -2027,7 +2259,7 @@ struct ContentView: View {
                 Text("\(str(reportData["from"])) — \(str(reportData["to"]))")
             }
             .font(.system(size: 11.5))
-            .foregroundColor(HIG.brandSoft)
+            .foregroundColor(HIG.onBrandSoft)
             if reportLoading {
                 ProgressView().tint(.white)
             }
@@ -2058,8 +2290,7 @@ struct ContentView: View {
             }
         }
         .padding(14)
-        .background(HIG.card)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .cgCard()
         .padding(.horizontal, 12)
     }
 
@@ -2085,8 +2316,7 @@ struct ContentView: View {
             }
         }
         .padding(14)
-        .background(HIG.card)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .cgCard()
         .padding(.horizontal, 12)
     }
 
@@ -2137,7 +2367,22 @@ struct ContentView: View {
         VStack(spacing: 0) {
             largeTitle("更多")
             footNote("底部只保留常用入口；守护报告、自助服务与关于收纳在这里。")
-            sectionTitle("工具与设置", top: 2)
+            sectionTitle("外观", top: 6)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("跟随系统，或固定使用浅色 / 深色界面。")
+                    .font(.system(size: 12.5))
+                    .foregroundColor(HIG.secondary)
+                Picker("外观模式", selection: $appearanceRaw) {
+                    ForEach(AppearanceMode.allCases) { mode in
+                        Text(mode.label).tag(mode.rawValue)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .cgCard()
+            sectionTitle("工具与设置", top: 18)
             VStack(spacing: 0) {
                 moreRow(icon: "chart.bar.doc.horizontal", color: HIG.blue,
                         title: "守护报告", subtitle: "日报 / 周报、分享卡片与脱敏诊断导出") {
@@ -2154,8 +2399,7 @@ struct ContentView: View {
                     moreRoute = .about
                 }
             }
-            .background(HIG.card)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .cgCard()
         }
     }
 
@@ -2163,10 +2407,14 @@ struct ContentView: View {
                          action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                Image(systemName: icon)
-                    .font(.system(size: 20, weight: .medium))
-                    .foregroundColor(color)
-                    .frame(width: 26)
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(color.opacity(0.12))
+                        .frame(width: 36, height: 36)
+                    Image(systemName: icon)
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundColor(color)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(.system(size: 16, weight: .medium))
@@ -2242,8 +2490,7 @@ struct ContentView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
             }
-            .background(HIG.card)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .cgCard()
             .padding(.horizontal, 12)
             footNote("点击时段按钮每次递增 1 小时；起止相同表示全天勿扰。勿扰期间暂停自动探测、自愈与通知，手动操作不受影响。")
         }
@@ -2265,7 +2512,7 @@ struct ContentView: View {
                 }
                 Text("A QUIET GUARDIAN · 安静的守护")
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundColor(HIG.brandSoft.opacity(0.85))
+                    .foregroundColor(HIG.onBrandSoft.opacity(0.9))
                     .padding(.top, 20)
                 Text("CampusGuard")
                     .font(.system(size: 26, weight: .bold))
@@ -2282,7 +2529,7 @@ struct ContentView: View {
                 HStack {
                     Text("SELF-HEALING CAMPUS NETWORK")
                         .font(.system(size: 11.5, weight: .medium))
-                        .foregroundColor(HIG.brandSoft.opacity(0.8))
+                        .foregroundColor(HIG.onBrandSoft.opacity(0.85))
                     Spacer(minLength: 8)
                     Text("版本 v\(appVersion)")
                         .font(.system(size: 12, weight: .semibold))
@@ -2344,11 +2591,11 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
                     ZStack {
-                        Circle().fill(HIG.brandSoft)
+                        Circle().fill(HIG.blue.opacity(0.12))
                             .frame(width: 46, height: 46)
                         Image(systemName: "shield.checkered")
                             .font(.system(size: 21, weight: .semibold))
-                            .foregroundColor(HIG.brand)
+                            .foregroundColor(HIG.blue)
                     }
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Alleyf")
@@ -2522,8 +2769,12 @@ struct ContentView: View {
                         .font(.system(size: 14, design: .monospaced))
                         .frame(minHeight: 150)
                         .padding(8)
-                        .background(HIG.bg)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .background(HIG.card)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(HIG.cardBorder, lineWidth: 0.75)
+                        )
                 }
                 if !cookieImportError.isEmpty {
                     Text(cookieImportError)
@@ -2537,12 +2788,12 @@ struct ContentView: View {
                 }
                 Button(action: { importCookie() }) {
                     Text(cookieImporting ? "正在验证会话…" : "导入 Cookie")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundColor(.white)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(cookieImporting ? HIG.secondary : HIG.onAction)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 50)
-                        .background(cookieImporting ? HIG.secondary : HIG.blue)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .frame(height: 48)
+                        .background(cookieImporting ? HIG.fill : HIG.action)
+                        .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .disabled(cookieImporting)
