@@ -1,5 +1,6 @@
 //! 移动端 FFI 桥接：iOS 通过 C ABI、Android 通过 JNI 调用相同的 campus_core::mobile::MobileCore。
 use campus_core::mobile::MobileCore;
+mod secrets_bridge;
 use std::ffi::{c_char, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -33,6 +34,13 @@ fn into_c_string(s: String) -> *mut c_char {
 #[no_mangle]
 pub extern "C" fn cg_init(data_dir: *const c_char) {
     let dir = to_str(data_dir).to_string();
+    // iOS 使用 Swift 导出的 Keychain 函数作为默认保险箱（仅首次安装生效）。
+    #[cfg(target_os = "ios")]
+    {
+        let _ = campus_core::secrets::install_provider(Box::new(
+            secrets_bridge::IosKeychainVault,
+        ));
+    }
     let _ = catch_unwind(AssertUnwindSafe(|| {
         let mut guard = lock_core();
         *guard = Some(MobileCore::new(&dir));
@@ -79,6 +87,17 @@ mod android {
     ) {
         let _ = env.with_env(|e| -> jni::errors::Result<()> {
             let dir: String = e.get_string(&data_dir)?.into();
+            // 在加载任何配置之前安装 Android Keystore 保险箱，避免凭据以明文落盘。
+            match e.get_java_vm() {
+                Ok(vm) => {
+                    let _ = campus_core::secrets::install_provider(Box::new(
+                        crate::secrets_bridge::AndroidVault::new(vm),
+                    ));
+                }
+                Err(err) => {
+                    eprintln!("[CampusGuard] 获取 JavaVM 失败，无法启用 Android 凭据保险箱：{err}");
+                }
+            }
             let c_dir = CString::new(dir.replace('\0', ""))
                 .unwrap_or_else(|_| CString::new("").unwrap());
             cg_init(c_dir.as_ptr());

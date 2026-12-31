@@ -10,8 +10,14 @@ pub fn set_data_dir_override(dir: impl Into<PathBuf>) {
     let _ = DATA_DIR_OVERRIDE.set(dir.into());
 }
 
+/// 当前配置 schema 版本；每次结构变更递增并在 `Config::migrate` 中补齐迁移逻辑。
+pub const CONFIG_SCHEMA_VERSION: u32 = 1;
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Config {
+    /// 配置结构版本：旧版配置缺失该字段时为 0，加载后自动迁移到当前版本。
+    #[serde(default)]
+    pub schema_version: u32,
     #[serde(default = "default_school_id")]
     pub school_id: String,
     #[serde(default)]
@@ -122,6 +128,7 @@ impl Default for Config {
     fn default() -> Self {
         let s = schools::hust();
         Self {
+            schema_version: CONFIG_SCHEMA_VERSION,
             school_id: s.id.into(),
             school_onboarded: false,
             enabled: true,
@@ -229,6 +236,7 @@ impl Config {
     pub fn load() -> Self {
         let path = config_path();
         if let Some(mut cfg) = crate::store::read_json_with_backup::<Self>(&path) {
+                let migrated = cfg.migrate();
                 // 旧版 config.json 可能仍含明文凭据：优先迁移进系统保险箱并重写脱敏配置。
                 // 若保险箱不可用则保留原文件，避免用户凭据丢失。
                 if !crate::secrets::stores_in_config() {
@@ -241,6 +249,9 @@ impl Config {
                     }
                     // 旧配置迁移后仍可能有空字段需要从保险箱补全
                     crate::secrets::load_config_secrets(&mut cfg, provider);
+                }
+                if migrated {
+                    let _ = cfg.save();
                 }
                 // 「切换学校」会临时置 school_onboarded=false 进入登录页；
                 // 若中途退出且仍保留同一学校的完整凭据，重启后自动恢复，避免开机自启与状态展示失效
@@ -328,6 +339,17 @@ impl Config {
             || !self.self_service_password.is_empty()
             || !self.self_service_saved_password.is_empty()
             || !self.self_service_cookie.is_empty()
+    }
+
+    /// 幂等迁移：把旧 schema 配置升级到当前版本；返回是否发生迁移。
+    pub fn migrate(&mut self) -> bool {
+        if self.schema_version >= CONFIG_SCHEMA_VERSION {
+            return false;
+        }
+        // v0 -> v1：凭据改由系统保险箱保存（桌面已实现），并为新字段补齐默认值。
+        // 反序列化时 serde(default) 已补全新字段；凭据迁移在 Config::load 中完成。
+        self.schema_version = CONFIG_SCHEMA_VERSION;
+        true
     }
 
     pub fn save(&self) -> std::io::Result<()> {

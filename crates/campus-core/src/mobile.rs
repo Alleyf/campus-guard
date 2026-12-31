@@ -119,6 +119,7 @@ pub(crate) fn redact_log(text: &str) -> String {
         "wlanacip=",
         "queryString=",
         "password=",
+        "token=",
         "JSESSIONID=",
         "BIGipServerpool=",
     ];

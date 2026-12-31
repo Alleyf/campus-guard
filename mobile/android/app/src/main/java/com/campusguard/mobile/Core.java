@@ -16,6 +16,7 @@ public final class Core {
 
     public static synchronized void init(Context ctx) {
         NetworkState.bindWifi(ctx.getApplicationContext());
+        SecretVault.init(ctx.getApplicationContext());
         nativeInit(ctx.getFilesDir().getAbsolutePath());
     }
 

@@ -318,6 +318,24 @@ mod tests {
     }
 
     #[test]
+    fn secret_newtype_never_prints_plaintext() {
+        let s = crate::secrets::Secret::new("p@ssw0rd-SECRET");
+        assert_eq!(format!("{s}"), "***");
+        assert_eq!(format!("{s:?}"), "Secret(***)");
+        assert_eq!(serde_json::to_string(&s).unwrap(), "\"***\"");
+        assert_eq!(s.expose(), "p@ssw0rd-SECRET");
+    }
+
+    #[test]
+    fn redacts_password_cookie_and_token_regression() {
+        let raw = "login password=Sup3rSecret Cookie: JSESSIONID=COOKIE123 token=TOK456";
+        let out = redact_text(raw);
+        assert!(!out.contains("Sup3rSecret"), "{out}");
+        assert!(!out.contains("COOKIE123"), "{out}");
+        assert!(!out.contains("TOK456"), "{out}");
+    }
+
+    #[test]
     fn bundle_excludes_raw_evidence_and_keeps_summary() {
         let cfg = Config::default();
         let mut state = PersistedState::default();
