@@ -89,6 +89,8 @@ pub struct MobileCore {
     started_at: Instant,
     /// 上次状态落盘时间：周期探测时若状态无变化，最多每 60 秒落盘一次，减少移动端闪存写入。
     last_save: Instant,
+    /// 用户主动暂停自动守护的截止 UTC 秒（连接医生的「暂停 1 小时 / 到明天」）。
+    paused_until: Option<u64>,
 }
 
 /// 日志滚动清理：始终只保留最新 limit 条，并限制单条长度，防止状态文件无限增长。
@@ -200,7 +202,83 @@ impl MobileCore {
             last_vpn_bypass: false,
             started_at: Instant::now(),
             last_save: Instant::now(),
+            paused_until: None,
         }
+    }
+
+    /// 统一连接诊断（Epic B2）：把移动端采集到的客观证据交给 `connection::classify`，
+    /// 四端共享同一套状态/层级/下一步结论。
+    pub fn diagnosis(&self) -> crate::connection::Diagnosis {
+        use crate::connection::{classify, AuthFailure, Evidence, LinkKind, OnlineProbe};
+        let now = crate::history::now_epoch();
+        let status = self.last_net.0.as_str();
+        let link_up = self.network_wifi != Some(false) && !(status == "linkdown" && self.network_wifi.is_none());
+        let has_ip = !self.local_ip.trim().is_empty() || self.network_wifi == Some(true);
+        let online_probe = match status {
+            "online" => OnlineProbe::ConfirmedOnline,
+            "portal" => OnlineProbe::ConfirmedOffline,
+            _ => OnlineProbe::Unknown,
+        };
+        let portal_reachable = match status {
+            "online" | "portal" => Some(true),
+            "linkdown" if link_up => Some(false),
+            _ => None,
+        };
+        let connectivity_ok = match status {
+            "online" => Some(true),
+            "portal" | "linkdown" => Some(false),
+            _ => None,
+        };
+        let auth_failure = if status == "portal" && self.state.failures >= self.cfg.max_failures {
+            AuthFailure::RateLimited
+        } else {
+            AuthFailure::None
+        };
+        let ev = Evidence {
+            link_up,
+            link_kind: if self.network_wifi == Some(false) {
+                LinkKind::None
+            } else {
+                LinkKind::Wifi
+            },
+            has_ip,
+            portal_reachable,
+            portal_http_status: None,
+            online_probe,
+            connectivity_ok,
+            auth_failure,
+            cooldown_until: self.paused_until.filter(|until| *until > now),
+            now,
+            suspended_by_peer: false,
+        };
+        classify(&ev)
+    }
+
+    fn pause_state(&self) -> Option<u64> {
+        let now = crate::history::now_epoch();
+        self.paused_until.filter(|until| *until > now)
+    }
+
+    fn do_pause_auto(&mut self, payload: &Value) -> Value {
+        let now = crate::history::now_epoch();
+        let mode = payload.get("mode").and_then(|v| v.as_str()).unwrap_or("hour");
+        match mode {
+            "resume" => self.paused_until = None,
+            "tomorrow" => {
+                // 次日 07:00（UTC+8）
+                let local = now + 8 * 3600;
+                let day_start = local - local % 86400;
+                self.paused_until = Some(day_start + 86400 + 7 * 3600 - 8 * 3600);
+            }
+            _ => self.paused_until = Some(now + 3600),
+        }
+        self.log(match mode {
+            "resume" => "已恢复自动守护".to_string(),
+            "tomorrow" => "已暂停自动守护至明天 07:00".to_string(),
+            _ => "已暂停自动守护 1 小时".to_string(),
+        });
+        self.save();
+        self.snapshot_json()
     }
 
     fn log(&mut self, text: impl std::fmt::Display) {
@@ -499,6 +577,20 @@ impl MobileCore {
         } else {
             net::session_view(status, has_account)
         };
+        let diagnosis = self.diagnosis();
+        let next_probe = match status {
+            "online" => self.cfg.idle_interval_sec,
+            "portal" => {
+                let exp = self.state.failures.min(5);
+                self.cfg
+                    .offline_interval_sec
+                    .saturating_mul(1u64 << exp)
+                    .min(self.cfg.max_backoff_sec.max(self.cfg.idle_interval_sec))
+                    .min(300)
+            }
+            "linkdown" => self.cfg.offline_interval_sec.max(10).min(300),
+            _ => self.cfg.idle_interval_sec,
+        };
         let session_label = if status == "online" && self.state.account.is_some() && !on_campus_wifi {
             "未确认（当前不在校园 Wi‑Fi）".to_string()
         } else {
@@ -557,7 +649,9 @@ impl MobileCore {
             "schools": schools::load_all(),
             "cooldown_remaining_sec": selfservice::cooldown_remaining(),
             "selfservice_session": selfservice::session_state(&self.cfg),
-            "probe_interval_sec": 15,
+            "probe_interval_sec": next_probe,
+            "diagnosis": diagnosis,
+            "paused_until": self.pause_state(),
             "account_at_unix": account_unix,
             "max_leaving_secs": account_ref.map(|a| a.max_leaving_secs).unwrap_or(0),
             "portal_device_count": account_ref.map(|a| a.portal_devices.len()).unwrap_or(0),
@@ -698,6 +792,12 @@ impl MobileCore {
         if !manual && self.cfg.quiet_active() {
             let mut out = self.snapshot_json();
             out["action"] = Value::String("勿扰时段已暂停自动探测".into());
+            out["guard_paused"] = Value::Bool(true);
+            return out;
+        }
+        if !manual && self.pause_state().is_some() {
+            let mut out = self.snapshot_json();
+            out["action"] = Value::String("已手动暂停自动守护".into());
             out["guard_paused"] = Value::Bool(true);
             return out;
         }
@@ -1378,6 +1478,7 @@ impl MobileCore {
                 Ok(self.do_probe(manual, after_wake))
             }
             "reconnect" => Ok(self.do_reconnect()),
+            "pause_auto" => Ok(self.do_pause_auto(&value)),
             "auto_probe" => {
                 let after_wake = value.get("after_wake").and_then(|v| v.as_bool()).unwrap_or(false);
                 Ok(self.do_probe(false, after_wake))

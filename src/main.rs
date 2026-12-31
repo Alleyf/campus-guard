@@ -3009,6 +3009,89 @@ impl GuardApp {
                     });
                 });
 
+            // 连接医生（Epic B3）：链路 / 认证 / 仲裁三层定位 + 下一步 + 一键修复
+            {
+                let d = &snap.diagnosis;
+                let layer_label = match d.layer {
+                    campus_core::connection::Layer::Link => "链路层",
+                    campus_core::connection::Layer::Network => "网络层",
+                    campus_core::connection::Layer::Portal => "门户层",
+                    campus_core::connection::Layer::Auth => "认证层",
+                    campus_core::connection::Layer::Arbitration => "多设备仲裁",
+                };
+                let (doctor_color, doctor_soft) = if d.state.is_online() {
+                    (p.green, p.green_soft)
+                } else if d.requires_user {
+                    (t.danger, t.danger.alpha(0.12))
+                } else {
+                    (t.warning, t.warning.alpha(0.14))
+                };
+                let layer_states = [
+                    (campus_core::connection::Layer::Link, "链路", matches!(d.layer, campus_core::connection::Layer::Link)),
+                    (campus_core::connection::Layer::Auth, "认证", matches!(d.layer, campus_core::connection::Layer::Auth)),
+                    (campus_core::connection::Layer::Arbitration, "仲裁", matches!(d.layer, campus_core::connection::Layer::Arbitration)),
+                ];
+                ui.container(studio_card_style(&p).w_fill().mt(16).gap(0)).children(|ui| {
+                    ui.row().w_fill().items_center().gap(10).children(|ui| {
+                        ui.container(Style::row().w(34.0).h(34.0).items_center().justify_center().rounded(10).bg(doctor_soft))
+                            .children(|ui| {
+                                ui.icon(IconName::ShieldCheck).size(17.0).text_color(doctor_color);
+                            });
+                        ui.column().gap(2).children(|ui| {
+                            ui.row().items_center().gap(8).children(|ui| {
+                                ui.text("连接医生").text_size(14.0).font_bold().text_color(p.fg);
+                                ui.container(Style::row().px(8).py(2).rounded(999).bg(doctor_soft)).children(|ui| {
+                                    ui.text(format_args!("{layer_label} · {}", d.state.code()))
+                                        .text_size(10.0)
+                                        .font_semibold()
+                                        .text_color(doctor_color);
+                                });
+                            });
+                            ui.text(&d.summary).text_size(12.0).text_color(p.muted);
+                        });
+                        ui.spacer();
+                        ui.row().items_center().gap(6).children(|ui| {
+                            for (layer, name, active) in layer_states {
+                                let _ = layer;
+                                let label = if active { format!("● {name}") } else { name.to_string() };
+                                chip(ui, &p, &label);
+                            }
+                        });
+                        if d.state.is_online() {
+                            if action_button(ui, &p, "重新检测", Some(IconName::Refresh), false) {
+                                if let Some(w) = &self.worker { w.send(Cmd::Check); }
+                            }
+                        } else if d.next_action != campus_core::connection::NextAction::FixCredentials
+                            && d.next_action != campus_core::connection::NextAction::WaitPeer
+                        {
+                            if action_button(ui, &p, "一键修复", Some(IconName::Zap), true) {
+                                if let Some(w) = &self.worker { w.send(Cmd::DoctorFix); }
+                            }
+                        } else if d.next_action == campus_core::connection::NextAction::FixCredentials {
+                            if action_button(ui, &p, "去检查账号", Some(IconName::User), false) {
+                                self.tab = Tab::Settings;
+                            }
+                        }
+                        if snap.paused {
+                            if action_button(ui, &p, "恢复自动守护", Some(IconName::Refresh), false) {
+                                if let Some(w) = &self.worker { w.send(Cmd::PauseAuto(0)); }
+                            }
+                        } else {
+                            if action_button(ui, &p, "暂停 1 小时", Some(IconName::Clock), false) {
+                                if let Some(w) = &self.worker { w.send(Cmd::PauseAuto(3600)); }
+                            }
+                            if action_button(ui, &p, "到明天", Some(IconName::Clock), false) {
+                                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                                let local = now + 8 * 3600;
+                                let target = local - local % 86400 + 86400 + 7 * 3600 - 8 * 3600;
+                                let secs = target.saturating_sub(now).max(60);
+                                if let Some(w) = &self.worker { w.send(Cmd::PauseAuto(secs)); }
+                            }
+                        }
+                    });
+                });
+            }
+
             // 第二行：Fintech 六项 KPI
             ui.grid_cols(6).w_fill().gap(12).mt(16).children(|ui| {
                 kpi_card(

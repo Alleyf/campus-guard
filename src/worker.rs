@@ -1,3 +1,4 @@
+use campus_core::connection::{self, AuthFailure, ConnectionState, Diagnosis, Evidence, LinkKind, OnlineProbe};
 use campus_core::diagnostics;
 use crate::config::Config;
 use crate::history::{now_epoch, Cause, DisconnectEvent, History};
@@ -29,6 +30,10 @@ pub enum Cmd {
     DeviceAction(selfservice::DeviceAction),
     /// 导入浏览器已登录会话 Cookie
     ImportSelfCookie(String),
+    /// 连接医生：暂停自动守护指定秒数（0 表示恢复）
+    PauseAuto(u64),
+    /// 连接医生一键修复：按诊断层级执行（Wi-Fi 重连/立即探测与认证）
+    DoctorFix,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +90,8 @@ pub struct Snapshot {
     pub ethernet_name: Option<String>,
     /// 自助服务系统在线设备清单（含无感认证设备）
     pub devices: selfservice::DeviceCache,
+    /// Epic B：统一连接诊断（层级 / 下一步建议 / 是否需用户处理）
+    pub diagnosis: Diagnosis,
 }
 
 impl Default for Snapshot {
@@ -124,6 +131,7 @@ impl Default for Snapshot {
             ethernet_connected: false,
             ethernet_name: None,
             devices: selfservice::DeviceCache::default(),
+            diagnosis: connection::classify(&Evidence::default()),
         }
     }
 }
@@ -197,6 +205,8 @@ impl Worker {
             last_device_refresh: None,
             daily: st.daily,
             last_probe_epoch: st.saved_epoch,
+            last_auth_failure: AuthFailure::None,
+            paused_until: None,
         };
         std::thread::Builder::new()
             .name("campus-guard".into())
@@ -263,9 +273,92 @@ struct Guard {
     daily: BTreeMap<String, DailyMetric>,
     /// 上次探测的 UTC 秒，用于休眠唤醒即时补探
     last_probe_epoch: u64,
+    /// 最近一次认证失败的归类，供连接医生解释原因
+    last_auth_failure: AuthFailure,
+    /// 用户主动暂停自动守护的截止 UTC 秒
+    paused_until: Option<u64>,
 }
 
 impl Guard {
+    fn auth_failure_from_text(text: &str) -> AuthFailure {
+        if text.contains("其他设备") || text.contains("被挤") || (text.contains("下线") && text.contains("被")) {
+            AuthFailure::KickedByPeer
+        } else if text.contains("频繁") || text.contains("上限") || text.contains("冷却") || text.contains("锁定") {
+            AuthFailure::RateLimited
+        } else if text.contains("密码") || text.contains("账号") || text.contains("认证失败") || text.contains("用户名") {
+            AuthFailure::CredentialsRejected
+        } else {
+            AuthFailure::None
+        }
+    }
+
+    /// 根据当前桌面端证据刷新统一诊断，写入 `Snapshot.diagnosis`。
+    fn refresh_diagnosis(&mut self, status: &NetStatus, detail: &str) {
+        let now = now_epoch();
+        let (eth, wifi_ssid, cooldown_at, suspended) = self
+            .snap
+            .read()
+            .map(|s| (s.ethernet_connected, s.wifi_connected_ssid.clone(), s.auth_cooldown_at, s.diagnosis.state == ConnectionState::SuspendedByPeer))
+            .unwrap_or((false, None, None, false));
+        let link_kind = if eth {
+            LinkKind::Ethernet
+        } else if wifi_ssid.is_some() {
+            LinkKind::Wifi
+        } else {
+            LinkKind::Unknown
+        };
+        let link_up = eth || wifi_ssid.is_some() || *status != NetStatus::LinkDown;
+        let has_ip = *status != NetStatus::LinkDown || eth || !crate::net::local_ip().trim().is_empty();
+        let online_probe = match status {
+            NetStatus::Online => OnlineProbe::ConfirmedOnline,
+            NetStatus::Portal => OnlineProbe::ConfirmedOffline,
+            NetStatus::LinkDown => OnlineProbe::Unknown,
+        };
+        let portal_reachable = match status {
+            NetStatus::Online | NetStatus::Portal => Some(true),
+            NetStatus::LinkDown if link_up => Some(false),
+            _ => None,
+        };
+        let connectivity_ok = match status {
+            NetStatus::Online => Some(true),
+            NetStatus::Portal | NetStatus::LinkDown => Some(false),
+            _ => None,
+        };
+        let cooldown_until = cooldown_at.and_then(|t| {
+            let remain = t.checked_duration_since(Instant::now())?.as_secs();
+            (remain > 0).then_some(now + remain)
+        });
+        let auth_failure = if *status == NetStatus::Portal {
+            let failure = Self::auth_failure_from_text(detail);
+            if failure != AuthFailure::None {
+                self.last_auth_failure = failure;
+            }
+            self.last_auth_failure
+        } else {
+            if *status == NetStatus::Online {
+                self.last_auth_failure = AuthFailure::None;
+            }
+            AuthFailure::None
+        };
+        let ev = Evidence {
+            link_up,
+            link_kind,
+            has_ip,
+            portal_reachable,
+            portal_http_status: None,
+            online_probe,
+            connectivity_ok,
+            auth_failure,
+            cooldown_until,
+            now,
+            suspended_by_peer: suspended,
+        };
+        let diag = connection::classify(&ev);
+        if let Ok(mut s) = self.snap.write() {
+            s.diagnosis = diag;
+        }
+    }
+
     fn today(&mut self) -> &mut DailyMetric {
         self.daily.entry(state::today_key()).or_default()
     }
@@ -663,6 +756,9 @@ impl Guard {
         if s.paused {
             return (Duration::from_secs(60), ProbeMode::Paused);
         }
+        if self.paused_until.map(|t| t > now_epoch()).unwrap_or(false) {
+            return (Duration::from_secs(60), ProbeMode::Paused);
+        }
         match s.status {
             NetStatus::Online => (Duration::from_secs(self.cfg.idle_interval_sec), ProbeMode::Idle),
             NetStatus::LinkDown => {
@@ -852,6 +948,21 @@ impl Guard {
             }
             return;
         }
+        if !manual && self.paused_until.map(|t| t > now_epoch()).unwrap_or(false) {
+            if let Ok(mut s) = self.snap.write() {
+                if s.label != "已手动暂停" {
+                    s.label = "已手动暂停".into();
+                    s.paused = true;
+                    self.wake();
+                }
+            }
+            return;
+        }
+        if let Some(until) = self.paused_until {
+            if until <= now_epoch() {
+                self.paused_until = None;
+            }
+        }
         if !manual {
             self.manual_heal = false;
         }
@@ -957,6 +1068,7 @@ impl Guard {
                                 s.detail = format!("自愈成功 · {d2}");
                             }
                             self.today().record_heal();
+                            self.last_auth_failure = AuthFailure::None;
                             self.log(format!("自动重连成功：{msg}"));
                             self.track_disconnect(&s2, "", &d2, &prev.0);
                             self.last_keepalive = None;
@@ -964,6 +1076,7 @@ impl Guard {
                         }
                         Err(err) => {
                             let text = net::auth_failure_text(&err);
+                            self.last_auth_failure = Self::auth_failure_from_text(&format!("{text} {err}"));
                             self.note_notice(&text);
                             let failures = prev.1 + 1;
                             if let Ok(mut s) = self.snap.write() {
@@ -989,6 +1102,12 @@ impl Guard {
                 }
             }
         }
+        let (final_status, final_detail) = self
+            .snap
+            .read()
+            .map(|s| (s.status.clone(), s.detail.clone()))
+            .unwrap_or((NetStatus::LinkDown, String::new()));
+        self.refresh_diagnosis(&final_status, &final_detail);
         if changed {
             self.wake();
         }
@@ -1161,6 +1280,47 @@ impl Guard {
                             self.wake();
                         }
                     }
+                    continue;
+                }
+                Ok(Cmd::PauseAuto(secs)) => {
+                    if secs == 0 {
+                        self.paused_until = None;
+                        if let Ok(mut s) = self.snap.write() {
+                            s.paused = false;
+                            s.label = "在线".into();
+                        }
+                        self.log("已恢复自动守护".into());
+                    } else {
+                        self.paused_until = Some(now_epoch() + secs);
+                        if let Ok(mut s) = self.snap.write() {
+                            s.paused = true;
+                            s.label = "已手动暂停".into();
+                        }
+                        let text = if secs >= 6 * 3600 {
+                            "已暂停自动守护至明天".to_string()
+                        } else {
+                            "已暂停自动守护 1 小时".to_string()
+                        };
+                        self.log(text);
+                    }
+                    self.wake();
+                    next_delay = self.schedule_next(None);
+                    continue;
+                }
+                Ok(Cmd::DoctorFix) => {
+                    let state = self.snap.read().map(|s| s.diagnosis.state).unwrap_or(ConnectionState::Online);
+                    match state {
+                        ConnectionState::LinkDown | ConnectionState::IpUnavailable => {
+                            self.maybe_wifi_reconnect(true);
+                        }
+                        ConnectionState::AuthCoolingDown | ConnectionState::SuspendedByPeer => {
+                            self.log("当前处于冷却/让出状态，稍后自动重试".into());
+                        }
+                        _ => {
+                            self.cycle(true);
+                        }
+                    }
+                    next_delay = self.schedule_next(None);
                     continue;
                 }
                 Ok(Cmd::ImportSelfCookie(raw)) => {
