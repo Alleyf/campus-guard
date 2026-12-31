@@ -5144,8 +5144,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             || a == "--captcha-check" || a == "--autostart=status"
             || a == "--diagnostics" || a.starts_with("--report=")
             || a.starts_with("--select-school=")
+            || a.starts_with("--school-validate=") || a == "--school-test"
+            || a.starts_with("--school-compile=")
     }) {
         attach_console_for_cli();
+    }
+    if args.iter().any(|a| a == "--school-test") {
+        match campus_core::adapter::self_test_local() {
+            Ok(lines) => {
+                for l in lines {
+                    println!("✔ {l}");
+                }
+                return Ok(());
+            }
+            Err(e) => return Err(format!("学校适配器合同自检失败：{e}").into()),
+        }
+    }
+    if let Some(target) = arg_value(&args, "--school-validate=") {
+        let adapter = if target.eq_ignore_ascii_case("hust") {
+            campus_core::adapter::SchoolAdapter::hust()
+        } else if std::path::Path::new(&target).is_file() {
+            let text = std::fs::read_to_string(&target)?;
+            campus_core::adapter::SchoolAdapter::parse_and_validate(&text)
+                .map_err(|errs| format!("适配器校验失败：\n- {}", errs.join("\n- ")))?
+        } else {
+            campus_core::adapter::SchoolAdapter::builtin(&target)
+                .ok_or_else(|| format!("未找到内置适配器，也不是现有文件：{target}"))?
+        };
+        let errs = adapter.validate();
+        if errs.is_empty() {
+            println!("✔ 适配器 {} 校验通过（schema v{}）", adapter.id, adapter.schema_version);
+            return Ok(());
+        }
+        return Err(format!("适配器校验失败：\n- {}", errs.join("\n- ")).into());
+    }
+    if let Some(desc) = arg_value(&args, "--school-compile=") {
+        let draft = campus_core::adapter::SchoolAdapter::compile_draft(&desc);
+        println!("{}", serde_json::to_string_pretty(&draft)?);
+        let errs = draft.validate();
+        if !errs.is_empty() {
+            eprintln!("提示：草案仍需人工补全字段：{}", errs.join("；"));
+        }
+        return Ok(());
     }
 
     // 同步导出可复制的 Agent 自动配置提示词
