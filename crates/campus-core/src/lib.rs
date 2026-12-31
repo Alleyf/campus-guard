@@ -6,6 +6,7 @@ pub mod config;
 pub mod connection;
 pub mod diagnostics;
 pub mod history;
+pub mod lease;
 pub mod mobile;
 pub mod net;
 pub mod report;

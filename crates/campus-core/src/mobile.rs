@@ -91,6 +91,8 @@ pub struct MobileCore {
     last_save: Instant,
     /// 用户主动暂停自动守护的截止 UTC 秒（连接医生的「暂停 1 小时 / 到明天」）。
     paused_until: Option<u64>,
+    /// 同账号多设备租约账本（Epic C）
+    lease: crate::lease::LeaseBook,
 }
 
 /// 日志滚动清理：始终只保留最新 limit 条，并限制单条长度，防止状态文件无限增长。
@@ -203,6 +205,7 @@ impl MobileCore {
             started_at: Instant::now(),
             last_save: Instant::now(),
             paused_until: None,
+            lease: crate::lease::LeaseBook::load_or_init(&config::data_dir()),
         }
     }
 
@@ -249,7 +252,7 @@ impl MobileCore {
             auth_failure,
             cooldown_until: self.paused_until.filter(|until| *until > now),
             now,
-            suspended_by_peer: false,
+            suspended_by_peer: self.lease.is_yielding(&self.cfg.username, now),
         };
         classify(&ev)
     }
@@ -522,6 +525,8 @@ impl MobileCore {
     }
 
     fn refresh_after_login(&mut self, msg: &str) -> String {
+        self.lease.record_online(&self.cfg.username, crate::history::now_epoch());
+        let _ = self.lease.save(&config::data_dir());
         self.state.heals += 1;
         self.state.record_heal();
         self.state.last_auth = now_hms();
@@ -652,6 +657,8 @@ impl MobileCore {
             "probe_interval_sec": next_probe,
             "diagnosis": diagnosis,
             "paused_until": self.pause_state(),
+            "guard_id": crate::lease::mask_guard_id(&self.lease.guard_id),
+            "yield_remaining_sec": self.lease.yield_remaining(&self.cfg.username, crate::history::now_epoch()),
             "account_at_unix": account_unix,
             "max_leaving_secs": account_ref.map(|a| a.max_leaving_secs).unwrap_or(0),
             "portal_device_count": account_ref.map(|a| a.portal_devices.len()).unwrap_or(0),
@@ -665,6 +672,8 @@ impl MobileCore {
     /// 不套用自动守护的失败次数上限与勿扰暂停，但保留防封认证频控。
     fn do_reconnect(&mut self) -> Value {
         self.log("手动触发立即重连");
+        self.lease.claim(&self.cfg.username, crate::history::now_epoch());
+        let _ = self.lease.save(&config::data_dir());
         // 不再仅凭原生层上报的 Wi‑Fi 标记提前拒绝：VPN / 无感认证 / NWPath 延迟都可能让
         // 上报短暂为 false，而物理 Wi‑Fi 实际可用。先探测；确实不可达且未连 Wi‑Fi 时再提示。
         let (net_status, mut qs, detail) = net::probe(&self.cfg);
@@ -757,6 +766,10 @@ impl MobileCore {
                                             self.state.failures.saturating_add(1);
                                         self.state.record_failure();
                                         let text = net::auth_failure_text(&e);
+                                        if e.contains("其他设备") || e.contains("被挤") {
+                                            self.lease.note_kicked(&self.cfg.username, crate::history::now_epoch());
+                                            let _ = self.lease.save(&config::data_dir());
+                                        }
                                         self.log(format!("手动重连失败：{text}"));
                                         action = format!(
                                             "手动重连失败：{}",
@@ -819,6 +832,15 @@ impl MobileCore {
                 if !self.cfg.enabled {
                     action = "守护已暂停".into();
                     self.log(format!("探测：{detail}，守护已暂停"));
+                } else if !manual && self.lease.is_yielding(&self.cfg.username, crate::history::now_epoch()) {
+                    let remain = self
+                        .lease
+                        .yield_remaining(&self.cfg.username, crate::history::now_epoch())
+                        .unwrap_or(0);
+                    action = format!(
+                        "同一账号的其他设备已上线，本机让出自动重连（约 {} 分钟后恢复）",
+                        (remain / 60).max(1)
+                    );
                 } else if self.cfg.username.trim().is_empty() || self.cfg.password.is_empty() {
                     action = "未配置账号，请先保存并登录".into();
                     self.log(format!("探测：{detail}，尚未配置校园网账号"));
@@ -878,6 +900,10 @@ impl MobileCore {
                                             self.state.failures.saturating_add(1);
                                         self.state.record_failure();
                                         let text = net::auth_failure_text(&e);
+                                        if e.contains("其他设备") || e.contains("被挤") {
+                                            self.lease.note_kicked(&self.cfg.username, crate::history::now_epoch());
+                                            let _ = self.lease.save(&config::data_dir());
+                                        }
                                         action = text.clone();
                                         self.log(format!("{text}"));
                                         if self.state.failures >= self.cfg.max_failures {

@@ -1,4 +1,5 @@
 use campus_core::connection::{self, AuthFailure, ConnectionState, Diagnosis, Evidence, LinkKind, OnlineProbe};
+use campus_core::lease::LeaseBook;
 use campus_core::diagnostics;
 use crate::config::Config;
 use crate::history::{now_epoch, Cause, DisconnectEvent, History};
@@ -207,6 +208,7 @@ impl Worker {
             last_probe_epoch: st.saved_epoch,
             last_auth_failure: AuthFailure::None,
             paused_until: None,
+            lease: LeaseBook::load_or_init(&crate::config::data_dir()),
         };
         std::thread::Builder::new()
             .name("campus-guard".into())
@@ -277,6 +279,8 @@ struct Guard {
     last_auth_failure: AuthFailure,
     /// 用户主动暂停自动守护的截止 UTC 秒
     paused_until: Option<u64>,
+    /// 同账号多设备租约账本（Guard ID + 让出期）
+    lease: LeaseBook,
 }
 
 impl Guard {
@@ -295,11 +299,12 @@ impl Guard {
     /// 根据当前桌面端证据刷新统一诊断，写入 `Snapshot.diagnosis`。
     fn refresh_diagnosis(&mut self, status: &NetStatus, detail: &str) {
         let now = now_epoch();
-        let (eth, wifi_ssid, cooldown_at, suspended) = self
+        let (eth, wifi_ssid, cooldown_at) = self
             .snap
             .read()
-            .map(|s| (s.ethernet_connected, s.wifi_connected_ssid.clone(), s.auth_cooldown_at, s.diagnosis.state == ConnectionState::SuspendedByPeer))
-            .unwrap_or((false, None, None, false));
+            .map(|s| (s.ethernet_connected, s.wifi_connected_ssid.clone(), s.auth_cooldown_at))
+            .unwrap_or((false, None, None));
+        let suspended = self.lease.is_yielding(&self.cfg.username, now);
         let link_kind = if eth {
             LinkKind::Ethernet
         } else if wifi_ssid.is_some() {
@@ -1033,6 +1038,19 @@ impl Guard {
                         prev.1
                     ));
                     changed = true;
+                } else if !manual
+                    && !self.cfg.username.trim().is_empty()
+                    && self.lease.is_yielding(&self.cfg.username, now_epoch())
+                {
+                    let remain = self
+                        .lease
+                        .yield_remaining(&self.cfg.username, now_epoch())
+                        .unwrap_or(0);
+                    if let Ok(mut s) = self.snap.write() {
+                        s.label = "让出给其他设备".into();
+                        s.detail = format!("同一账号的其他设备已上线，本机让出自动重连（约 {} 分钟后恢复）", (remain / 60).max(1));
+                    }
+                    changed = true;
                 } else if let Err(reason) = self.auth_gate() {
                     self.note_notice(&reason);
                     if let Ok(mut s) = self.snap.write() {
@@ -1069,6 +1087,12 @@ impl Guard {
                             }
                             self.today().record_heal();
                             self.last_auth_failure = AuthFailure::None;
+                            let now = now_epoch();
+                            self.lease.record_online(&self.cfg.username, now);
+                            if manual {
+                                self.lease.claim(&self.cfg.username, now);
+                            }
+                            let _ = self.lease.save(&crate::config::data_dir());
                             self.log(format!("自动重连成功：{msg}"));
                             self.track_disconnect(&s2, "", &d2, &prev.0);
                             self.last_keepalive = None;
@@ -1076,7 +1100,17 @@ impl Guard {
                         }
                         Err(err) => {
                             let text = net::auth_failure_text(&err);
-                            self.last_auth_failure = Self::auth_failure_from_text(&format!("{text} {err}"));
+                            let failure = Self::auth_failure_from_text(&format!("{text} {err}"));
+                            self.last_auth_failure = failure;
+                            if failure == AuthFailure::KickedByPeer {
+                                let now = now_epoch();
+                                let until = self.lease.note_kicked(&self.cfg.username, now);
+                                let _ = self.lease.save(&crate::config::data_dir());
+                                self.log(format!(
+                                    "检测到同账号其他设备上线，本机主动让出自动重连至 {}",
+                                    crate::history::fmt_epoch(until)
+                                ));
+                            }
                             self.note_notice(&text);
                             let failures = prev.1 + 1;
                             if let Ok(mut s) = self.snap.write() {
@@ -1141,6 +1175,9 @@ impl Guard {
                     continue;
                 }
                 Ok(Cmd::Reconnect) => {
+                    // 手动重连视为显式收回租约，清除让出状态
+                    self.lease.claim(&self.cfg.username, now_epoch());
+                    let _ = self.lease.save(&crate::config::data_dir());
                     if self.manual_throttled() {
                         continue;
                     }
@@ -1170,6 +1207,8 @@ impl Guard {
                                             s.paused = false;
                                         }
                                         self.today().record_heal();
+                                        self.lease.claim(&self.cfg.username, now_epoch());
+                                        let _ = self.lease.save(&crate::config::data_dir());
                                         self.log(format!("手动重连成功：{msg}"));
                                         self.track_disconnect(
                                             &NetStatus::Online,
