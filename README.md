@@ -5,8 +5,8 @@
 <h1 align="center">CampusGuard</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.6.12-0D7E74?style=flat-square" alt="version">
-  <img src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20Android%20%C2%B7%20iOS-0A4E4B?style=flat-square" alt="platforms">
+  <img src="https://img.shields.io/badge/version-v1.7.0-0D7E74?style=flat-square" alt="version">
+  <img src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20macOS%20%C2%B7%20Android%20%C2%B7%20iOS-0A4E4B?style=flat-square" alt="platforms">
   <img src="https://img.shields.io/badge/core-Rust%20%2B%20single%20source-dea584?style=flat-square" alt="rust">
   <img src="https://img.shields.io/badge/privacy-local%20only-4FE0BD?style=flat-square" alt="privacy">
   <img src="https://img.shields.io/badge/license-MIT-6b7280?style=flat-square" alt="license">
@@ -39,17 +39,19 @@
 | **本机优先** | 设备清单里标出「本机」，把属于你的那台设备放在最醒目的位置 |
 | **尽在掌握** | 在线会话与无感认证清晰区分，改名、下线、断开验证都经你确认 |
 
-它从一所学校的校园网起步，却不为某一所学校而写。CampusGuard 把「学校」做成一份可替换的档案：门户与自助入口、探测目标、品牌色与校徽都按校配置，三端共享同一套自愈内核与防封策略，可以共建适配更多校园网。
+它从一所学校的校园网起步，却不为某一所学校而写。CampusGuard 把「学校」做成一份可替换的档案：门户与自助入口、探测目标、品牌色与校徽都按校配置，Windows / macOS 桌面端、Android 与 iOS 共享同一套自愈内核与防封策略，可以共建适配更多校园网。
 
-三端共享同一套 Rust 核心：桌面端、Android、iOS 面对的是同一份门户协议、同一套防封策略、同一条设备链路。
+四端共享同一套 Rust 核心：Windows / macOS 桌面端、Android、iOS 面对的是同一份门户协议、同一套防封策略、同一条设备链路。
 
 ---
 
 ## 看见它工作
 
-三端沿用同一套信息架构与品牌视觉；以下为当前版本界面，点击图片可查看大图。示例图已对学号、设备名、IP、MAC、SSID 与校园网认证入口做打码脱敏。
+各端沿用同一套信息架构与品牌视觉，Windows 与 macOS 共用同一套 CPUI 原生桌面界面；以下为当前版本界面，点击图片可查看大图。示例图已对学号、设备名、IP、MAC、SSID 与校园网认证入口做打码脱敏。
 
-### Windows 桌面端
+### 桌面端（Windows / macOS）
+
+> macOS 版与 Windows 版共用同一套桌面界面与功能，以下为 Windows 桌面端截图；macOS 版以通用 `.app` 分发，视觉与交互一致。
 
 <table>
   <tr>
@@ -142,7 +144,7 @@
 
 ### 安静守护，全链路自愈
 - **会话自愈**：门户会话失活或被挤掉时按门户协议自动认证；后台 15s 在线 / 5s 离线探测，动态倒计时清楚显示下次动作。
-- **链路自愈**：Windows 通过 WLAN API 自动重连已保存的校园 Wi‑Fi（无需管理员权限）；移动端绑定物理 Wi‑Fi 网卡并绕过 VPN 劫持，避免 Clash 等代理把认证请求带偏。
+- **链路自愈**：Windows 通过 WLAN API、macOS 通过系统 `networksetup` 自动重连已保存的校园 Wi‑Fi（无需管理员权限），桌面端同时识别有线以太网；移动端绑定物理 Wi‑Fi 网卡并绕过 VPN 劫持，避免 Clash 等代理把认证请求带偏。
 - **防封友好**：30s 认证冷却、300s 滑动窗口最多 6 次认证、指数退避、随机抖动与连续失败熔断；认证失败自动冷却，不反复撞门户。
 
 ### 设备尽在掌握
@@ -156,7 +158,7 @@
 - **一键脱敏诊断包**：汇总统计、断线归因与脱敏日志，自动移除账号、密码、Cookie、IP、MAC、邮箱与长数字标识，可安全分享给协助排查的人。
 
 ### 隐私与边界
-- **凭据只留本机**：仓库不含任何账号密码或校园网凭据；运行时配置仅保存在本机程序目录，已加入 `.gitignore`。
+- **凭据只留本机**：仓库不含任何账号密码或校园网凭据；运行时配置仅保存在本机应用数据目录（Windows 为程序同目录，macOS 为 `~/Library/Application Support/CampusGuard`），已加入 `.gitignore`。
 - **验证码由本人识别**：不截图、不 OCR、不接第三方打码服务；统一身份认证密码可与门户密码不同，登录失败自动冷却防账号锁定。
 - **不伪造数据**：未配置自助服务凭据时如实显示门户可见设备，不编造设备清单；Wi‑Fi 自愈只调用系统已保存的配置，不读取或导出无线密码。
 
@@ -171,8 +173,8 @@ CampusGuard 从一所学校的校园网起步，面向的是更多校园网。�
 | 接入方式 | 需要做什么 | 效果 |
 |---|---|---|
 | **同类 ePortal 门户** | 在应用内新增学校档案，填写门户与自助服务入口、连通性探测目标、品牌色与校徽 | 无需改代码，即可复用会话自愈、Wi‑Fi 重连、设备清单与防封策略 |
-| **其他认证协议** | 按 `auth_mode` / `device_api` 扩展核心适配器，补上登录与设备接口 | 一次适配，Windows / Android / iOS 三端同时受益 |
-| **学校品牌身份** | 为学校配置独立校徽与主题色 | 窗口顶栏、托盘、通知与每校专属 `schools/<id>/campus_guard_<id>.exe` 同步切换 |
+| **其他认证协议** | 按 `auth_mode` / `device_api` 扩展核心适配器，补上登录与设备接口 | 一次适配，Windows / macOS / Android / iOS 四端同时受益 |
+| **学校品牌身份** | 为学校配置独立校徽与主题色 | 窗口顶栏、托盘、通知与每校专属图标同步切换（Windows 另生成 `schools/<id>/campus_guard_<id>.exe`） |
 
 **一起共建更多校园网适配**：欢迎通过 Issue 或 Pull Request 分享你所在学校的脱敏档案（门户 / 自助入口、探测目标、校徽来源）与协议适配经验，让下一位同学少折腾一次。提交前请务必移除账号、密码、Cookie、IP 与个人身份信息。
 
@@ -180,35 +182,38 @@ CampusGuard 从一所学校的校园网起步，面向的是更多校园网。�
 
 ## 下载
 
-前往 [Releases](../../releases) 获取最新版的四份产物：
+前往 [Releases](../../releases) 获取最新版的五份产物：
 
 | 平台 | 文件 | 说明 |
 |---|---|---|
 | Windows | `CampusGuard-<版本>-Setup.exe` | 用户级安装版，无需管理员权限；含品牌向导与开机自启可选组件 |
 | Windows | `CampusGuard-<版本>-Portable.zip` | 便携版，解压即用 |
+| macOS | `CampusGuard-<版本>-macOS.zip` | 通用二进制（Apple Silicon + Intel），解压后将 `CampusGuard.app` 拖入「应用程序」；首次打开若提示未验证开发者，右键「打开」或在终端执行 `xattr -dr com.apple.quarantine /Applications/CampusGuard.app` |
 | Android | `CampusGuard-<版本>-Android.apk` | arm64-v8a / armeabi-v7a / x86_64 三架构，可直接安装 |
 | iOS | `CampusGuard-<版本>-unsigned.ipa` | 免证书自签底包，用 Sideloadly / AltStore / 爱思 / ESign 以个人 Apple ID 重签安装；TrollStore 可直接安装 |
 
-Windows 双击 `campus_guard.exe` 不会挂起终端（GUI 子系统）；配置与状态保存在 exe 同目录，便于备份迁移。
+Windows 双击 `campus_guard.exe` 不会挂起终端（GUI 子系统）；配置与状态保存在 exe 同目录，便于备份迁移。macOS 配置与状态保存在 `~/Library/Application Support/CampusGuard`，应用内「检查更新」会下载新版 `.app`、退出后自动替换并重新打开。
 
 ---
 
 ## 平台能力
 
-| 能力 | Windows 桌面 | Android | iOS |
-|---|:---:|:---:|:---:|
-| 门户探测 / 登录 / 会话保活 | ✓ | ✓ | ✓ |
-| Wi‑Fi 链路自动重连 | ✓（WLAN API） | 前台服务 + 系统设置联动 | 系统 Wi‑Fi 绑定与直连 DNS |
-| 后台守护与开机自启 | ✓（计划任务） | ✓（前台服务 + 开机广播） | ✓（BGTaskScheduler，周期受系统调度） |
-| 设备清单（含本机 / 无感 / 临时） | ✓ | ✓ | ✓ |
-| 改名 / 强制下线 / 关闭无感 | ✓ | ✓ | ✓ |
-| 验证码辅助与 Cookie 导入 | ✓ | ✓ | ✓ |
-| 自定义学校档案与校徽身份 | ✓ | ✓ | ✓ |
-| 健康度日报 / 周报卡片与分享 | ✓ | ✓ | ✓ |
-| 勿扰时段 / 脱敏诊断包 / 唤醒补探 | ✓ | ✓ | ✓ |
-| 系统通知 | ✓（Toast） | ✓ | ✓ |
+| 能力 | Windows 桌面 | macOS 桌面 | Android | iOS |
+|---|:---:|:---:|:---:|:---:|
+| 门户探测 / 登录 / 会话保活 | ✓ | ✓ | ✓ | ✓ |
+| Wi‑Fi 链路自动重连 | ✓（WLAN API） | ✓（networksetup） | 前台服务 + 系统设置联动 | 系统 Wi‑Fi 绑定与直连 DNS |
+| 有线以太网识别 | ✓ | ✓ | —（仅 Wi‑Fi） | —（仅 Wi‑Fi） |
+| 后台守护与开机自启 | ✓（计划任务） | ✓（LaunchAgent） | ✓（前台服务 + 开机广播） | ✓（BGTaskScheduler，周期受系统调度） |
+| 设备清单（含本机 / 无感 / 临时） | ✓ | ✓ | ✓ | ✓ |
+| 改名 / 强制下线 / 关闭无感 | ✓ | ✓ | ✓ | ✓ |
+| 验证码辅助与 Cookie 导入 | ✓ | ✓ | ✓ | ✓ |
+| 自定义学校档案与校徽身份 | ✓ | ✓ | ✓ | ✓ |
+| 健康度日报 / 周报卡片与分享 | ✓ | ✓ | ✓ | ✓ |
+| 勿扰时段 / 脱敏诊断包 / 唤醒补探 | ✓ | ✓ | ✓ | ✓ |
+| 应用内检查更新与一键升级 | ✓（Setup.exe） | ✓（替换 .app） | — | — |
+| 系统通知 | ✓（Toast） | ✓（通知中心） | ✓ | ✓ |
 
-> iOS 后台任务由系统调度，周期通常 ≥15 分钟；桌面与 Android 可保持更频繁的探测。
+> iOS 后台任务由系统调度，周期通常 ≥15 分钟；桌面与 Android 可保持更频繁的探测。macOS 首次运行若弹出「本地网络」权限请求，请选择允许，以便读取校园网门户与自助服务。
 
 
 ## 原理与机制架构
@@ -223,17 +228,20 @@ CampusGuard 把「探测、判定、自愈、验证」做成一条运行在本�
 4. **防封约束**：所有自动认证都经过认证冷却、滑动窗口限流、指数退避、随机抖动与连续失败熔断，避免反复请求门户。
 5. **结果沉淀**：状态回写本机配置与日志，驱动总览倒计时、设备清单、守护报告与一键脱敏诊断包；配置、状态与日志仅保存在本机，不上传云端。
 
+桌面端同一份 CPUI 原生界面在 Windows 与 macOS 上复用：Windows 通过 WLAN API 与登录计划任务接管无线和自启，macOS 通过 `networksetup` 与用户级 LaunchAgent 接管，并在应用内升级时由独立脚本替换 `.app` 后重新打开。
+
 ---
 
-## 三端同源
+## 四端同源
 
-三端复用同一套 Rust 业务逻辑，避免门户协议、RSA 加密、设备管理与防封策略出现分叉：
+Windows / macOS 桌面端、Android 与 iOS 复用同一套 Rust 业务逻辑，避免门户协议、RSA 加密、设备管理与防封策略出现分叉：
 
 | 层 | 路径 | 职责 |
 |---|---|---|
 | 共享核心 | `crates/campus-core` | 门户探测/登录/保活、账号信息、自助服务设备与验证码、配置持久化、`mobile::MobileCore` JSON API |
 | FFI 桥接 | `crates/campus-mobile` | C ABI（`cg_init` / `cg_call` / `cg_free`）+ Android JNI，编译为 `.so` 与 `.a` |
 | Windows 桌面 | `src/` | CPUI 原生界面、托盘、WLAN 自愈、计划任务自启 |
+| macOS 桌面 | `src/`（与 Windows 共用） | CPUI 原生界面、托盘、`networksetup` Wi‑Fi / 以太网、LaunchAgent 自启、应用内更新 |
 | Android | `mobile/android` | Java 原生 Views + JNI，前台服务与开机自启 |
 | iOS | `mobile/ios` | SwiftUI + C 桥接，Xcode 工程与免证书 IPA 打包 |
 
@@ -259,7 +267,7 @@ campus_guard.exe --diagnostics                      # 导出一键脱敏诊断�
 campus_guard.exe --minimized         # 仅托盘启动（配合开机自启）
 ```
 
-开机自启采用用户级登录计划任务 `CampusGuard Autostart`，也可在开始菜单、桌面端「自愈配置 → 开机自启」或 `--autostart` 中切换；卸载时自动清理。
+Windows 开机自启采用用户级登录计划任务 `CampusGuard Autostart`，macOS 采用用户级 LaunchAgent `~/Library/LaunchAgents/com.campusguard.autostart.plist`（`RunAtLoad`，启动 `CampusGuard.app`），也可在桌面端「自愈配置 → 开机自启」或 `--autostart=on|off|status` 中切换；macOS 将示例中的 `campus_guard.exe` 替换为 `CampusGuard.app/Contents/MacOS/campus_guard` 即可执行同一组命令行参数。
 
 </details>
 
@@ -283,7 +291,7 @@ IPA 不含 Apple 描述文件，需以个人 Apple ID 重签（免费账号有�
 
 ## 从源码构建
 
-技术栈：Rust + `cpui 0.4.3` / `cpui-desktop 0.4.3`（无 WebView，立即模式原生 UI）+ `resvg 0.51` + `windows 0.62`（含 WLAN API）；发布构建开启 LTO、`opt-level = "z"`、`strip = true`。
+技术栈：Rust + `cpui 0.4.3` / `cpui-desktop 0.4.3`（无 WebView，立即模式原生 UI）+ `resvg 0.51` + `windows 0.62`（Windows WLAN API）；macOS 使用系统 `networksetup` / `ipconfig`、`osascript` 通知与 LaunchAgent；发布构建开启 LTO、`opt-level = "z"`、`strip = true`。
 
 <details>
 <summary><b>Windows 桌面</b></summary>
@@ -293,6 +301,21 @@ cargo test
 cargo build --release
 cd packaging && makensis CampusGuard.nsi   # NSIS 3.10+
 ```
+
+</details>
+
+<details>
+<summary><b>macOS 桌面（通用二进制）</b></summary>
+
+需要 macOS 与 Xcode Command Line Tools（`lipo` / `sips` / `iconutil` / `codesign` / `ditto`）：
+
+```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+bash packaging/macos/build_macos.sh
+# 输出 dist/CampusGuard-<版本>-macOS.zip，内含通用二进制 CampusGuard.app
+```
+
+脚本分别编译 Apple Silicon 与 Intel 两个目标并 `lipo` 合成通用包，生成 `AppIcon.icns`、写入 `Info.plist` 并做 ad-hoc 签名。本地调试可直接在 macOS 上 `cargo run -p campus_guard`；配置与状态保存在 `~/Library/Application Support/CampusGuard`。
 
 </details>
 
@@ -327,14 +350,14 @@ bash mobile/ios/build_ios.sh
 <details>
 <summary><b>远程 Release 自动打包</b></summary>
 
-`.github/workflows/release.yml` 在发布 Release 或手动 `Run workflow` 时并行构建三端，并把 `Setup.exe` / `Portable.zip` / `.apk` / `.ipa` 自动挂到该 Release：
+`.github/workflows/release.yml` 在发布 Release 或手动 `Run workflow` 时并行构建四端（Windows / macOS / Android / iOS），并把 `Setup.exe` / `Portable.zip` / `macOS.zip` / `.apk` / `.ipa` 自动挂到该 Release：
 
 ```bash
-git tag v1.3.24 && git push origin v1.3.24
-gh release create v1.3.24 --generate-notes
+git tag v1.7.0 && git push origin v1.7.0
+gh release create v1.7.0 --generate-notes
 ```
 
-iOS 任务无需配置 Secrets，任一 macOS 构建池成功即可发布。
+iOS 与 macOS 构建均无需配置 Secrets，任一 iOS 构建池成功即可完成发布。
 
 </details>
 

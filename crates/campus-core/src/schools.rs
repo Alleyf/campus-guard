@@ -152,7 +152,11 @@ pub fn load_all() -> Vec<SchoolProfile> {
 
 pub fn save_custom(all: &[SchoolProfile]) -> std::io::Result<()> {
     let custom: Vec<&SchoolProfile> = all.iter().filter(|s| s.custom).collect();
-    std::fs::write(schools_path(), serde_json::to_string_pretty(&custom).unwrap())
+    let path = schools_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, serde_json::to_string_pretty(&custom).unwrap())
 }
 
 pub fn find<'a>(all: &'a [SchoolProfile], id: &str) -> Option<&'a SchoolProfile> {

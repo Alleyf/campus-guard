@@ -148,7 +148,27 @@ pub fn toast(title: &str, body: &str) -> bool {
         });
         return r.ok().flatten().is_some();
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        fn esc(s: &str) -> String {
+            s.replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace(['\r', '\n'], " ")
+        }
+        let script = format!(
+            "display notification \"{}\" with title \"{}\"",
+            esc(body),
+            esc(title)
+        );
+        return std::process::Command::new("/usr/bin/osascript")
+            .args(["-e", &script])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (title, body);
         false

@@ -187,10 +187,20 @@ impl Config {
     }
 }
 
-/// 统一的数据目录：学校专属 exe 放在 <data>/schools/<id>/，配置文件仍集中在 <data>
+/// 统一的数据目录：Windows 下学校专属 exe 放在 <data>/schools/<id>/，配置仍集中在 <data>；
+/// macOS 的 .app 包内不可写，配置落到 ~/Library/Application Support/CampusGuard。
 pub fn data_dir() -> PathBuf {
     if let Some(dir) = DATA_DIR_OVERRIDE.get() {
         return dir.clone();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("CampusGuard");
+        }
     }
     let dir = std::env::current_exe()
         .ok()
@@ -202,6 +212,13 @@ pub fn data_dir() -> PathBuf {
         }
     }
     dir
+}
+
+/// 确保数据目录存在（macOS 首次运行时 Application Support 下尚无应用目录）
+pub fn ensure_data_dir() -> std::io::Result<PathBuf> {
+    let dir = data_dir();
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
 }
 
 pub fn config_path() -> PathBuf {
@@ -286,6 +303,7 @@ impl Config {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
+        ensure_data_dir()?;
         std::fs::write(config_path(), serde_json::to_string_pretty(self).unwrap())
     }
 

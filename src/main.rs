@@ -723,6 +723,8 @@ struct GuardApp {
     login_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     prompt_copied: bool,
     pending_restart: bool,
+    /// macOS 应用内更新：替换 .app 由独立脚本完成，本进程需要先主动退出
+    pending_quit: bool,
     history_filter: Option<Cause>,
     clear_armed: bool,
     /// 设备页：正在改名的设备 identifier 与输入草稿
@@ -820,6 +822,7 @@ impl GuardApp {
             login_rx: None,
             prompt_copied: false,
             pending_restart: false,
+            pending_quit: false,
             history_filter,
             clear_armed: false,
             rename_target: None,
@@ -955,7 +958,6 @@ impl GuardApp {
         let profile = self.school().clone();
         let exe = icons::ensure_school_exe(&profile)
             .unwrap_or_else(|| std::env::current_exe().unwrap_or_default());
-        let mut cmd = std::process::Command::new(&exe);
         let tab_key = match self.tab {
             Tab::Overview => "overview",
             Tab::Account => "account",
@@ -966,7 +968,23 @@ impl GuardApp {
             Tab::Logs => "logs",
             Tab::About => "about",
         };
-        cmd.arg(format!("--tab={tab_key}"));
+        let tab_arg = format!("--tab={tab_key}");
+        #[cfg(target_os = "macos")]
+        if let Some(bundle) = autostart::app_bundle_path(&exe) {
+            // macOS 通过 LaunchServices 重新打开 .app，保证 Dock 图标、菜单栏与激活状态正常
+            let mut cmd = std::process::Command::new("/usr/bin/open");
+            cmd.arg("-n").arg(&bundle).arg("--args").arg(&tab_arg);
+            if self.start_minimized {
+                cmd.arg("--minimized");
+            }
+            if let Err(e) = cmd.spawn() {
+                eprintln!("重启失败：{e}");
+            }
+            app.quit();
+            return;
+        }
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.arg(tab_arg);
         if self.start_minimized {
             cmd.arg("--minimized");
         }
@@ -1081,11 +1099,108 @@ fn captcha_bitmap(bytes: &[u8]) -> Result<Bitmap, String> {
 }
 
 fn open_url(url: &str) {
-    let mut cmd = std::process::Command::new("cmd");
-    cmd.args(["/C", "start", "", url]);
     #[cfg(windows)]
-    cmd.creation_flags(autostart::CREATE_NO_WINDOW);
-    let _ = cmd.spawn();
+    {
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.args(["/C", "start", "", url]);
+        cmd.creation_flags(autostart::CREATE_NO_WINDOW);
+        let _ = cmd.spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("/usr/bin/open").arg(url).spawn();
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    }
+}
+
+fn open_path(path: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer").arg(path).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("/usr/bin/open").arg(path).spawn();
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
+}
+
+/// 当前桌面平台名称：用于开机自启、通知等面向用户的说明文案
+fn desktop_os_name() -> &'static str {
+    if cfg!(windows) {
+        "Windows"
+    } else if cfg!(target_os = "macos") {
+        "macOS"
+    } else {
+        "系统"
+    }
+}
+
+/// 当前平台发布包的文件名后缀与升级包说明
+#[cfg(windows)]
+const UPDATE_ASSET_SUFFIX: &str = "Setup.exe";
+#[cfg(target_os = "macos")]
+const UPDATE_ASSET_SUFFIX: &str = "macOS.zip";
+#[cfg(not(any(windows, target_os = "macos")))]
+const UPDATE_ASSET_SUFFIX: &str = "Setup.exe";
+
+fn update_asset_name(version: &str) -> String {
+    format!("CampusGuard-{version}-{UPDATE_ASSET_SUFFIX}")
+}
+
+fn update_asset_label() -> &'static str {
+    if cfg!(windows) {
+        "Windows 安装包"
+    } else if cfg!(target_os = "macos") {
+        "macOS 安装包"
+    } else {
+        "安装包"
+    }
+}
+
+/// 在 Release 资产中挑选当前平台可自动安装的包：
+/// Windows 选 `*Setup.exe`（退回任意 `.exe`）；macOS 只认 `*macOS.zip`，避免误选 Windows 便携版 zip。
+fn select_release_asset(assets: &[serde_json::Value]) -> Option<(String, u64)> {
+    let name_of = |a: &serde_json::Value| {
+        a.get("name")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let url_of = |a: &serde_json::Value| {
+        a.get("browser_download_url")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let size_of = |a: &serde_json::Value| a.get("size").and_then(|x| x.as_u64()).unwrap_or(0);
+    let matches = |a: &&serde_json::Value| {
+        let n = name_of(a);
+        if cfg!(windows) {
+            n.ends_with("Setup.exe") || n.ends_with(".exe")
+        } else if cfg!(target_os = "macos") {
+            let lower = n.to_lowercase();
+            lower.ends_with(".zip") && lower.contains("macos")
+        } else {
+            false
+        }
+    };
+    // Windows 优先 Setup.exe，其次任意 exe；macOS 资产名唯一，直接匹配
+    let found = if cfg!(windows) {
+        assets
+            .iter()
+            .find(|a| name_of(a).ends_with("Setup.exe"))
+            .or_else(|| assets.iter().find(matches))
+    } else {
+        assets.iter().find(matches)
+    }?;
+    Some((url_of(found), size_of(found)))
 }
 
 #[derive(Clone, Debug)]
@@ -1194,7 +1309,8 @@ fn fetch_latest_via_redirect() -> Result<ReleaseInfo, String> {
         return Err("未能识别最新版本，请打开项目发布页查看".into());
     }
     let setup_url = format!(
-        "https://github.com/Alleyf/campus-guard/releases/download/v{version}/CampusGuard-{version}-Setup.exe"
+        "https://github.com/Alleyf/campus-guard/releases/download/v{version}/{}",
+        update_asset_name(&version)
     );
     let page_url = format!("https://github.com/Alleyf/campus-guard/releases/tag/v{version}");
     Ok(ReleaseInfo {
@@ -1235,27 +1351,9 @@ fn fetch_latest_release() -> Result<ReleaseInfo, String> {
     let mut setup_url = String::new();
     let mut size = 0u64;
     if let Some(assets) = v.get("assets").and_then(|x| x.as_array()) {
-        if let Some(a) = assets
-            .iter()
-            .find(|a| {
-                let n = a.get("name").and_then(|x| x.as_str()).unwrap_or("");
-                n.ends_with("Setup.exe")
-            })
-            .or_else(|| {
-                assets.iter().find(|a| {
-                    a.get("name")
-                        .and_then(|x| x.as_str())
-                        .map(|n| n.ends_with(".exe"))
-                        .unwrap_or(false)
-                })
-            })
-        {
-            setup_url = a
-                .get("browser_download_url")
-                .and_then(|x| x.as_str())
-                .unwrap_or("")
-                .to_string();
-            size = a.get("size").and_then(|x| x.as_u64()).unwrap_or(0);
+        if let Some((url, asset_size)) = select_release_asset(assets) {
+            setup_url = url;
+            size = asset_size;
         }
     }
     Ok(ReleaseInfo {
@@ -1270,13 +1368,16 @@ fn spawn_update_download(version: String, setup_url: String, total: u64) -> std:
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         if setup_url.trim().is_empty() {
-            let _ = tx.send(UpdateEvent::Error(
-                "该版本未提供 Windows 安装包，已为你保留发布页入口".into(),
-            ));
+            let _ = tx.send(UpdateEvent::Error(format!(
+                "该版本未提供 {}，已为你保留发布页入口",
+                update_asset_label()
+            )));
             return;
         }
         let safe_ver = version.replace(|c: char| !c.is_ascii_digit() && c != '.', "");
-        let dest = std::env::temp_dir().join(format!("CampusGuard-{safe_ver}-Setup.exe"));
+        let dest = std::env::temp_dir().join(format!(
+            "CampusGuard-{safe_ver}-{UPDATE_ASSET_SUFFIX}"
+        ));
         let dest_str = dest.to_string_lossy().to_string();
         if let Ok(meta) = std::fs::metadata(&dest) {
             if meta.len() > 100_000 && (total == 0 || meta.len() == total) {
@@ -1361,6 +1462,7 @@ fn spawn_update_download(version: String, setup_url: String, total: u64) -> std:
     rx
 }
 
+#[cfg(windows)]
 fn launch_installer_and_restart(setup_path: &str) -> Result<(), String> {
     let setup = std::path::Path::new(setup_path);
     if !setup.exists() {
@@ -1398,11 +1500,80 @@ fn launch_installer_and_restart(setup_path: &str) -> Result<(), String> {
         "-Command",
         &script,
     ]);
-    #[cfg(windows)]
     cmd.creation_flags(autostart::CREATE_NO_WINDOW);
     cmd.spawn()
         .map(|_| ())
         .map_err(|e| format!("无法启动安装程序：{e}"))
+}
+
+/// macOS 应用内升级：独立 shell 进程等待当前进程退出后，把下载的 macOS.zip 解压并替换
+/// 当前 `.app`（无写入权限时安装到 ~/Applications），最后用 `open` 重新拉起并清除隔离属性。
+#[cfg(target_os = "macos")]
+fn launch_installer_and_restart(setup_path: &str) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let zip = std::path::Path::new(setup_path);
+    if !zip.exists() {
+        return Err("更新包不存在，请重新下载".into());
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("无法定位当前程序：{e}"))?;
+    let bundle = autostart::app_bundle_path(&exe)
+        .ok_or_else(|| "当前不是通过 CampusGuard.app 运行，请手动解压更新包替换应用".to_string())?;
+    let script = r#"#!/bin/bash
+set -u
+APP="$1"
+ZIP="$2"
+PID="$3"
+for i in $(seq 1 150); do
+  if ! kill -0 "$PID" 2>/dev/null; then break; fi
+  sleep 0.2
+done
+WORK="$(mktemp -d /tmp/cg_update.XXXXXX)" || exit 1
+trap 'rm -rf "$WORK"' EXIT
+/usr/bin/ditto -x -k "$ZIP" "$WORK/unpack" || exit 1
+NEW="$(/usr/bin/find "$WORK/unpack" -maxdepth 2 -name 'CampusGuard.app' -type d -print -quit)"
+if [ -z "$NEW" ]; then
+  NEW="$(/usr/bin/find "$WORK/unpack" -maxdepth 2 -name '*.app' -type d -print -quit)"
+fi
+[ -n "$NEW" ] || exit 1
+/usr/bin/xattr -dr com.apple.quarantine "$NEW" 2>/dev/null || true
+if [ -d "$APP" ] && [ -w "$(dirname "$APP")" ] && [ -w "$APP" ]; then
+  OLD="$APP.old.$$"
+  rm -rf "$OLD" 2>/dev/null || true
+  if mv "$APP" "$OLD" 2>/dev/null; then
+    if mv "$NEW" "$APP" 2>/dev/null; then
+      rm -rf "$OLD" 2>/dev/null || true
+    else
+      mv "$OLD" "$APP" 2>/dev/null || true
+    fi
+  fi
+else
+  APP="$HOME/Applications/CampusGuard.app"
+  mkdir -p "$HOME/Applications"
+  rm -rf "$APP"
+  /usr/bin/ditto "$NEW" "$APP" || exit 1
+fi
+/usr/bin/open "$APP"
+"#;
+    let script_path = std::env::temp_dir().join(format!("cg_update_{}.sh", std::process::id()));
+    std::fs::write(&script_path, script).map_err(|e| format!("无法写入更新脚本：{e}"))?;
+    let _ = std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o700));
+    let pid = std::process::id().to_string();
+    std::process::Command::new("/bin/bash")
+        .arg(&script_path)
+        .arg(bundle.as_os_str())
+        .arg(zip.as_os_str())
+        .arg(pid)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("无法启动更新程序：{e}"))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn launch_installer_and_restart(_setup_path: &str) -> Result<(), String> {
+    Err("当前平台暂不支持应用内自动更新".into())
 }
 
 impl App for GuardApp {
@@ -1410,6 +1581,11 @@ impl App for GuardApp {
         if self.pending_restart {
             self.pending_restart = false;
             self.restart(app);
+            return;
+        }
+        if self.pending_quit {
+            self.pending_quit = false;
+            app.quit();
             return;
         }
         // 界面标签与断线筛选持久化；状态变化时即刻落盘
@@ -3548,9 +3724,9 @@ impl GuardApp {
                     ui.column().gap(4).children(|ui| {
                         ui.text("开机自启").text_size(13.5).font_bold().text_color(p.fg);
                         ui.text(if self.autostart {
-                            "已开启 · 登录 Windows 后自动在后台启动 CampusGuard"
+                            format!("已开启 · 登录 {} 后自动启动 CampusGuard", desktop_os_name())
                         } else {
-                            "未开启 · 登录 Windows 后不会自动启动 CampusGuard"
+                            format!("未开启 · 登录 {} 后不会自动启动 CampusGuard", desktop_os_name())
                         })
                         .muted()
                         .text_sm();
@@ -3568,7 +3744,10 @@ impl GuardApp {
                                 Ok(()) => {
                                     self.autostart = enable;
                                     self.toast = Some(if enable {
-                                        "已开启开机自启，登录 Windows 后自动启动".into()
+                                        format!(
+                                            "已开启开机自启，登录 {} 后自动启动",
+                                            desktop_os_name()
+                                        )
                                     } else {
                                         "已关闭开机自启".into()
                                     });
@@ -3728,7 +3907,7 @@ impl GuardApp {
                     });
                 });
                 ui.checkbox(&mut self.draft.reduce_motion, "关闭动效（进一步降低 CPU 消耗）");
-                ui.checkbox(&mut self.draft.notify, "断线与自愈成功时发送 Windows 系统通知");
+                ui.checkbox(&mut self.draft.notify, "断线与自愈成功时发送系统通知");
                 ui.checkbox(
                     &mut self.draft.quiet_enabled,
                     "勿扰时段：暂停自动探测 / 自愈与系统通知（手动操作仍可用）",
@@ -4198,7 +4377,15 @@ impl GuardApp {
                             if action_button(ui, &p, &format!("一键升级到 v{}", pair.1), Some(IconName::Zap), true) {
                                 match launch_installer_and_restart(&pair.0) {
                                     Ok(()) => {
-                                        self.toast = Some("安装程序已启动，升级完成后会自动重新打开 CampusGuard".into());
+                                        #[cfg(target_os = "macos")]
+                                        {
+                                            self.toast = Some("更新程序已启动，应用退出后会自动替换并重新打开".into());
+                                            self.pending_quit = true;
+                                        }
+                                        #[cfg(not(target_os = "macos"))]
+                                        {
+                                            self.toast = Some("安装程序已启动，升级完成后会自动重新打开 CampusGuard".into());
+                                        }
                                     }
                                     Err(e) => self.toast = Some(e),
                                 }
@@ -4370,9 +4557,7 @@ impl GuardApp {
                                 }
                             }
                             if soft_button(ui, &p, "打开数据目录", false) {
-                                let _ = std::process::Command::new("explorer")
-                                    .arg(config::data_dir())
-                                    .spawn();
+                                open_path(&config::data_dir());
                             }
                         });
                     });
@@ -4777,6 +4962,7 @@ fn attach_console_for_cli() {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let _ = config::ensure_data_dir();
     let mut cfg = clamp(Config::load());
     let args: Vec<String> = std::env::args().collect();
     let all_schools = schools::load_all();

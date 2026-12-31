@@ -112,7 +112,11 @@ impl History {
 
     pub fn save(&self) {
         let text = serde_json::to_string_pretty(&self.events).unwrap_or_else(|_| "[]".into());
-        let _ = std::fs::write(history_path(), text);
+        let path = history_path();
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, text);
     }
 
     pub fn open(&mut self, cause: Cause, detail: String, evidence: String) -> &DisconnectEvent {

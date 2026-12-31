@@ -432,7 +432,308 @@ mod win {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod win {
+    //! macOS 链路自愈：通过系统自带的 `networksetup` / `ipconfig` 读取 Wi-Fi 与以太网状态，
+    //! 并用 `networksetup -setairportnetwork` 重连系统已保存密码的 Wi-Fi（不接触钥匙串内容）。
+    use super::{EthernetStatus, WifiStatus};
+    use std::process::Command;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    const NETWORKSETUP: &str = "/usr/sbin/networksetup";
+    const IPCONFIG: &str = "/usr/sbin/ipconfig";
+    const CACHE_TTL: Duration = Duration::from_secs(4);
+
+    static WIFI_CACHE: Mutex<Option<(Instant, WifiStatus)>> = Mutex::new(None);
+    static ETH_CACHE: Mutex<Option<(Instant, EthernetStatus)>> = Mutex::new(None);
+
+    fn run(program: &str, args: &[&str]) -> Result<String, String> {
+        let out = Command::new(program)
+            .args(args)
+            .output()
+            .map_err(|e| format!("无法执行 {}：{e}", program))?;
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if err.is_empty() {
+                format!("{} 退出状态异常", program)
+            } else {
+                err
+            });
+        }
+        Ok(text)
+    }
+
+    fn parse_hardware_ports(text: &str) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let mut port: Option<String> = None;
+        for line in text.lines() {
+            let line = line.trim();
+            if let Some(rest) = line.strip_prefix("Hardware Port:") {
+                port = Some(rest.trim().to_string());
+            } else if let Some(rest) = line.strip_prefix("Device:") {
+                let dev = rest.trim();
+                if let Some(p) = port.take() {
+                    if !p.is_empty() && !dev.is_empty() {
+                        out.push((p, dev.to_string()));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn is_wifi_port(port: &str) -> bool {
+        let p = port.to_lowercase();
+        p.contains("wi-fi") || p.contains("airport") || p.contains("wlan") || p.contains("wireless")
+    }
+
+    fn is_ethernet_port(port: &str) -> bool {
+        if is_wifi_port(port) {
+            return false;
+        }
+        let p = port.to_lowercase();
+        p.contains("ethernet")
+            || p.contains("thunderbolt")
+            || p.contains(" lan")
+            || p.ends_with("lan")
+            || p.contains("usb 10/100")
+    }
+
+    fn parse_airport_power(text: &str) -> Option<bool> {
+        let token = text
+            .trim()
+            .rsplit([':', ' '])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
+        match token.as_str() {
+            "on" | "yes" | "1" => Some(true),
+            "off" | "no" | "0" => Some(false),
+            _ => None,
+        }
+    }
+
+    /// 解析 `ipconfig getsummary <dev>` 的 SSID 字段；未关联时返回 None。
+    fn parse_ssid_summary(text: &str) -> Option<String> {
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once(':') else {
+                continue;
+            };
+            if k.trim() == "SSID" {
+                let v = v.trim();
+                if !v.is_empty() && !v.eq_ignore_ascii_case("<redacted>") {
+                    return Some(v.to_string());
+                }
+            }
+        }
+        None
+    }
+
+    /// 解析 `networksetup -getairportnetwork <dev>` 的当前网络名；未关联返回 None。
+    fn parse_airport_network(text: &str) -> Option<String> {
+        for line in text.lines() {
+            let line = line.trim();
+            if let Some((k, v)) = line.split_once(':') {
+                if k.trim().eq_ignore_ascii_case("Current Wi-Fi Network") {
+                    let v = v.trim();
+                    if !v.is_empty() {
+                        return Some(v.to_string());
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn parse_preferred_networks(text: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty()
+                || line.ends_with(':')
+                || line.starts_with("**")
+                || line.to_lowercase().starts_with("preferred networks")
+            {
+                continue;
+            }
+            if !out.iter().any(|x: &String| x == line) {
+                out.push(line.to_string());
+            }
+        }
+        out
+    }
+
+    fn wifi_device() -> Result<(String, String), String> {
+        let text = run(NETWORKSETUP, &["-listallhardwareports"])?;
+        parse_hardware_ports(&text)
+            .into_iter()
+            .find(|(port, _)| is_wifi_port(port))
+            .ok_or_else(|| "未检测到 Wi-Fi 网卡".to_string())
+    }
+
+    fn query_status() -> WifiStatus {
+        let (_port, dev) = match wifi_device() {
+            Ok(v) => v,
+            Err(reason) => {
+                return WifiStatus {
+                    available: false,
+                    reason,
+                    ..WifiStatus::default()
+                };
+            }
+        };
+        let radio_on = run(NETWORKSETUP, &["-getairportpower", &dev])
+            .ok()
+            .and_then(|t| parse_airport_power(&t))
+            .unwrap_or(true);
+        let profiles = run(NETWORKSETUP, &["-listpreferredwirelessnetworks", &dev])
+            .map(|t| parse_preferred_networks(&t))
+            .unwrap_or_default();
+        let connected_ssid = run(IPCONFIG, &["getsummary", &dev])
+            .ok()
+            .and_then(|t| parse_ssid_summary(&t))
+            .or_else(|| {
+                run(NETWORKSETUP, &["-getairportnetwork", &dev])
+                    .ok()
+                    .and_then(|t| parse_airport_network(&t))
+            });
+        WifiStatus {
+            available: true,
+            radio_on,
+            connected_ssid,
+            profiles,
+            reason: String::new(),
+        }
+    }
+
+    pub fn status() -> WifiStatus {
+        if let Ok(guard) = WIFI_CACHE.lock() {
+            if let Some((at, st)) = guard.as_ref() {
+                if at.elapsed() < CACHE_TTL {
+                    return st.clone();
+                }
+            }
+        }
+        let st = query_status();
+        if let Ok(mut guard) = WIFI_CACHE.lock() {
+            *guard = Some((Instant::now(), st.clone()));
+        }
+        st
+    }
+
+    fn clear_wifi_cache() {
+        if let Ok(mut guard) = WIFI_CACHE.lock() {
+            *guard = None;
+        }
+    }
+
+    pub fn connect(ssid: &str) -> Result<String, String> {
+        let target = ssid.trim();
+        if target.is_empty() {
+            return Err("未指定 Wi-Fi 名称".into());
+        }
+        let (_port, dev) = wifi_device()?;
+        let st = query_status();
+        if !st.radio_on {
+            return Err("Wi-Fi 开关已关闭，请先在系统菜单栏打开 Wi-Fi".into());
+        }
+        if !st.profiles.iter().any(|p| p.eq_ignore_ascii_case(target)) {
+            return Err(format!(
+                "未找到已保存的 Wi-Fi 配置「{target}」，请先在系统里连接并保存该网络"
+            ));
+        }
+        clear_wifi_cache();
+        let out = run(NETWORKSETUP, &["-setairportnetwork", &dev, target])?;
+        let lower = out.to_lowercase();
+        if lower.contains("** error") || lower.contains("could not find") {
+            return Err(format!("连接 Wi-Fi 失败：{}", out.trim()));
+        }
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(500));
+            let cur = query_status();
+            if cur
+                .connected_ssid
+                .as_deref()
+                .map(|s| s.eq_ignore_ascii_case(target))
+                .unwrap_or(false)
+            {
+                clear_wifi_cache();
+                return Ok(format!("已连接校园 Wi-Fi：{target}"));
+            }
+        }
+        clear_wifi_cache();
+        Err(format!(
+            "已发出重连请求，但 10 秒内未确认连接到「{target}」"
+        ))
+    }
+
+    pub fn ethernet_status() -> EthernetStatus {
+        if let Ok(guard) = ETH_CACHE.lock() {
+            if let Some((at, st)) = guard.as_ref() {
+                if at.elapsed() < CACHE_TTL {
+                    return st.clone();
+                }
+            }
+        }
+        let mut result = EthernetStatus::default();
+        if let Ok(text) = run(NETWORKSETUP, &["-listallhardwareports"]) {
+            for (port, dev) in parse_hardware_ports(&text) {
+                if !is_ethernet_port(&port) {
+                    continue;
+                }
+                let ip = run(IPCONFIG, &["getifaddr", &dev])
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                if !ip.is_empty() && !ip.starts_with("169.254.") {
+                    result.connected = true;
+                    result.name = Some(port);
+                    break;
+                }
+            }
+        }
+        if let Ok(mut guard) = ETH_CACHE.lock() {
+            *guard = Some((Instant::now(), result.clone()));
+        }
+        result
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn parses_ports_and_selects_wifi_and_ethernet() {
+            let text = "Hardware Port: Wi-Fi\nDevice: en0\nEthernet Address: aa:bb\n\nHardware Port: Thunderbolt Ethernet Slot 1\nDevice: en5\nEthernet Address: cc:dd\n\nHardware Port: Thunderbolt Bridge\nDevice: bridge0\n";
+            let ports = parse_hardware_ports(text);
+            assert_eq!(ports[0], ("Wi-Fi".to_string(), "en0".to_string()));
+            assert!(is_wifi_port(&ports[0].0));
+            assert!(!is_ethernet_port(&ports[0].0));
+            assert!(is_ethernet_port(&ports[1].0));
+            assert_eq!(ports[1].1, "en5");
+        }
+
+        #[test]
+        fn parses_power_ssid_and_networks() {
+            assert_eq!(parse_airport_power("Wi-Fi Power (en0): On\n"), Some(true));
+            assert_eq!(parse_airport_power("Wi-Fi Power (en0): Off\n"), Some(false));
+            let summary = "  SSID : HUST-WLAN\n  BSSID : aa:bb\n";
+            assert_eq!(parse_ssid_summary(summary).as_deref(), Some("HUST-WLAN"));
+            assert_eq!(
+                parse_airport_network("Current Wi-Fi Network: HUST-WLAN\n").as_deref(),
+                Some("HUST-WLAN")
+            );
+            assert_eq!(parse_airport_network("You are not associated with an AirPort network.\n"), None);
+            let prefs = "Preferred networks on en0:\n\tHUST-WLAN\n\tHome 5G\n\tHUST-WLAN\n";
+            assert_eq!(parse_preferred_networks(prefs), vec!["HUST-WLAN", "Home 5G"]);
+        }
+    }
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 mod win {
     use super::WifiStatus;
 

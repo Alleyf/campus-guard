@@ -137,6 +137,9 @@ pub fn ui_state_path() -> PathBuf {
 /// 原子写入：先写临时文件再替换，降低意外退出损坏 JSON 的概率
 pub fn write_json<T: Serialize>(path: &PathBuf, value: &T) {
     let text = serde_json::to_string_pretty(value).unwrap_or_else(|_| "{}".into());
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
     let tmp = path.with_extension("json.tmp");
     if std::fs::write(&tmp, &text).is_ok() {
         if std::fs::rename(&tmp, path).is_err() {

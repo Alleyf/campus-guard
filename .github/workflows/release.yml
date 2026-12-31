@@ -1,4 +1,4 @@
-name: Release (Windows + Android APK + iOS IPA)
+name: Release (Windows + macOS + Android APK + iOS IPA)
 
 on:
   release:
@@ -144,11 +144,42 @@ jobs:
             dist/CampusGuard-*-Portable.zip
           if-no-files-found: error
 
+  macos:
+    name: macOS Universal App
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Run Rust tests on macOS
+        run: cargo test -p campus_guard
+      - name: Build universal macOS .app
+        run: |
+          chmod +x packaging/macos/build_macos.sh
+          bash packaging/macos/build_macos.sh
+      - name: Verify .app bundle
+        run: |
+          APP=dist/macos/CampusGuard.app
+          lipo -archs "$APP/Contents/MacOS/campus_guard" | tee /tmp/cg_archs
+          grep -q arm64 /tmp/cg_archs
+          grep -q x86_64 /tmp/cg_archs
+          plutil -lint "$APP/Contents/Info.plist"
+          codesign --verify --deep --strict "$APP"
+          test -f "$APP/Contents/Resources/AppIcon.icns"
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: campusguard-macos
+          path: dist/CampusGuard-*-macOS.zip
+          if-no-files-found: error
+
   publish:
     name: Attach to GitHub Release
-    needs: [android, ios-arm64, ios-intel, desktop]
+    needs: [android, ios-arm64, ios-intel, desktop, macos]
     # iOS 两个池中任一池成功即可发布（另一个池排队取消不应阻塞）
-    if: ${{ !cancelled() && needs.android.result == 'success' && needs.desktop.result == 'success' && (needs.ios-arm64.result == 'success' || needs.ios-intel.result == 'success') }}
+    if: ${{ !cancelled() && needs.android.result == 'success' && needs.desktop.result == 'success' && needs.macos.result == 'success' && (needs.ios-arm64.result == 'success' || needs.ios-intel.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -158,6 +189,9 @@ jobs:
       - name: Require iOS IPA artifact
         run: |
           test -n "$(find release-assets -maxdepth 3 -name '*.ipa' -print -quit)" || { echo "::error::未找到 iOS IPA 构建产物（iOS 构建未成功）"; exit 1; }
+      - name: Require macOS app artifact
+        run: |
+          test -n "$(find release-assets -maxdepth 3 -name '*-macOS.zip' -print -quit)" || { echo "::error::未找到 macOS 应用包（macOS 构建未成功）"; exit 1; }
       - name: List built assets
         run: |
           find release-assets -maxdepth 2 -type f -printf '%p (%s bytes)\n'
