@@ -504,7 +504,7 @@ dependencies = [
 
 [[package]]
 name = "campus-core"
-version = "1.3.7"
+version = "1.4.0"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -525,7 +525,7 @@ dependencies = [
 
 [[package]]
 name = "campus-mobile"
-version = "1.3.7"
+version = "1.4.0"
 dependencies = [
  "campus-core",
  "jni",
@@ -534,7 +534,7 @@ dependencies = [
 
 [[package]]
 name = "campus_guard"
-version = "1.7.0"
+version = "1.8.0"
 dependencies = [
  "campus-core",
  "cpui",
