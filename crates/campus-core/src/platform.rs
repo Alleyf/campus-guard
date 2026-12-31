@@ -40,7 +40,7 @@ pub struct PlatformCapabilities {
     pub self_update: bool,
     /// 后台守护是否不受系统挂起限制（iOS 明确受限）
     pub unrestricted_background: bool,
-    /// 系统网络变化事件来源：当前四端统一为轮询 + 唤醒补探
+    /// 系统网络变化事件来源：Windows 为 OS 事件 + 轮询兜底，其余为轮询 + 唤醒补探
     pub network_events: &'static str,
     /// 凭据保险箱类型
     pub credential_vault: &'static str,
@@ -56,7 +56,7 @@ pub fn capabilities(platform: Platform) -> PlatformCapabilities {
             wifi_control: true,
             self_update: true,
             unrestricted_background: true,
-            network_events: "polling+wake",
+            network_events: "os-event+polling+wake",
             credential_vault: "windows-dpapi",
             distribution: "nsis-setup+portable",
         },

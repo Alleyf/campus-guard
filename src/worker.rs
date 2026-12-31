@@ -35,6 +35,8 @@ pub enum Cmd {
     PauseAuto(u64),
     /// 连接医生一键修复：按诊断层级执行（Wi-Fi 重连/立即探测与认证）
     DoctorFix,
+    /// 操作系统网络接口变化事件（Windows NotifyIpInterfaceChange）
+    NetworkChanged,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,6 +212,10 @@ impl Worker {
             paused_until: None,
             lease: LeaseBook::load_or_init(&crate::config::data_dir()),
         };
+        let watch_tx = cmd.clone();
+        crate::netwatch::start(move || {
+            let _ = watch_tx.send(Cmd::NetworkChanged);
+        });
         std::thread::Builder::new()
             .name("campus-guard".into())
             .stack_size(256 * 1024)
@@ -1358,6 +1364,14 @@ impl Guard {
                         _ => {
                             self.cycle(true);
                         }
+                    }
+                    next_delay = self.schedule_next(None);
+                    continue;
+                }
+                Ok(Cmd::NetworkChanged) => {
+                    self.log("系统网络接口发生变化，立即复检".into());
+                    if self.cfg.enabled && !self.cfg.quiet_active() && self.paused_until.is_none() {
+                        self.cycle(false);
                     }
                     next_delay = self.schedule_next(None);
                     continue;

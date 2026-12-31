@@ -2,6 +2,7 @@
 
 mod autostart;
 mod icons;
+mod netwatch;
 mod notify;
 mod prompt;
 mod wifi;

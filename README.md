@@ -223,6 +223,7 @@ Windows 双击 `campus_guard.exe` 不会挂起终端（GUI 子系统）；配置
 - **签名更新**：发布产物附带 Ed25519 签名清单 `release.json`，客户端下载前验签、安装前二次校验 SHA-256；Windows / macOS 安装失败自动回滚上一版本。
 - **连接医生**：四端共用 9 状态连接状态机（链路 / IP / 门户 / 会话 / 冷却 / 多设备让出 / 在线 / 无感在线），给出所在层级、下一步建议与一键修复，并支持「暂停 1 小时 / 到明天」；技术日志仅在调试模式下展示。
 - **同账号多设备仲裁**：本机匿名 Guard ID + 租约账本；检测到被同账号其他设备挤掉后主动让出 30 分钟，避免互踢循环；手动重连立即收回租约。
+- **系统网络事件**：Windows 通过 `NotifyIpInterfaceChange` 监听网卡与地址变化并立即复检，与定时轮询、休眠唤醒补探组成三重触发。
 - **声明式学校适配器**：`schema_version = 1` 的 `SchoolAdapter` + 本地回环 mock 门户合同测试；支持 `--school-validate=<id|file>`、`--school-test`、`--school-compile="<描述>"` 命令，并接入三平台 CI 与 24h soak / 空载资源基准脚本。
 - **加密档案迁移**：配置档案使用 PBKDF2-HMAC-SHA256 + ChaCha20-Poly1305 口令加密，可导出文件或 `campusguard://archive?d=...` 二维码载荷；错误口令或篡改内容会拒绝导入。
 - 分发与签名评估见 [docs/distribution.md](docs/distribution.md)，版本节奏与验收清单见 [docs/release-plan.md](docs/release-plan.md)。

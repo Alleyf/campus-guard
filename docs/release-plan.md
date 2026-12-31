@@ -20,7 +20,7 @@
 
 ## v1.9.0 — 适配器生态 + 系统事件（Epic D 深化 + E2）
 - 把 HUST 自助服务设备解析继续下沉为适配器字段；补充第二所学校适配器与 golden fixtures。
-- Windows WLAN / IP 通知、macOS NWPathMonitor、Android ConnectivityManager、iOS NWPathMonitor 接入为「事件触发 + 轮询兜底」。
+- Windows `NotifyIpInterfaceChange` 网络接口事件监听已在 v1.8.0 前落地（`src/netwatch.rs`），与轮询、休眠唤醒补探共同构成三重触发；macOS NWPathMonitor、Android ConnectivityManager、iOS NWPathMonitor 留待 v1.9.0 接入为「事件触发 + 轮询兜底」。
 - AI 配置编译器的在线版本（当前为离线确定性草案生成 `--school-compile`）。
 
 ## v2.0.0 — 分发与跨端迁移（Epic E3 + E4 深化）
