@@ -14,3 +14,4 @@ pub mod secrets;
 pub mod selfservice;
 pub mod state;
 pub mod store;
+pub mod update;

@@ -1164,49 +1164,10 @@ fn update_asset_label() -> &'static str {
     }
 }
 
-/// 在 Release 资产中挑选当前平台可自动安装的包：
-/// Windows 选 `*Setup.exe`（退回任意 `.exe`）；macOS 只认 `*macOS.zip`，避免误选 Windows 便携版 zip。
-fn select_release_asset(assets: &[serde_json::Value]) -> Option<(String, u64)> {
-    let name_of = |a: &serde_json::Value| {
-        a.get("name")
-            .and_then(|x| x.as_str())
-            .unwrap_or("")
-            .to_string()
-    };
-    let url_of = |a: &serde_json::Value| {
-        a.get("browser_download_url")
-            .and_then(|x| x.as_str())
-            .unwrap_or("")
-            .to_string()
-    };
-    let size_of = |a: &serde_json::Value| a.get("size").and_then(|x| x.as_u64()).unwrap_or(0);
-    let matches = |a: &&serde_json::Value| {
-        let n = name_of(a);
-        if cfg!(windows) {
-            n.ends_with("Setup.exe") || n.ends_with(".exe")
-        } else if cfg!(target_os = "macos") {
-            let lower = n.to_lowercase();
-            lower.ends_with(".zip") && lower.contains("macos")
-        } else {
-            false
-        }
-    };
-    // Windows 优先 Setup.exe，其次任意 exe；macOS 资产名唯一，直接匹配
-    let found = if cfg!(windows) {
-        assets
-            .iter()
-            .find(|a| name_of(a).ends_with("Setup.exe"))
-            .or_else(|| assets.iter().find(matches))
-    } else {
-        assets.iter().find(matches)
-    }?;
-    Some((url_of(found), size_of(found)))
-}
-
 #[derive(Clone, Debug)]
 enum UpdateEvent {
     Status(String),
-    Available { version: String, setup_url: String, page_url: String, size: u64 },
+    Available { version: String, setup_url: String, page_url: String, size: u64, sha256: String },
     UpToDate(String),
     Progress { got: u64, total: u64 },
     Downloaded { path: String, version: String },
@@ -1219,6 +1180,7 @@ struct ReleaseInfo {
     setup_url: String,
     page_url: String,
     size: u64,
+    sha256: String,
 }
 
 fn version_tuple(v: &str) -> Vec<u64> {
@@ -1272,7 +1234,8 @@ fn run_curl_get(url: &str, max_time: u64) -> Result<Vec<u8>, String> {
     }
 }
 
-fn fetch_latest_via_redirect() -> Result<ReleaseInfo, String> {
+/// 通过 GitHub 重定向解析最新 tag（API 不可用时的兜底）。
+fn fetch_latest_tag_via_redirect() -> Result<(String, String, String), String> {
     let tmp = std::env::temp_dir().join("cg_update_latest.tmp");
     let tmp_str = tmp.to_string_lossy().to_string();
     let mut cmd = std::process::Command::new("curl");
@@ -1303,68 +1266,104 @@ fn fetch_latest_via_redirect() -> Result<ReleaseInfo, String> {
         .rsplit('/')
         .next()
         .unwrap_or("")
-        .trim();
+        .trim()
+        .to_string();
     let version = tag.trim_start_matches(['v', 'V']).to_string();
-    if version.is_empty() || !version.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+    if version.is_empty()
+        || !version
+            .chars()
+            .next()
+            .map(|c| c.is_ascii_digit())
+            .unwrap_or(false)
+    {
         return Err("未能识别最新版本，请打开项目发布页查看".into());
     }
-    let setup_url = format!(
-        "https://github.com/Alleyf/campus-guard/releases/download/v{version}/{}",
-        update_asset_name(&version)
-    );
-    let page_url = format!("https://github.com/Alleyf/campus-guard/releases/tag/v{version}");
-    Ok(ReleaseInfo {
-        version,
-        setup_url,
-        page_url,
-        size: 0,
-    })
+    let page_url = format!("https://github.com/Alleyf/campus-guard/releases/tag/{tag}");
+    Ok((version, tag, page_url))
 }
 
-fn fetch_latest_release() -> Result<ReleaseInfo, String> {
+/// 解析最新版本标签与发布页地址（优先 GitHub API，失败时走重定向兜底）。
+fn fetch_latest_tag_info() -> Result<(String, String, String), String> {
     let raw = match run_curl_get(
         "https://api.github.com/repos/Alleyf/campus-guard/releases/latest",
         20,
     ) {
         Ok(raw) => raw,
-        Err(_) => return fetch_latest_via_redirect(),
+        Err(_) => return fetch_latest_tag_via_redirect(),
     };
     let v: serde_json::Value = match serde_json::from_slice(&raw) {
         Ok(v) => v,
-        Err(_) => return fetch_latest_via_redirect(),
+        Err(_) => return fetch_latest_tag_via_redirect(),
     };
-    let version = v
+    let tag = v
         .get("tag_name")
         .and_then(|x| x.as_str())
         .unwrap_or("")
         .trim()
-        .trim_start_matches(['v', 'V'])
         .to_string();
-    if version.is_empty() {
-        return fetch_latest_via_redirect();
+    let version = tag.trim_start_matches(['v', 'V']).to_string();
+    if version.is_empty()
+        || !version
+            .chars()
+            .next()
+            .map(|c| c.is_ascii_digit())
+            .unwrap_or(false)
+    {
+        return fetch_latest_tag_via_redirect();
     }
     let page_url = v
         .get("html_url")
         .and_then(|x| x.as_str())
         .unwrap_or("https://github.com/Alleyf/campus-guard/releases/latest")
         .to_string();
-    let mut setup_url = String::new();
-    let mut size = 0u64;
-    if let Some(assets) = v.get("assets").and_then(|x| x.as_array()) {
-        if let Some((url, asset_size)) = select_release_asset(assets) {
-            setup_url = url;
-            size = asset_size;
-        }
+    Ok((version, tag, page_url))
+}
+
+/// 拉取并验签 `release.json`，只返回通过 Ed25519 签名校验且存在于清单中的本平台安装包。
+fn fetch_signed_release() -> Result<ReleaseInfo, String> {
+    let (version, tag, page_url) = fetch_latest_tag_info()?;
+    let manifest_url = format!(
+        "https://github.com/Alleyf/campus-guard/releases/download/{tag}/{}",
+        campus_core::update::MANIFEST_ASSET_NAME
+    );
+    let raw = run_curl_get(&manifest_url, 20).map_err(|_| {
+        "该版本缺少签名更新清单（release.json），已禁用自动升级；请前往发布页手动下载".to_string()
+    })?;
+    let manifest = campus_core::update::verify_manifest(&raw, Some(&version))
+        .map_err(|e| format!("更新清单签名校验失败，已禁用自动升级：{e}"))?;
+    let asset_name = update_asset_name(&version);
+    let asset = campus_core::update::select_asset(&manifest, &asset_name).map_err(|_| {
+        format!(
+            "该版本未提供已签名的 {}，请前往发布页手动下载",
+            update_asset_label()
+        )
+    })?;
+    if asset.sha256.trim().len() != 64 {
+        return Err("更新清单中的安装包 SHA-256 无效，已禁用自动升级".into());
     }
+    let setup_url = format!(
+        "https://github.com/Alleyf/campus-guard/releases/download/{tag}/{}",
+        asset.name
+    );
     Ok(ReleaseInfo {
         version,
         setup_url,
         page_url,
-        size,
+        size: asset.size,
+        sha256: asset.sha256.clone(),
     })
 }
 
-fn spawn_update_download(version: String, setup_url: String, total: u64) -> std::sync::mpsc::Receiver<UpdateEvent> {
+fn fetch_latest_release() -> Result<ReleaseInfo, String> {
+    fetch_signed_release()
+}
+
+fn spawn_update_download(
+    version: String,
+    setup_url: String,
+    total: u64,
+    sha256: String,
+) -> std::sync::mpsc::Receiver<UpdateEvent> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         if setup_url.trim().is_empty() {
@@ -1374,19 +1373,30 @@ fn spawn_update_download(version: String, setup_url: String, total: u64) -> std:
             )));
             return;
         }
+        let asset = campus_core::update::UpdateAsset {
+            name: update_asset_name(&version),
+            size: total,
+            sha256: sha256.clone(),
+        };
         let safe_ver = version.replace(|c: char| !c.is_ascii_digit() && c != '.', "");
         let dest = std::env::temp_dir().join(format!(
             "CampusGuard-{safe_ver}-{UPDATE_ASSET_SUFFIX}"
         ));
         let dest_str = dest.to_string_lossy().to_string();
-        if let Ok(meta) = std::fs::metadata(&dest) {
-            if meta.len() > 100_000 && (total == 0 || meta.len() == total) {
+        if dest.exists() {
+            let cached_ok = std::fs::metadata(&dest)
+                .map(|m| m.len() >= 100_000)
+                .unwrap_or(false)
+                && campus_core::update::verify_asset_file(&dest, &asset).is_ok();
+            if cached_ok {
                 let _ = tx.send(UpdateEvent::Downloaded {
                     path: dest_str,
                     version,
                 });
                 return;
             }
+            // 缓存不通过签名清单校验（大小或哈希不一致）时丢弃，绝不复用。
+            let _ = std::fs::remove_file(&dest);
         }
         let _ = tx.send(UpdateEvent::Status("正在下载更新安装包…".into()));
         let mut cmd = std::process::Command::new("curl");
@@ -1424,9 +1434,17 @@ fn spawn_update_download(version: String, setup_url: String, total: u64) -> std:
                     if status.success() {
                         let len = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
                         if len < 100_000 {
+                            let _ = std::fs::remove_file(&dest);
                             let _ = tx.send(UpdateEvent::Error(
                                 "下载的安装包不完整，请稍后重试".into(),
                             ));
+                        } else if let Err(e) =
+                            campus_core::update::verify_asset_file(&dest, &asset)
+                        {
+                            let _ = std::fs::remove_file(&dest);
+                            let _ = tx.send(UpdateEvent::Error(format!(
+                                "安装包校验失败，已拒绝安装：{e}"
+                            )));
                         } else {
                             let _ = tx.send(UpdateEvent::Progress {
                                 got: len,
@@ -1487,9 +1505,24 @@ fn launch_installer_and_restart(setup_path: &str) -> Result<(), String> {
         .unwrap_or_else(|| config::data_dir().join("campus_guard.exe"));
     let exe_str = exe.to_string_lossy().replace('\'', "''");
     let setup_str = setup_path.replace('\'', "''");
-    // 独立 PowerShell 进程负责静默安装并在完成后重新拉起应用；当前进程被安装器结束时也能自动恢复。
+    let backup_str = format!("{exe_str}.update-backup");
+    // 独立 PowerShell 进程负责静默安装并在完成后重新拉起应用；安装前备份旧 exe，
+    // 若安装器失败或新 exe 缺失则用备份恢复，避免升级中断导致应用无法启动。
     let script = format!(
-        "Start-Process -FilePath '{setup_str}' -ArgumentList '/S' -Wait; Start-Sleep -Seconds 1; if (Test-Path '{exe_str}') {{ Start-Process -FilePath '{exe_str}' }}"
+        "$ErrorActionPreference = 'SilentlyContinue'; \
+         $exe = '{exe_str}'; $backup = '{backup_str}'; $hadExe = Test-Path -LiteralPath $exe; \
+         if ($hadExe) {{ Copy-Item -LiteralPath $exe -Destination $backup -Force }}; \
+         $p = Start-Process -FilePath '{setup_str}' -ArgumentList '/S' -Wait -PassThru; \
+         Start-Sleep -Seconds 1; \
+         $code = if ($p) {{ $p.ExitCode }} else {{ 0 }}; \
+         $ok = ($code -eq 0) -and (Test-Path -LiteralPath $exe); \
+         if (-not $ok) {{ \
+           if ($hadExe -and (Test-Path -LiteralPath $backup)) {{ Copy-Item -LiteralPath $backup -Destination $exe -Force }}; \
+           if (Test-Path -LiteralPath $exe) {{ Start-Process -FilePath $exe }}; \
+           exit 1 \
+         }}; \
+         Start-Process -FilePath $exe; \
+         Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue"
     );
     let mut cmd = std::process::Command::new("powershell.exe");
     cmd.args([
@@ -1536,23 +1569,36 @@ if [ -z "$NEW" ]; then
 fi
 [ -n "$NEW" ] || exit 1
 /usr/bin/xattr -dr com.apple.quarantine "$NEW" 2>/dev/null || true
-if [ -d "$APP" ] && [ -w "$(dirname "$APP")" ] && [ -w "$APP" ]; then
-  OLD="$APP.old.$$"
-  rm -rf "$OLD" 2>/dev/null || true
-  if mv "$APP" "$OLD" 2>/dev/null; then
-    if mv "$NEW" "$APP" 2>/dev/null; then
-      rm -rf "$OLD" 2>/dev/null || true
-    else
-      mv "$OLD" "$APP" 2>/dev/null || true
-    fi
-  fi
-else
-  APP="$HOME/Applications/CampusGuard.app"
-  mkdir -p "$HOME/Applications"
-  rm -rf "$APP"
-  /usr/bin/ditto "$NEW" "$APP" || exit 1
+TARGET="$APP"
+if ! { [ -d "$APP" ] && [ -w "$(dirname "$APP")" ] && [ -w "$APP" ]; }; then
+  TARGET="$HOME/Applications/CampusGuard.app"
+  mkdir -p "$HOME/Applications" || exit 1
 fi
-/usr/bin/open "$APP"
+# 保留上一版本备份（.bak），安装失败或新版本无法打开时自动回滚。
+OLD="$TARGET.bak"
+HAD_OLD=0
+if [ -e "$TARGET" ]; then
+  rm -rf "$OLD" 2>/dev/null || true
+  if mv "$TARGET" "$OLD" 2>/dev/null; then
+    HAD_OLD=1
+  else
+    exit 1
+  fi
+fi
+if ! mv "$NEW" "$TARGET" 2>/dev/null; then
+  if [ "$HAD_OLD" = "1" ]; then mv "$OLD" "$TARGET" 2>/dev/null || true; fi
+  exit 1
+fi
+if /usr/bin/open "$TARGET"; then
+  exit 0
+fi
+# open 失败：删除新包并恢复旧版本
+rm -rf "$TARGET" 2>/dev/null || true
+if [ "$HAD_OLD" = "1" ]; then
+  mv "$OLD" "$TARGET" 2>/dev/null || true
+  /usr/bin/open "$TARGET" 2>/dev/null || true
+fi
+exit 1
 "#;
     let script_path = std::env::temp_dir().join(format!("cg_update_{}.sh", std::process::id()));
     std::fs::write(&script_path, script).map_err(|e| format!("无法写入更新脚本：{e}"))?;
@@ -1733,14 +1779,15 @@ impl App for GuardApp {
         for ev in update_events {
             match ev {
                 UpdateEvent::Status(s) => self.update_status = s,
-                UpdateEvent::Available { version, setup_url, page_url, size } => {
+                UpdateEvent::Available { version, setup_url, page_url, size, sha256 } => {
                     self.update_busy = false;
-                    self.update_status = format!("发现新版本 v{version}");
+                    self.update_status = format!("发现新版本 v{version}（签名已校验）");
                     self.update_available = Some(ReleaseInfo {
                         version,
                         setup_url,
                         page_url,
                         size,
+                        sha256,
                     });
                 }
                 UpdateEvent::UpToDate(version) => {
@@ -1752,7 +1799,7 @@ impl App for GuardApp {
                 }
                 UpdateEvent::Downloaded { path, version } => {
                     self.update_busy = false;
-                    self.update_status = format!("v{version} 安装包已下载完成，点击「一键升级」立即安装");
+                    self.update_status = format!("v{version} 安装包已下载并通过签名校验，点击「一键升级」立即安装");
                     self.update_downloaded = Some((path, version));
                 }
                 UpdateEvent::Error(e) => {
@@ -4279,6 +4326,7 @@ impl GuardApp {
                                                 setup_url: rel.setup_url,
                                                 page_url: rel.page_url,
                                                 size: rel.size,
+                                                sha256: rel.sha256,
                                             });
                                         } else {
                                             let _ = tx.send(UpdateEvent::UpToDate(
@@ -4375,22 +4423,39 @@ impl GuardApp {
                     if let Some(pair) = downloaded.clone() {
                         ui.row().w_fill().items_center().gap(8).mt(12).children(|ui| {
                             if action_button(ui, &p, &format!("一键升级到 v{}", pair.1), Some(IconName::Zap), true) {
-                                match launch_installer_and_restart(&pair.0) {
+                                // 安装前再次核验大小与 SHA-256，防止下载后文件被替换或损坏。
+                                let verified = avail
+                                    .as_ref()
+                                    .filter(|r| r.version == pair.1)
+                                    .ok_or_else(|| "缺少该版本的签名清单信息，请重新检查更新".to_string())
+                                    .and_then(|rel| {
+                                        let asset = campus_core::update::UpdateAsset {
+                                            name: update_asset_name(&rel.version),
+                                            size: rel.size,
+                                            sha256: rel.sha256.clone(),
+                                        };
+                                        campus_core::update::verify_asset_file(
+                                            std::path::Path::new(&pair.0),
+                                            &asset,
+                                        )
+                                        .map_err(|e| format!("安装前校验失败，已取消升级：{e}"))
+                                    });
+                                match verified.and_then(|_| launch_installer_and_restart(&pair.0)) {
                                     Ok(()) => {
                                         #[cfg(target_os = "macos")]
                                         {
-                                            self.toast = Some("更新程序已启动，应用退出后会自动替换并重新打开".into());
+                                            self.toast = Some("更新程序已启动，应用退出后会自动替换、校验并在失败时回滚".into());
                                             self.pending_quit = true;
                                         }
                                         #[cfg(not(target_os = "macos"))]
                                         {
-                                            self.toast = Some("安装程序已启动，升级完成后会自动重新打开 CampusGuard".into());
+                                            self.toast = Some("安装程序已启动，升级完成后会自动重新打开 CampusGuard；失败会自动恢复旧版".into());
                                         }
                                     }
                                     Err(e) => self.toast = Some(e),
                                 }
                             }
-                            ui.text("下载完成后点击一次即可静默安装并重启")
+                            ui.text("安装包已通过签名与哈希校验，失败时自动回滚上一版本")
                                 .text_size(11.0)
                                 .text_color(p.ter);
                         });
@@ -4406,6 +4471,7 @@ impl GuardApp {
                                     rel.version.clone(),
                                     rel.setup_url.clone(),
                                     rel.size,
+                                    rel.sha256.clone(),
                                 );
                                 self.update_rx = Some(rx);
                                 self.update_busy = true;

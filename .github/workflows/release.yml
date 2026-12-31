@@ -183,6 +183,7 @@ jobs:
     if: ${{ !cancelled() && needs.android.result == 'success' && needs.desktop.result == 'success' && needs.macos.result == 'success' && (needs.ios-arm64.result == 'success' || needs.ios-intel.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -196,6 +197,23 @@ jobs:
       - name: List built assets
         run: |
           find release-assets -maxdepth 2 -type f -printf '%p (%s bytes)\n'
+      - name: Sign release manifest
+        if: github.event_name == 'release' || inputs.tag != ''
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::error::缺少 UPDATE_SIGNING_KEY，无法生成签名更新清单；请在仓库 Actions secrets 中配置 Ed25519 私钥种子（64 位十六进制）"
+            exit 1
+          fi
+          python3 packaging/release_manifest.py sign \
+            --key-hex "$UPDATE_SIGNING_KEY" \
+            --version "${TAG#v}" \
+            --tag "$TAG" \
+            --assets-dir release-assets \
+            --output release-assets/release.json
+          test -s release-assets/release.json
       - name: Upload to Release
         if: github.event_name == 'release' || inputs.tag != ''
         env:
@@ -204,6 +222,6 @@ jobs:
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           gh release view "$TAG" >/dev/null
-          find release-assets -maxdepth 2 -type f \( -name '*.apk' -o -name '*.ipa' -o -name '*.exe' -o -name '*.zip' \) -print0 \
+          find release-assets -maxdepth 2 -type f \( -name '*.apk' -o -name '*.ipa' -o -name '*.exe' -o -name '*.zip' -o -name 'release.json' \) -print0 \
             | xargs -0 -I{} gh release upload "$TAG" "{}" --clobber
           gh release view "$TAG" --json assets --jq '.assets[].name'
