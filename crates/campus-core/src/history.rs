@@ -99,24 +99,20 @@ impl History {
             events: Vec::new(),
             next_id: 1,
         };
-        if let Ok(text) = std::fs::read_to_string(history_path()) {
-            if let Ok(mut events) = serde_json::from_str::<Vec<DisconnectEvent>>(&text) {
-                events.sort_by(|a, b| b.id.cmp(&a.id));
-                events.truncate(MAX_RECORDS);
-                h.next_id = events.iter().map(|e| e.id + 1).max().unwrap_or(1);
-                h.events = events;
-            }
+        let path = history_path();
+        let loaded = crate::store::read_json_with_backup::<Vec<DisconnectEvent>>(&path);
+        if let Some(mut events) = loaded {
+            events.sort_by(|a, b| b.id.cmp(&a.id));
+            events.truncate(MAX_RECORDS);
+            h.next_id = events.iter().map(|e| e.id + 1).max().unwrap_or(1);
+            h.events = events;
         }
         h
     }
 
     pub fn save(&self) {
-        let text = serde_json::to_string_pretty(&self.events).unwrap_or_else(|_| "[]".into());
         let path = history_path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let _ = std::fs::write(path, text);
+        let _ = crate::store::atomic_write_json(&path, &self.events);
     }
 
     pub fn open(&mut self, cause: Cause, detail: String, evidence: String) -> &DisconnectEvent {

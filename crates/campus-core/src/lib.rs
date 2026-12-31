@@ -3,11 +3,14 @@
 //! 桌面端与 Android / iOS 移动端共用同一套门户探测、认证、自助服务与状态持久化逻辑。
 
 pub mod config;
+pub mod connection;
 pub mod diagnostics;
 pub mod history;
 pub mod mobile;
 pub mod net;
 pub mod report;
 pub mod schools;
+pub mod secrets;
 pub mod selfservice;
 pub mod state;
+pub mod store;

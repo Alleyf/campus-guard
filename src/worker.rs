@@ -161,10 +161,10 @@ impl Worker {
             .and_then(epoch_to_instant)
             .map(|t| t + Duration::from_secs(cfg.auth_cooldown_sec));
         snap.auth_cooldown_total_sec = cfg.auth_cooldown_sec;
-        if let Ok(text) = std::fs::read_to_string(crate::config::data_dir().join("devices.json")) {
-            if let Ok(cache) = serde_json::from_str::<selfservice::DeviceCache>(&text) {
-                snap.devices = cache;
-            }
+        if let Some(cache) = campus_core::store::read_json_with_backup::<selfservice::DeviceCache>(
+            &crate::config::data_dir().join("devices.json"),
+        ) {
+            snap.devices = cache;
         }
         let snap = Arc::new(RwLock::new(snap));
         let shared_cfg = Arc::new(RwLock::new(cfg.clone()));
@@ -389,9 +389,10 @@ impl Guard {
                     error: String::new(),
                     session: selfservice::session_status(),
                 };
-                if let Ok(text) = serde_json::to_string_pretty(&cache) {
-                    let _ = std::fs::write(crate::config::data_dir().join("devices.json"), text);
-                }
+                let _ = campus_core::store::atomic_write_json(
+                    &crate::config::data_dir().join("devices.json"),
+                    &cache,
+                );
                 if let Ok(mut s) = self.snap.write() {
                     s.devices = cache;
                 }

@@ -134,31 +134,14 @@ pub fn ui_state_path() -> PathBuf {
     crate::config::data_dir().join("ui_state.json")
 }
 
-/// 原子写入：先写临时文件再替换，降低意外退出损坏 JSON 的概率
+/// 原子写入：统一走 store 的临时文件 + fsync + 备份替换。
 pub fn write_json<T: Serialize>(path: &PathBuf, value: &T) {
-    let text = serde_json::to_string_pretty(value).unwrap_or_else(|_| "{}".into());
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, &text).is_ok() {
-        if std::fs::rename(&tmp, path).is_err() {
-            // Windows 上目标存在时 rename 偶尔失败，删除后重试一次
-            let _ = std::fs::remove_file(path);
-            if std::fs::rename(&tmp, path).is_err() {
-                let _ = std::fs::write(path, &text);
-            }
-        }
-    } else {
-        let _ = std::fs::write(path, &text);
-    }
+    let _ = crate::store::atomic_write_json(path, value);
 }
 
 impl PersistedState {
     pub fn load() -> Self {
-        std::fs::read_to_string(state_path())
-            .ok()
-            .and_then(|s| serde_json::from_str::<Self>(&s).ok())
+        crate::store::read_json_with_backup::<Self>(&state_path())
             .filter(|s| s.version == STATE_VERSION)
             .unwrap_or_default()
     }

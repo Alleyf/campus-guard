@@ -483,6 +483,7 @@ dependencies = [
  "resvg",
  "serde",
  "serde_json",
+ "windows",
 ]
 
 [[package]]

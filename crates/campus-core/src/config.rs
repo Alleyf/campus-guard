@@ -228,8 +228,20 @@ pub fn config_path() -> PathBuf {
 impl Config {
     pub fn load() -> Self {
         let path = config_path();
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            if let Ok(mut cfg) = serde_json::from_str::<Self>(&text) {
+        if let Some(mut cfg) = crate::store::read_json_with_backup::<Self>(&path) {
+                // 旧版 config.json 可能仍含明文凭据：优先迁移进系统保险箱并重写脱敏配置。
+                // 若保险箱不可用则保留原文件，避免用户凭据丢失。
+                if !crate::secrets::stores_in_config() {
+                    let provider = crate::secrets::provider();
+                    if cfg.has_plaintext_secrets() {
+                        if crate::secrets::store_config_secrets(&cfg, provider).is_ok() {
+                            let redacted = cfg.redacted_for_disk();
+                            let _ = crate::store::atomic_write_json(&path, &redacted);
+                        }
+                    }
+                    // 旧配置迁移后仍可能有空字段需要从保险箱补全
+                    crate::secrets::load_config_secrets(&mut cfg, provider);
+                }
                 // 「切换学校」会临时置 school_onboarded=false 进入登录页；
                 // 若中途退出且仍保留同一学校的完整凭据，重启后自动恢复，避免开机自启与状态展示失效
                 if !cfg.school_onboarded
@@ -265,7 +277,6 @@ impl Config {
                     let _ = cfg.save();
                 }
                 return cfg;
-            }
         }
         // 首次运行：从旧版 Python 配置迁移账号密码与门户地址
         let mut dir = Some(data_dir());
@@ -302,9 +313,34 @@ impl Config {
         cfg
     }
 
+    /// 落盘用副本：清空所有敏感字段；真正保存到系统保险箱后仅写此副本。
+    pub fn redacted_for_disk(&self) -> Self {
+        let mut cfg = self.clone();
+        cfg.password.clear();
+        cfg.self_service_password.clear();
+        cfg.self_service_saved_password.clear();
+        cfg.self_service_cookie.clear();
+        cfg
+    }
+
+    pub fn has_plaintext_secrets(&self) -> bool {
+        !self.password.is_empty()
+            || !self.self_service_password.is_empty()
+            || !self.self_service_saved_password.is_empty()
+            || !self.self_service_cookie.is_empty()
+    }
+
     pub fn save(&self) -> std::io::Result<()> {
         ensure_data_dir()?;
-        std::fs::write(config_path(), serde_json::to_string_pretty(self).unwrap())
+        let path = config_path();
+        let provider = crate::secrets::provider();
+        if provider.stores_in_config() {
+            // 移动端原生保险箱桥接前保持旧行为（凭据仍随 config.json 保存）
+            return crate::store::atomic_write_json(&path, self);
+        }
+        crate::secrets::store_config_secrets(self, provider)?;
+        let persisted = self.redacted_for_disk();
+        crate::store::atomic_write_json(&path, &persisted)
     }
 
     /// 切换学校时套用该校默认门户、探针与判据，保留账号与调优参数
