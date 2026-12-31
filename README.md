@@ -47,34 +47,94 @@
 
 ## 看见它工作
 
+三端沿用同一套信息架构与品牌视觉；以下为当前版本界面，点击图片可查看大图。
+
+### Windows 桌面端
+
 <table>
   <tr>
     <td align="center" width="50%">
-      <a href="assets/screenshots/01-overview.png"><img src="assets/screenshots/01-overview.png" width="230" alt="总览页"></a><br>
+      <a href="assets/screenshots/desktop-01-overview.png"><img src="assets/screenshots/desktop-01-overview.png" width="420" alt="桌面端总览页"></a><br>
+      <b>总览 · 有线与 Wi‑Fi 双链路一目了然</b><br>
+      <sub>出口状态、实时守护倒计时、认证与 Wi‑Fi 自愈状态</sub>
+    </td>
+    <td align="center" width="50%">
+      <a href="assets/screenshots/desktop-02-devices.png"><img src="assets/screenshots/desktop-02-devices.png" width="420" alt="桌面端设备管理页"></a><br>
+      <b>设备管理 · 本机会话与同账号设备</b><br>
+      <sub>登录 IP、MAC、SSID 与同账号在线设备</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="assets/screenshots/desktop-03-report.png"><img src="assets/screenshots/desktop-03-report.png" width="420" alt="桌面端守护报告页"></a><br>
+      <b>守护报告 · 把稳定守护量化</b><br>
+      <sub>日报/周报、守护评分、断线原因与分享卡片</sub>
+    </td>
+    <td align="center" width="50%">
+      <a href="assets/screenshots/desktop-04-about.png"><img src="assets/screenshots/desktop-04-about.png" width="420" alt="桌面端关于与更新页"></a><br>
+      <b>关于与更新 · 版本、作者与开源许可</b><br>
+      <sub>一键检查更新、作者信息与应用状态概览</sub>
+    </td>
+  </tr>
+</table>
+
+### Android 端
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <a href="assets/screenshots/android-01-overview.png"><img src="assets/screenshots/android-01-overview.png" width="230" alt="Android 端总览页"></a><br>
+      <b>总览 · 断线监测与一键重连</b><br>
+      <sub>链路状态、动态统计与守护开关</sub>
+    </td>
+    <td align="center" width="50%">
+      <a href="assets/screenshots/android-02-devices.png"><img src="assets/screenshots/android-02-devices.png" width="230" alt="Android 端设备页"></a><br>
+      <b>设备 · 在线与无感设备清单</b><br>
+      <sub>搜索、分类筛选与单台设备管理</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="assets/screenshots/android-03-portal.png"><img src="assets/screenshots/android-03-portal.png" width="230" alt="Android 端门户页"></a><br>
+      <b>门户 · 一次配置，自动认证</b><br>
+      <sub>学校选择、账号凭据与认证入口</sub>
+    </td>
+    <td align="center" width="50%">
+      <a href="assets/screenshots/android-04-more.png"><img src="assets/screenshots/android-04-more.png" width="230" alt="Android 端更多功能页"></a><br>
+      <b>更多 · 低频入口收进二级页</b><br>
+      <sub>自助服务、守护报告、运行日志与关于</sub>
+    </td>
+  </tr>
+</table>
+
+### iOS 端
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <a href="assets/screenshots/ios-01-overview.png"><img src="assets/screenshots/ios-01-overview.png" width="230" alt="iOS 端总览页"></a><br>
       <b>总览 · 静静守住每一次连接</b><br>
       <sub>出口状态、动态统计倒计时与守护开关</sub>
     </td>
     <td align="center" width="50%">
-      <a href="assets/screenshots/02-devices.png"><img src="assets/screenshots/02-devices.png" width="230" alt="设备页"></a><br>
+      <a href="assets/screenshots/ios-02-devices.png"><img src="assets/screenshots/ios-02-devices.png" width="230" alt="iOS 端设备页"></a><br>
       <b>设备 · 在线与无感一目了然</b><br>
       <sub>本机标识、分类筛选与无感开始时间</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <a href="assets/screenshots/03-selfservice.png"><img src="assets/screenshots/03-selfservice.png" width="230" alt="自助服务页"></a><br>
+      <a href="assets/screenshots/ios-03-selfservice.png"><img src="assets/screenshots/ios-03-selfservice.png" width="230" alt="iOS 端自助服务页"></a><br>
       <b>自助 · 想验证自愈，随时主动断网</b><br>
       <sub>会话导入、验证码辅助与主动下线本机</sub>
     </td>
     <td align="center" width="50%">
-      <a href="assets/screenshots/04-about.png"><img src="assets/screenshots/04-about.png" width="230" alt="关于页"></a><br>
+      <a href="assets/screenshots/ios-04-about.png"><img src="assets/screenshots/ios-04-about.png" width="230" alt="iOS 端关于页"></a><br>
       <b>关于 · 从一次掉线开始的故事</b><br>
-      <sub>产品理念、作者信息与检查更新</sub>
+      <sub>版本信息、作者与检查更新</sub>
     </td>
   </tr>
 </table>
-
-<sub>点击图片可查看大图。以上为 Android 端界面；iOS 与 Windows 桌面端沿用同一品牌视觉与信息架构。</sub>
 
 ---
 
