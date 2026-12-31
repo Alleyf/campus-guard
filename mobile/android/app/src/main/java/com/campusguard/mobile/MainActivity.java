@@ -1305,7 +1305,7 @@ public class MainActivity extends Activity {
                 }
             });
         });
-        TextView importBtn = dialogPrimaryButton("导入档案", () -> {
+        View importBtn = dialogPrimaryButton("导入档案", () -> {
             String pw = pass.getText().toString();
             String payload = text.getText().toString().trim();
             if (pw.length() < 6) { toast("口令至少需要 6 位字符"); return; }
