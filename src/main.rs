@@ -3537,13 +3537,50 @@ impl GuardApp {
 
     fn settings(&mut self, ui: &mut Ui<'_>) {
         let p = Palette::of(&ui.theme());
-        page_heading(ui, &p, "自愈配置", "网络探测、会话保活、防封策略与外观");
+        page_heading(ui, &p, "自愈配置", "网络探测、会话保活、开机自启、防封策略与外观");
         let snap = self.worker.as_ref().map(|w| w.snapshot()).unwrap_or_default();
         let probe_cd = fmt_countdown(snap.next_probe_at);
         let keepalive_cd = fmt_countdown(snap.next_keepalive_at);
         ui.scroll().w_fill().h_fill().px(28).pt(16).pb(20).children(|ui| {
             let s = self.school().clone();
             ui.container(studio_card_style(&p)).children(|ui| {
+                ui.row().w_fill().items_center().justify_between().children(|ui| {
+                    ui.column().gap(4).children(|ui| {
+                        ui.text("开机自启").text_size(13.5).font_bold().text_color(p.fg);
+                        ui.text(if self.autostart {
+                            "已开启 · 登录 Windows 后自动在后台启动 CampusGuard"
+                        } else {
+                            "未开启 · 登录 Windows 后不会自动启动 CampusGuard"
+                        })
+                        .muted()
+                        .text_sm();
+                    });
+                    ui.row().items_center().gap(10).children(|ui| {
+                        if self.autostart {
+                            status_pill(ui, p.green, p.green_soft, p.green, "已启用");
+                        } else {
+                            status_pill(ui, p.muted, p.card2, p.ter, "未启用");
+                        }
+                        let enable = !self.autostart;
+                        let label = if enable { "开启开机自启" } else { "关闭开机自启" };
+                        if action_button(ui, &p, label, Some(IconName::Refresh), enable) {
+                            match set_autostart(enable) {
+                                Ok(()) => {
+                                    self.autostart = enable;
+                                    self.toast = Some(if enable {
+                                        "已开启开机自启，登录 Windows 后自动启动".into()
+                                    } else {
+                                        "已关闭开机自启".into()
+                                    });
+                                }
+                                Err(e) => self.toast = Some(format!("设置开机自启失败：{e}")),
+                            }
+                        }
+                    });
+                });
+            });
+
+            ui.container(studio_card_style(&p).mt(10)).children(|ui| {
                 ui.text("当前调度状态").text_size(13.5).font_bold().text_color(p.fg);
                 ui.text(format_args!(
                     "{} · 下次探测 {probe_cd}（间隔 {}s）· 下次保活 {keepalive_cd}（周期 {}s）· 认证冷却 {} · 近 5 分钟认证 {}/{} 次 · 已守护 {}",
@@ -3705,16 +3742,6 @@ impl GuardApp {
                         ui.text("结束").text_sm().muted();
                         ui.select(&mut self.draft.quiet_end_hour, &hours);
                     });
-                }
-                let mut auto = self.autostart;
-                if ui.checkbox(&mut auto, "登录 Windows 时自动后台启动（安装版也可在开始菜单启停）").changed() {
-                    match set_autostart(auto) {
-                        Ok(()) => {
-                            self.autostart = auto;
-                            self.toast = Some(if auto { "已设置开机自启" } else { "已取消开机自启" }.into());
-                        }
-                        Err(e) => self.toast = Some(format!("设置自启失败：{e}")),
-                    }
                 }
             });
 

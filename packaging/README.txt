@@ -1,4 +1,4 @@
-CampusGuard v1.6.11
+CampusGuard v1.6.12
 =====================================
 
 功能
@@ -34,7 +34,7 @@ CampusGuard v1.6.11
 数据与自启
 - 配置文件均保存在 exe 同目录：config.json / guard_state.json / ui_state.json /
   disconnect_history.json / devices.json / schools.json / schools/<学校ID>/
-- 安装版：安装向导可选「开机自启」（默认勾选，无需管理员权限）；安装后可通过开始菜单「启用开机自启 / 关闭开机自启」、应用「设置 → 登录 Windows 时自动后台启动」随时启停；卸载时自动移除自启项
+- 安装版：安装向导可选「开机自启」（默认勾选，无需管理员权限）；安装后可通过开始菜单「启用开机自启 / 关闭开机自启」、应用「自愈配置 → 开机自启」顶部一键按钮随时启停；卸载时自动移除自启项
 - 便携版：双击 install_autostart.bat 安装开机自启，双击 uninstall_autostart.bat 移除开机自启
 - 自启方式：用户级登录计划任务「CampusGuard Autostart」（登录后直接运行主程序并显示主窗口，不依赖 Startup 文件夹 VBS；旧版 CampusGuard.vbs 会自动清理）。可在「任务计划程序」查看上次运行结果确认是否触发
 - 命令行：campus_guard.exe --autostart=on / --autostart=off / --autostart=status

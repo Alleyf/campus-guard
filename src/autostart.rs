@@ -1,6 +1,6 @@
 //! Windows 桌面开机自启：用户级登录计划任务（无需管理员权限）
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// 创建子进程时不分配控制台窗口，避免 GUI 程序调用命令行工具时闪烁黑框
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -19,6 +19,27 @@ fn startup_vbs() -> Option<PathBuf> {
 }
 
 const AUTOSTART_TASK: &str = "CampusGuard Autostart";
+
+/// 界面里的「一键开机自启」通常运行在学校专属副本
+/// `schools/<id>/campus_guard_<id>.exe` 中；计划任务必须指回安装目录主程序，
+/// 否则会绕过启动器与自动更新，长期停留在旧版本。
+fn autostart_target_exe(current: &Path) -> PathBuf {
+    let launcher = current
+        .parent()
+        .and_then(Path::parent)
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.eq_ignore_ascii_case("schools"))
+                .unwrap_or(false)
+        })
+        .and_then(Path::parent)
+        .map(|install_dir| install_dir.join("campus_guard.exe"));
+    match launcher {
+        Some(main) if main.exists() => main,
+        _ => current.to_path_buf(),
+    }
+}
 
 fn ps_exec(script: &str) -> std::io::Result<()> {
     let mut cmd = std::process::Command::new("powershell.exe");
@@ -54,7 +75,8 @@ pub fn autostart_enabled() -> bool {
 pub fn set_autostart(enable: bool) -> std::io::Result<()> {
     let legacy = startup_vbs();
     if enable {
-        let exe = std::env::current_exe()?;
+        let current = std::env::current_exe()?;
+        let exe = autostart_target_exe(&current);
         let exe = exe.to_string_lossy().replace('\'', "''");
         // 使用用户级登录计划任务：不依赖 WScript/Startup 文件夹脚本宿主，登录时直接启动 exe 并显示主窗口
         let script = format!(
@@ -81,4 +103,25 @@ pub fn set_autostart(enable: bool) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn school_copy_targets_installer_launcher() {
+        let root = std::env::temp_dir().join(format!("cg-autostart-test-{}", std::process::id()));
+        let main = root.join("campus_guard.exe");
+        let school = root
+            .join("schools")
+            .join("hust")
+            .join("campus_guard_hust.exe");
+        std::fs::create_dir_all(school.parent().unwrap()).unwrap();
+        std::fs::write(&main, b"").unwrap();
+        std::fs::write(&school, b"").unwrap();
+        assert_eq!(autostart_target_exe(&school), main);
+        assert_eq!(autostart_target_exe(&main), main);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
