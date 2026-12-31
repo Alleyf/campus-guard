@@ -9,6 +9,11 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.Uri;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
@@ -181,6 +186,10 @@ public class MainActivity extends Activity {
     private final Handler overviewHandler = new Handler(Looper.getMainLooper());
     private int overviewTickCount = 0;
     private long overviewTickerStart = 0L;
+    private long lastAutoProbeMs = 0L;
+    private int autoProbesSinceDevice = 0;
+    private ConnectivityManager.NetworkCallback defaultNetCallback = null;
+    private long lastNetEventProbeMs = 0L;
     private long countdownBaseMs = 0L;
     private long countdownTotalSec = 0L;
     private Runnable overviewTicker = null;
@@ -216,6 +225,7 @@ public class MainActivity extends Activity {
         }
         buildShell();
         renderAll();
+        registerNetworkEvents();
         refresh();
     }
 
@@ -236,7 +246,41 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         stopOverviewTicker();
+        if (defaultNetCallback != null) {
+            try {
+                ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+                if (cm != null) cm.unregisterNetworkCallback(defaultNetCallback);
+            } catch (Exception ignored) {}
+            defaultNetCallback = null;
+        }
         super.onDestroy();
+    }
+
+    /** 监听系统默认网络变化（连上/断开 Wi‑Fi、切换网络），立即补探而非等待固定周期。 */
+    private void registerNetworkEvents() {
+        if (Build.VERSION.SDK_INT < 24) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            defaultNetCallback = new ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(Network network) { scheduleNetEventProbe(); }
+                @Override public void onLost(Network network) { scheduleNetEventProbe(); }
+            };
+            cm.registerDefaultNetworkCallback(defaultNetCallback);
+        } catch (Exception ignored) {}
+    }
+
+    private void scheduleNetEventProbe() {
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastNetEventProbeMs < 1500L) return;
+        lastNetEventProbeMs = now;
+        overviewHandler.postDelayed(() -> {
+            if (guardEnabled() && !isFinishing()) {
+                NetworkState.sync(this);
+                lastAutoProbeMs = SystemClock.elapsedRealtime();
+                autoProbe();
+            }
+        }, 1200L);
     }
 
     private SharedPreferences prefs() {
@@ -1032,6 +1076,9 @@ public class MainActivity extends Activity {
         // 动态统计 + 倒计时
         contentHost.addView(buildLiveStatsCard(), new LinearLayout.LayoutParams(MATCH, WRAP));
 
+        // 连接医生：与桌面端共用同一套 9 态连接状态机诊断
+        contentHost.addView(buildDoctorCard(), new LinearLayout.LayoutParams(MATCH, WRAP));
+
         // 守护
         contentHost.addView(sectionTitle("守护", "后台守护进程"));
         LinearLayout guardList = new LinearLayout(this);
@@ -1091,6 +1138,202 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ---------- 连接医生（跨端统一 diagnosis） ----------
+
+    private String layerLabel(String layer) {
+        switch (layer == null ? "" : layer) {
+            case "link": return "链路层";
+            case "network": return "网络层";
+            case "portal": return "门户层";
+            case "auth": return "认证层";
+            case "arbitration": return "设备仲裁";
+            default: return "探测中";
+        }
+    }
+
+    private LinearLayout buildDoctorCard() {
+        JSONObject diag = snapshot != null ? snapshot.optJSONObject("diagnosis") : null;
+        String summary = diag != null ? diag.optString("summary", "") : "";
+        if (TextUtils.isEmpty(summary)) summary = "正在确认网络状态";
+        String layer = layerLabel(diag != null ? diag.optString("layer", "") : "");
+
+        LinearLayout c = card(22, 16);
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(icon(R.drawable.ic_shield, 18, C_PRIMARY), new LinearLayout.LayoutParams(dp(20), dp(20)));
+        TextView title = tv("连接医生", 14.5f, C_ON_SURFACE, true);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, WRAP, 1f);
+        tlp.leftMargin = dp(8);
+        head.addView(title, tlp);
+        TextView badge = tv(layer, 10.5f, C_PRIMARY, true);
+        badge.setBackground(roundRect(C_TINT_SOFT(), 8, 0, 0));
+        badge.setPadding(dp(8), dp(3), dp(8), dp(3));
+        head.addView(badge, new LinearLayout.LayoutParams(WRAP, WRAP));
+        c.addView(head, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        TextView sum = tv(summary, 13.5f, C_ON_SURFACE, false);
+        sum.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        slp.topMargin = dp(8);
+        c.addView(sum, slp);
+
+        long pausedUntil = snapshot != null ? snapshot.optLong("paused_until", 0L) : 0L;
+        long yieldLeft = snapshot != null ? snapshot.optLong("yield_remaining_sec", 0L) : 0L;
+        String guardId = snapshot != null ? snapshot.optString("guard_id", "") : "";
+        if (pausedUntil > 0L) {
+            TextView p = tv("自动守护已暂停，可点下方按钮恢复；网络可用性探测与保活仍持续监测。", 12f, C_WARN, false);
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(MATCH, WRAP);
+            plp.topMargin = dp(6);
+            c.addView(p, plp);
+        }
+        if (yieldLeft > 0L) {
+            TextView y = tv("检测到同账号其他设备在线，已主动让出约 " + Math.max(1, yieldLeft / 60) + " 分钟。", 12f, C_ON_SURFACE_VARIANT, false);
+            LinearLayout.LayoutParams ylp = new LinearLayout.LayoutParams(MATCH, WRAP);
+            ylp.topMargin = dp(6);
+            c.addView(y, ylp);
+        }
+
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        View recheck = outlinedButton("重新检测", v -> probeNow());
+        View reconnect = filledButton("立即重连", R.drawable.ic_bolt, false, v -> reconnectNow());
+        row1.addView(recheck, new LinearLayout.LayoutParams(0, dp(42), 1f));
+        LinearLayout.LayoutParams r2lp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        r2lp.leftMargin = dp(8);
+        row1.addView(reconnect, r2lp);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        rowLp.topMargin = dp(10);
+        c.addView(row1, rowLp);
+
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        if (pausedUntil > 0L) {
+            View resume = filledButton("恢复自动守护", R.drawable.ic_bolt, true, v -> pauseAuto("resume"));
+            row2.addView(resume, new LinearLayout.LayoutParams(0, dp(42), 1f));
+        } else {
+            View hour = outlinedButton("暂停 1 小时", v -> pauseAuto("hour"));
+            View tomorrow = outlinedButton("到明天", v -> pauseAuto("tomorrow"));
+            row2.addView(hour, new LinearLayout.LayoutParams(0, dp(42), 1f));
+            LinearLayout.LayoutParams t2 = new LinearLayout.LayoutParams(0, dp(42), 1f);
+            t2.leftMargin = dp(8);
+            row2.addView(tomorrow, t2);
+        }
+        LinearLayout.LayoutParams row2Lp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        row2Lp.topMargin = dp(8);
+        c.addView(row2, row2Lp);
+
+        if (!TextUtils.isEmpty(guardId)) {
+            TextView id = mono("本机 Guard ID：" + guardId, 10.5f, C_ON_SURFACE_VARIANT);
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(MATCH, WRAP);
+            ilp.topMargin = dp(8);
+            c.addView(id, ilp);
+        }
+        return c;
+    }
+
+    private void pauseAuto(String mode) {
+        JSONObject p = new JSONObject();
+        try { p.put("mode", mode); } catch (Exception ignored) {}
+        runAsync(x -> Core.call("pause_auto", x), p.toString(), resp -> {
+            if (resp.optBoolean("ok")) {
+                applySnapshot(resp.optJSONObject("data"));
+                toast("resume".equals(mode) ? "已恢复自动守护" : "已暂停自动守护");
+                renderAll();
+            } else {
+                toastError(resp);
+            }
+        });
+    }
+
+    // ---------- 加密配置档案迁移（与桌面 --export-archive / --import-archive 同一格式） ----------
+
+    private void showArchiveDialog() {
+        Dialog dialog = styledDialog();
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(20), dp(20), dp(20), dp(16));
+        root.addView(tv("加密档案迁移", 17f, C_ON_SURFACE, true));
+        TextView desc = hintText("档案包含学校、规则与账号凭据，使用口令派生密钥（PBKDF2）与 ChaCha20-Poly1305 加密；口令错误或内容被篡改时拒绝导入。请勿把口令与档案存放在同一处。");
+        desc.setPadding(0, dp(5), 0, dp(12));
+        root.addView(desc);
+
+        EditText pass = new EditText(this);
+        pass.setHint("档案口令（至少 6 位）");
+        pass.setSingleLine(true);
+        pass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        pass.setTextColor(C_ON_SURFACE);
+        pass.setHintTextColor(hintTint());
+        pass.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        pass.setBackground(roundRect(C_SURFACE_LOW, 12, C_OUTLINE_VARIANT, 1f));
+        pass.setPadding(dp(12), dp(10), dp(12), dp(10));
+        root.addView(pass, new LinearLayout.LayoutParams(MATCH, dp(48)));
+
+        EditText text = new EditText(this);
+        text.setHint("campusguard://archive?d=... 或粘贴二维码文本");
+        text.setMinLines(4);
+        text.setGravity(Gravity.TOP);
+        text.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        text.setTextColor(C_ON_SURFACE);
+        text.setHintTextColor(hintTint());
+        text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        text.setBackground(roundRect(C_SURFACE_LOW, 12, C_OUTLINE_VARIANT, 1f));
+        text.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(MATCH, dp(120));
+        tlp.topMargin = dp(10);
+        root.addView(text, tlp);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        alp.topMargin = dp(12);
+        TextView exportBtn = outlinedButton("生成档案文本", v -> {
+            String pw = pass.getText().toString();
+            if (pw.length() < 6) { toast("口令至少需要 6 位字符"); return; }
+            JSONObject p = new JSONObject();
+            try { p.put("passphrase", pw); } catch (Exception ignored) {}
+            runAsync(x -> Core.call("export_archive", x), p.toString(), resp -> {
+                if (resp.optBoolean("ok")) {
+                    JSONObject d = resp.optJSONObject("data");
+                    String payload = d != null ? d.optString("qr_payload", "") : "";
+                    text.setText(payload);
+                    ClipboardManager clip = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (clip != null) clip.setPrimaryClip(ClipData.newPlainText("CampusGuard 加密档案", payload));
+                    toast("已生成并复制档案文本（" + (d != null ? d.optInt("bytes", 0) : 0) + " 字节）");
+                } else {
+                    toastError(resp);
+                }
+            });
+        });
+        TextView importBtn = dialogPrimaryButton("导入档案", () -> {
+            String pw = pass.getText().toString();
+            String payload = text.getText().toString().trim();
+            if (pw.length() < 6) { toast("口令至少需要 6 位字符"); return; }
+            if (payload.isEmpty()) { toast("请先粘贴档案二维码文本"); return; }
+            JSONObject p = new JSONObject();
+            try { p.put("passphrase", pw); p.put("text", payload); } catch (Exception ignored) {}
+            runAsync(x -> Core.call("import_archive", x), p.toString(), resp -> {
+                if (resp.optBoolean("ok")) {
+                    dialog.dismiss();
+                    draftLoaded = false;
+                    applySnapshot(resp.optJSONObject("data"));
+                    renderAll();
+                    toast("加密档案已导入");
+                } else {
+                    toastError(resp);
+                }
+            });
+        });
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, WRAP, 1f);
+        actions.addView(exportBtn, blp);
+        LinearLayout.LayoutParams blp2 = new LinearLayout.LayoutParams(0, WRAP, 1f);
+        blp2.leftMargin = dp(8);
+        actions.addView(importBtn, blp2);
+        root.addView(actions, alp);
+        dialog.setContentView(root);
+        dialog.show();
+    }
+
     // ---------- 总览页动态统计与倒计时 ----------
 
     private LinearLayout buildLiveStatsCard() {
@@ -1099,8 +1342,10 @@ public class MainActivity extends Activity {
         card.setBackground(roundRect(C_CARD, 22, C_BORDER, 1f));
         card.setElevation(dp(2));
         card.setPadding(dp(6), dp(2), dp(6), dp(10));
+        int probeSec = snapshot != null ? snapshot.optInt("probe_interval_sec", PROBE_INTERVAL_SEC) : PROBE_INTERVAL_SEC;
+        if (probeSec <= 0) probeSec = PROBE_INTERVAL_SEC;
         card.addView(sectionTitle("动态统计", guardEnabled()
-                ? "每 " + PROBE_INTERVAL_SEC + " 秒刷新" : "自动探测已暂停"));
+                ? "每 " + probeSec + " 秒刷新" : "自动探测已暂停"));
 
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
@@ -1253,8 +1498,11 @@ public class MainActivity extends Activity {
 
     private void startOverviewTicker() {
         stopOverviewTicker();
-        overviewTickerStart = SystemClock.elapsedRealtime();
+        long nowMs = SystemClock.elapsedRealtime();
+        overviewTickerStart = nowMs;
+        lastAutoProbeMs = nowMs;
         overviewTickCount = 0;
+        autoProbesSinceDevice = 0;
         if (tab == TAB_OVERVIEW) updateLiveStats();
         overviewTicker = new Runnable() {
             @Override
@@ -1266,11 +1514,22 @@ public class MainActivity extends Activity {
                 if (tab == TAB_OVERVIEW) updateLiveStats();
                 // 关闭「自动探测与自愈」后：不再周期探测、不刷新设备、进度条静止
                 if (guardEnabled()) {
-                    overviewTickCount++;
-                    if (overviewTickCount % PROBE_INTERVAL_SEC == 0) {
+                    // 自适应间隔：由核心按状态 / 指数退避输出 probe_interval_sec（在线 idle、门户退避上限 300s、链路断开 300s）。
+                    JSONObject s = snapshot;
+                    int interval = s != null ? s.optInt("probe_interval_sec", PROBE_INTERVAL_SEC) : PROBE_INTERVAL_SEC;
+                    if (interval <= 0) interval = PROBE_INTERVAL_SEC;
+                    long t = SystemClock.elapsedRealtime();
+                    if (lastAutoProbeMs <= 0L) lastAutoProbeMs = t;
+                    if (t - lastAutoProbeMs >= interval * 1000L) {
+                        lastAutoProbeMs = t;
+                        overviewTickerStart = t;
+                        overviewTickCount++;
+                        autoProbesSinceDevice++;
                         autoProbe();
-                    } else if (overviewTickCount % (PROBE_INTERVAL_SEC * 2) == 0) {
-                        loadDevices(true);
+                        if (autoProbesSinceDevice >= 8) {
+                            autoProbesSinceDevice = 0;
+                            loadDevices(true);
+                        }
                     }
                 }
                 overviewHandler.postDelayed(this, OVERVIEW_TICK_MS);
@@ -3346,6 +3605,12 @@ public class MainActivity extends Activity {
         logs.setBackground(ripple(roundRect(C_CARD, 18, 0, 0), rippleTint()));
         logs.setOnClickListener(v -> switchTab(TAB_LOGS));
         hub.addView(logs);
+        hub.addView(dividerRow());
+        View archive = promiseRow(R.drawable.ic_shield, C_PRIMARY, "加密档案迁移",
+                "口令加密导出 / 导入学校与规则配置");
+        archive.setBackground(ripple(roundRect(C_CARD, 18, 0, 0), rippleTint()));
+        archive.setOnClickListener(v -> showArchiveDialog());
+        hub.addView(archive);
         hub.addView(dividerRow());
         View about = promiseRow(R.drawable.ic_info, C_PRIMARY, "关于与更新",
                 "版本信息、检查更新与作者故事");

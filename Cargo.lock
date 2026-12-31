@@ -536,6 +536,7 @@ dependencies = [
 name = "campus_guard"
 version = "1.8.0"
 dependencies = [
+ "block2",
  "campus-core",
  "cpui",
  "cpui-desktop",

@@ -371,10 +371,12 @@ impl Config {
         self.school_id = s.id.clone();
         // 切换学校后需重新确认门户与账号登录，避免沿用上一所学校的会话配置
         self.school_onboarded = false;
-        self.portal_base = s.portal_base.clone();
-        self.portal_url = s.portal_url.clone();
-        self.check_targets = s.check_targets.clone();
-        self.online_marker = s.online_marker.clone();
+        // 运行时学校参数统一经由声明式 SchoolAdapter 编译，避免 UI/核心各自维护一份学校逻辑。
+        let adapter = crate::adapter::SchoolAdapter::from_profile(s);
+        self.portal_base = adapter.portal.base;
+        self.portal_url = adapter.portal.index_url;
+        self.check_targets = adapter.probes;
+        self.online_marker = adapter.online_marker;
         // 自助服务会话与已保存的统一身份认证密码绑定原学校，切换学校后必须清空，避免误用旧校凭据
         self.self_service_cookie.clear();
         self.self_service_saved_password.clear();

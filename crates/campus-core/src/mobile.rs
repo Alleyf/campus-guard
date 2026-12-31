@@ -29,6 +29,36 @@ pub(crate) fn base64_encode(data: &[u8]) -> String {
     out
 }
 
+fn base64_decode_mobile(input: &str) -> Option<Vec<u8>> {
+    let cleaned: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace() && *b != b'=')
+        .collect();
+    if cleaned.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(cleaned.len() / 4 * 3);
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for b in cleaned {
+        let v = match b {
+            b'A'..=b'Z' => (b - b'A') as u32,
+            b'a'..=b'z' => (b - b'a' + 26) as u32,
+            b'0'..=b'9' => (b - b'0' + 52) as u32,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        };
+        buf = (buf << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}
+
 const AUTH_WINDOW_SECS: u64 = 300;
 
 /// 在线账号信息是否属于当前认证账号（门户有时只回 user_name 或只回 user_id）
@@ -1509,6 +1539,58 @@ impl MobileCore {
                 let after_wake = value.get("after_wake").and_then(|v| v.as_bool()).unwrap_or(false);
                 Ok(self.do_probe(false, after_wake))
             }
+            "export_archive" => (|| -> Result<Value, String> {
+                let passphrase = value
+                    .get("passphrase")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let bytes = crate::archive::export_bytes(&self.cfg, passphrase)?;
+                let qr_payload = crate::archive::export_qr_payload(&self.cfg, passphrase)?;
+                self.log("已导出加密配置档案（ChaCha20-Poly1305）");
+                Ok(json!({
+                    "qr_payload": qr_payload,
+                    "bytes_b64": base64_encode(&bytes),
+                    "bytes": bytes.len(),
+                }))
+            })(),
+            "import_archive" => (|| -> Result<Value, String> {
+                let passphrase = value
+                    .get("passphrase")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let input = value
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+                    .or_else(|| {
+                        value
+                            .get("bytes_b64")
+                            .and_then(|v| v.as_str())
+                            .and_then(|s| base64_decode_mobile(s))
+                            .and_then(|b| String::from_utf8(b).ok())
+                    })
+                    .unwrap_or_default();
+                if input.trim().is_empty() {
+                    return Err("请粘贴档案二维码文本或选择档案文件".into());
+                }
+                let imported = crate::archive::import_any(input.as_bytes(), passphrase)?;
+                self.cfg = clamp(imported);
+                self.cfg.save().map_err(|e| format!("保存配置失败：{e}"))?;
+                self.paused_until = None;
+                self.last_account = None;
+                self.last_net = ("unknown".into(), "已导入配置档案，等待探测".into());
+                self.log(format!(
+                    "已导入加密配置档案：学校={} 账号={}",
+                    self.cfg.school_id,
+                    if self.cfg.username.trim().is_empty() { "未设置" } else { "已设置" }
+                ));
+                let mut out = self.snapshot_json();
+                out["imported"] = json!({
+                    "school_id": self.cfg.school_id,
+                    "username_set": !self.cfg.username.trim().is_empty(),
+                });
+                Ok(out)
+            })(),
             "diagnostics" => {
                 let events = History::load().events;
                 let text = diagnostics::build_bundle(
@@ -1735,5 +1817,13 @@ mod tests {
         assert!(resp.contains("\"ok\":false"));
         assert!(core.state.logs.iter().any(|l| l.contains("操作失败（captcha_login）")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mobile_base64_decoder_roundtrips_archive_bytes() {
+        let raw = b"CGAR1-test-archive-bytes";
+        let encoded = base64_encode(raw);
+        assert_eq!(base64_decode_mobile(&encoded).as_deref(), Some(&raw[..]));
+        assert!(base64_decode_mobile("!!!not-base64!!!").is_none());
     }
 }

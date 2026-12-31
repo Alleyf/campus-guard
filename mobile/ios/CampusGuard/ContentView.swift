@@ -164,6 +164,7 @@ private enum ActiveSheet: String, Identifiable {
     case share
     case reportShare
     case rename
+    case archive
 
     var id: String { rawValue }
 }
@@ -282,7 +283,14 @@ struct ContentView: View {
     @State private var didAutoLoadDevices = false
     @State private var devicesSynced = false
     @State private var pathMonitor = NWPathMonitor()
-    private let autoProbeTimer = Timer.publish(every: 15, on: .main, in: .common).autoconnect()
+    @State private var lastAutoProbeAt = Date.distantPast
+    @State private var lastPathKey = ""
+    @State private var archivePassphrase = ""
+    @State private var archiveText = ""
+    @State private var archiveBusy = false
+    @State private var archiveMessage = ""
+    // 每秒检查一次是否到达自适应探测间隔（由核心按状态/退避输出 probe_interval_sec），而非固定 15 秒。
+    private let autoProbeTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     // 总览页动态统计与倒计时动画
     @State private var now = Date()
@@ -383,6 +391,8 @@ struct ContentView: View {
                 ActivityView(items: shareItems)
             case .rename:
                 renameSheet
+            case .archive:
+                archiveSheet
             }
         }
         .confirmationDialog(menuTitle, isPresented: $showDeviceMenu, presenting: menuDevice) { d in
@@ -446,6 +456,9 @@ struct ContentView: View {
             }
 
             liveStatsCard
+                .padding(.top, 14)
+
+            connectionDoctorCard
                 .padding(.top, 14)
 
             sectionTitle("守护项", top: 22)
@@ -2416,6 +2429,12 @@ struct ContentView: View {
                     moreRoute = .service
                 }
                 rowDivider(inset: 54)
+                moreRow(icon: "square.and.arrow.up.on.square", color: HIG.teal,
+                        title: "加密档案迁移", subtitle: "口令加密导出 / 导入学校与规则配置") {
+                    archiveMessage = ""
+                    activeSheet = .archive
+                }
+                rowDivider(inset: 54)
                 moreRow(icon: "info.circle", color: HIG.gray,
                         title: "关于", subtitle: "版本信息与项目说明") {
                     moreRoute = .about
@@ -2787,6 +2806,242 @@ struct ContentView: View {
     }
 
     // MARK: - 弹层：导入 Cookie / 设备改名
+
+    // MARK: - 连接医生（与桌面端统一状态机 diagnosis 字段对齐）
+
+    private var connectionDoctorCard: some View {
+        let diag = snapshot["diagnosis"] as? [String: Any] ?? [:]
+        let summary = str(diag["summary"]).isEmpty ? "正在确认网络状态" : str(diag["summary"])
+        let layer = str(diag["layer"])
+        let layerLabel: String = {
+            switch layer {
+            case "link": return "链路层"
+            case "network": return "网络层"
+            case "portal": return "门户层"
+            case "auth": return "认证层"
+            case "arbitration": return "设备仲裁"
+            default: return "探测中"
+            }
+        }()
+        let pausedUntil = intValue(snapshot["paused_until"])
+        let yieldLeft = intValue(snapshot["yield_remaining_sec"])
+        let guardId = str(snapshot["guard_id"])
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "stethoscope")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(HIG.teal)
+                Text("连接医生")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(HIG.label)
+                Spacer(minLength: 6)
+                Text(layerLabel)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(HIG.teal)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(HIG.teal.opacity(0.12))
+                    .clipShape(Capsule())
+            }
+            Text(summary)
+                .font(.system(size: 13.5))
+                .foregroundColor(HIG.label)
+                .fixedSize(horizontal: false, vertical: true)
+            if pausedUntil > 0 {
+                Text("自动守护已暂停，可在下方恢复；网络可用性探测与保活仍持续监测。")
+                    .font(.system(size: 12))
+                    .foregroundColor(HIG.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if yieldLeft > 0 {
+                Text("检测到同账号其他设备在线，已主动让出约 \(max(1, yieldLeft / 60)) 分钟。")
+                    .font(.system(size: 12))
+                    .foregroundColor(HIG.gray)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                doctorButton("重新检测", icon: "arrow.clockwise", prominent: false) {
+                    probe()
+                }
+                doctorButton("立即重连", icon: "bolt.fill", prominent: true) {
+                    probe(reconnect: true)
+                }
+            }
+            HStack(spacing: 8) {
+                if pausedUntil > 0 {
+                    doctorButton("恢复自动守护", icon: "play.fill", prominent: true) {
+                        pauseGuard("resume")
+                    }
+                } else {
+                    doctorButton("暂停 1 小时", icon: "pause.fill", prominent: false) {
+                        pauseGuard("hour")
+                    }
+                    doctorButton("到明天", icon: "moon.fill", prominent: false) {
+                        pauseGuard("tomorrow")
+                    }
+                }
+            }
+            if !guardId.isEmpty {
+                Text("本机 Guard ID：\(guardId)")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundColor(HIG.tertiary)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cgCard()
+    }
+
+    private func doctorButton(_ title: String, icon: String, prominent: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon).font(.system(size: 11, weight: .semibold))
+                Text(title).font(.system(size: 12.5, weight: .semibold))
+            }
+            .foregroundColor(prominent ? HIG.onAction : HIG.label)
+            .frame(maxWidth: .infinity)
+            .frame(height: 36)
+            .background(prominent ? HIG.action : HIG.card)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(prominent ? Color.clear : HIG.cardBorder, lineWidth: 0.75)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func pauseGuard(_ mode: String) {
+        runInBackground {
+            let resp = Core.shared.call("pause_auto", ["mode": mode])
+            DispatchQueue.main.async {
+                if resp["ok"] as? Bool == true, let data = resp["data"] as? [String: Any] {
+                    applySnapshot(data, fillForm: false)
+                    showToast(mode == "resume" ? "已恢复自动守护" : "已暂停自动守护")
+                } else {
+                    showToast("操作失败，请稍后重试")
+                }
+            }
+        }
+    }
+
+    private var archiveSheet: some View {
+        NavigationView {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("档案包含学校、规则与账号凭据，使用口令派生密钥（PBKDF2）与 ChaCha20-Poly1305 加密；口令错误或被篡改时拒绝导入。请勿把口令与档案放在同一处。")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(HIG.secondary)
+                        .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    SecureField("档案口令（至少 6 位）", text: $archivePassphrase)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .padding(12)
+                        .background(HIG.card)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    ZStack(alignment: .topLeading) {
+                        if archiveText.isEmpty {
+                            Text("campusguard://archive?d=... 或粘贴二维码文本")
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundColor(HIG.tertiary)
+                                .padding(.horizontal, 12)
+                                .padding(.top, 12)
+                        }
+                        TextEditor(text: $archiveText)
+                            .font(.system(size: 12, design: .monospaced))
+                            .frame(minHeight: 150)
+                            .padding(4)
+                            .background(HIG.card)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    if !archiveMessage.isEmpty {
+                        Text(archiveMessage)
+                            .font(.system(size: 12.5))
+                            .foregroundColor(HIG.label)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Button(action: { exportArchive() }) {
+                        Text(archiveBusy ? "正在处理…" : "导出加密档案（生成二维码文本）")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(HIG.onAction)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 46)
+                            .background(HIG.action)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(archiveBusy)
+                    Button(action: { importArchive() }) {
+                        Text("从上方文本导入档案")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(HIG.label)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 46)
+                            .background(HIG.card)
+                            .clipShape(Capsule())
+                            .overlay(Capsule().stroke(HIG.cardBorder, lineWidth: 0.75))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(archiveBusy)
+                }
+                .padding(16)
+            }
+            .background(HIG.bg.ignoresSafeArea())
+            .navigationTitle("加密档案迁移")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { activeSheet = nil }
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    private func exportArchive() {
+        let pass = archivePassphrase
+        if pass.count < 6 { archiveMessage = "口令至少需要 6 位字符"; return }
+        archiveBusy = true
+        archiveMessage = ""
+        runInBackground {
+            let resp = Core.shared.call("export_archive", ["passphrase": pass])
+            DispatchQueue.main.async {
+                archiveBusy = false
+                if resp["ok"] as? Bool == true, let data = resp["data"] as? [String: Any] {
+                    let payload = str(data["qr_payload"])
+                    archiveText = payload
+                    UIPasteboard.general.string = payload
+                    archiveMessage = "已生成加密档案并复制到剪贴板（\(intValue(data["bytes"])) 字节）。可在另一台设备粘贴导入，或生成二维码。"
+                } else {
+                    archiveMessage = str(resp["error"]).isEmpty ? "导出失败" : str(resp["error"])
+                }
+            }
+        }
+    }
+
+    private func importArchive() {
+        let pass = archivePassphrase
+        let text = archiveText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if pass.count < 6 { archiveMessage = "口令至少需要 6 位字符"; return }
+        if text.isEmpty { archiveMessage = "请先粘贴档案二维码文本"; return }
+        archiveBusy = true
+        archiveMessage = ""
+        runInBackground {
+            let resp = Core.shared.call("import_archive", ["passphrase": pass, "text": text])
+            DispatchQueue.main.async {
+                archiveBusy = false
+                if resp["ok"] as? Bool == true, let data = resp["data"] as? [String: Any] {
+                    applySnapshot(data, fillForm: true)
+                    archiveMessage = "导入成功，已保存加密后的配置并刷新状态。"
+                    showToast("加密档案已导入")
+                } else {
+                    let err = str(resp["error"])
+                    archiveMessage = err.isEmpty ? "导入失败：口令错误或档案已损坏" : err
+                }
+            }
+        }
+    }
 
     private var importCookieSheet: some View {
         NavigationView {
@@ -3291,6 +3546,20 @@ struct ContentView: View {
             "ifindex": bound ? UInt32(wifiIf.index) : 0
         ]
         _ = Core.shared.call("set_network", payload)
+        // 系统网络路径变化（连上/断开 Wi‑Fi、拿到新 IPv4、VPN 切换）后立即补探，而不是等下一个周期。
+        let key = "\(wifi)-\(bound ? wifiIf.index : 0)-\(localIp)"
+        DispatchQueue.main.async {
+            let changed = !self.lastPathKey.isEmpty && self.lastPathKey != key
+            self.lastPathKey = key
+            if changed && self.didBootstrap && self.guardEnabled && self.scenePhase == .active {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    if self.guardEnabled && self.scenePhase == .active && !self.busy {
+                        self.lastAutoProbeAt = Date()
+                        self.probe(silent: true, afterWake: true)
+                    }
+                }
+            }
+        }
     }
 
     private func startNetworkMonitor() {
@@ -3306,10 +3575,13 @@ struct ContentView: View {
 
     private func autoProbeTick() {
         guard scenePhase == .active, didBootstrap, !busy, guardEnabled else { return }
+        let due = probeIntervalSec
+        guard Date().timeIntervalSince(lastAutoProbeAt) >= Double(due) else { return }
+        lastAutoProbeAt = Date()
         tickCount += 1
         probe(silent: true)
-        // 设备列表不需要 30 秒拉一次：设备页每 60 秒刷新，其他页面每 5 分钟低频刷新，减少移动端流量与耗电。
-        let deviceEvery = selectedTab == .devices ? 4 : 20
+        // 设备列表不需要每轮都拉：设备页约每 2 分钟刷新，其他页面约每 10 分钟低频刷新，减少移动端流量与耗电。
+        let deviceEvery = selectedTab == .devices ? 8 : 40
         if tickCount % deviceEvery == 0 {
             loadDevices(announce: false)
         }

@@ -66,7 +66,7 @@ pub fn capabilities(platform: Platform) -> PlatformCapabilities {
             wifi_control: true,
             self_update: true,
             unrestricted_background: true,
-            network_events: "polling+wake",
+            network_events: "os-event+polling+wake",
             credential_vault: "macos-keychain",
             distribution: "zip-app-bundle",
         },
@@ -76,7 +76,7 @@ pub fn capabilities(platform: Platform) -> PlatformCapabilities {
             wifi_control: true,
             self_update: false,
             unrestricted_background: false,
-            network_events: "polling+wake",
+            network_events: "os-event+polling+wake",
             credential_vault: "android-keystore-aes-gcm",
             distribution: "apk-sideload",
         },
@@ -86,7 +86,7 @@ pub fn capabilities(platform: Platform) -> PlatformCapabilities {
             wifi_control: false,
             self_update: false,
             unrestricted_background: false,
-            network_events: "polling+wake",
+            network_events: "os-event+polling+wake",
             credential_vault: "ios-keychain",
             distribution: "ipa-sideload-or-testflight",
         },
@@ -127,5 +127,16 @@ mod tests {
         assert!(!ios.wifi_control, "iOS 不允许应用直接重连 Wi-Fi");
         assert!(ios.credential_vault.contains("keychain"));
         assert!(capabilities(Platform::Windows).self_update);
+    }
+
+    #[test]
+    fn all_supported_platforms_listen_to_os_network_events() {
+        for p in [Platform::Windows, Platform::MacOS, Platform::Android, Platform::Ios] {
+            assert!(
+                capabilities(p).network_events.contains("os-event"),
+                "{:?} 应声明系统网络事件监听",
+                p
+            );
+        }
     }
 }

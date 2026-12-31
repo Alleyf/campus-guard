@@ -1,9 +1,11 @@
 //! 操作系统网络变化事件监听（Epic E2）。
 //!
 //! 目前实现：
-//! - Windows: `NotifyIpInterfaceChange` 订阅 IP 接口变化（网卡启用/禁用、地址变化、链路变化），
-//!   事件到达后在系统回调线程中触发一次唤醒，由后台守护线程立即复检网络状态。
-//! - 其他平台：保留轮询 + 系统唤醒兜底，能力矩阵中如实标注为 `polling+wake`。
+//! - Windows: `NotifyIpInterfaceChange` 订阅 IP 接口变化（网卡启用/禁用、地址变化、链路变化）。
+//! - macOS: Network.framework `nw_path_monitor` 订阅默认路径变化（Wi-Fi/有线切换、断网、恢复）。
+//! - Android: 宿主 `ConnectivityManager.registerDefaultNetworkCallback` 触发立即补探。
+//! - iOS: 宿主 `NWPathMonitor` 在路径变化时立即补探，并把物理 Wi-Fi 接口信息同步给核心。
+//! 事件只做轻量唤醒，由后台守护线程（桌面）或核心探测（移动）复检，轮询与系统唤醒仍作为兜底。
 
 #[cfg(windows)]
 pub fn start<F>(on_change: F)
@@ -48,7 +50,49 @@ where
     let _ = handle;
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn start<F>(on_change: F)
+where
+    F: Fn() + Send + Sync + 'static,
+{
+    use block2::RcBlock;
+    use std::ffi::c_void;
+    use std::mem::ManuallyDrop;
+    use std::sync::Arc;
+
+    #[link(name = "Network", kind = "framework")]
+    extern "C" {
+        fn nw_path_monitor_create() -> *mut c_void;
+        fn nw_path_monitor_set_update_handler(monitor: *mut c_void, handler: *mut c_void);
+        fn nw_path_monitor_set_queue(monitor: *mut c_void, queue: *mut c_void);
+        fn nw_path_monitor_start(monitor: *mut c_void);
+    }
+    extern "C" {
+        fn dispatch_get_global_queue(identifier: isize, flags: u64) -> *mut c_void;
+    }
+
+    let cb: Arc<dyn Fn() + Send + Sync> = Arc::new(on_change);
+    let block = RcBlock::new(move |_path: *mut c_void| {
+        // 回调在 Network.framework 的队列上执行，只做轻量 send，不做阻塞 IO。
+        cb();
+    });
+    unsafe {
+        let monitor = nw_path_monitor_create();
+        if monitor.is_null() {
+            return;
+        }
+        let raw_block = &*block as *const _ as *mut c_void;
+        nw_path_monitor_set_update_handler(monitor, raw_block);
+        let queue = dispatch_get_global_queue(0, 0);
+        nw_path_monitor_set_queue(monitor, queue);
+        nw_path_monitor_start(monitor);
+        // monitor 与 handler block 需要与进程同生命周期：显式泄漏引用，由操作系统在退出时回收。
+        let _ = ManuallyDrop::new(block);
+        // monitor 为不透明指针（Copy），离开作用域不会释放，保持到进程结束。
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn start<F>(_on_change: F)
 where
     F: Fn() + Send + Sync + 'static,
