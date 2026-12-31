@@ -5146,6 +5146,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             || a.starts_with("--select-school=")
             || a.starts_with("--school-validate=") || a == "--school-test"
             || a.starts_with("--school-compile=")
+            || a == "--platform-json"
+            || a.starts_with("--export-archive=") || a.starts_with("--import-archive=")
     }) {
         attach_console_for_cli();
     }
@@ -5185,6 +5187,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if !errs.is_empty() {
             eprintln!("提示：草案仍需人工补全字段：{}", errs.join("；"));
         }
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--platform-json") {
+        println!("{}", serde_json::to_string_pretty(&campus_core::platform::current())?);
+        return Ok(());
+    }
+    if let Some(path) = arg_value(&args, "--export-archive=") {
+        let pass = std::env::var("CG_ARCHIVE_PASSPHRASE")
+            .map_err(|_| "请先通过环境变量 CG_ARCHIVE_PASSPHRASE 提供档案口令（至少 6 位）")?;
+        let bytes = campus_core::archive::export_bytes(&cfg, &pass).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+        std::fs::write(&path, &bytes)?;
+        println!("已导出加密档案：{path}（{} 字节，使用 ChaCha20-Poly1305 + PBKDF2 加密）", bytes.len());
+        return Ok(());
+    }
+    if let Some(path) = arg_value(&args, "--import-archive=") {
+        let pass = std::env::var("CG_ARCHIVE_PASSPHRASE")
+            .map_err(|_| "请先通过环境变量 CG_ARCHIVE_PASSPHRASE 提供档案口令")?;
+        let raw = std::fs::read(&path)?;
+        let mut imported = campus_core::archive::import_any(&raw, &pass)
+            .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+        imported = clamp(imported);
+        imported.save()?;
+        println!("已导入加密档案并保存配置：学校={} 账号={}", imported.school_id, if imported.username.is_empty() { "未设置" } else { "已设置" });
         return Ok(());
     }
 
