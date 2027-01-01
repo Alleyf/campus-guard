@@ -200,6 +200,10 @@ jobs:
           )"
           echo "Using simulator UDID=$UDID"
           xcrun simctl shutdown "$UDID" 2>/dev/null || true
+          # Cold-boot the simulator here without Appium's 240s cap; slow Intel runners
+          # can take longer on first boot and would otherwise make the smoke flaky.
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
           APP="$PWD/mobile/ios/build/sim/Build/Products/Debug-iphonesimulator/CampusGuard.app"
           python3 - "$UDID" "$APP" <<'PY'
           import pathlib, sys
