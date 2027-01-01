@@ -7,11 +7,15 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ServiceInfo;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.Process;
 import android.util.Log;
 
@@ -30,7 +34,11 @@ public class GuardService extends Service {
     private static final int RESULT_NOTIFY_ID = 1002;
     private static final long TICK_INTERVAL_MS = 15_000L;
     public static final String ACTION_WAKE = "com.campusguard.mobile.WAKE_PROBE";
+    private static final String PREFS = "campusguard";
+    private static final String KEY_GUARD_DESIRED = "campusguard.guard_desired";
+    private static final long WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 1000L;
     private static long lastWakeProbeMs = 0L;
+    private static volatile boolean running = false;
 
     private HandlerThread workerThread;
     private Handler worker;
@@ -41,10 +49,36 @@ public class GuardService extends Service {
     private long lastHeals = -1L;
     private String lastStatus = "";
     private Runnable tick;
+    private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
+
+    /** 用户是否期望后台守护常驻。手动停止后置 false，重启/重开 App 不强制拉起。 */
+    public static boolean isDesired(Context ctx) {
+        try {
+            SharedPreferences sp = ctx.getApplicationContext()
+                    .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            return sp.getBoolean(KEY_GUARD_DESIRED, true);
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    public static void setDesired(Context ctx, boolean desired) {
+        try {
+            ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .edit().putBoolean(KEY_GUARD_DESIRED, desired).apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    public static boolean isRunning() {
+        return running;
+    }
 
     /** 返回是否成功发起启动；系统前台服务限制等异常由调用方友好提示，不冒泡到界面导致闪退 */
     public static boolean start(Context ctx) {
         try {
+            setDesired(ctx, true);
             Intent i = new Intent(ctx, GuardService.class);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 ctx.startForegroundService(i);
@@ -58,7 +92,9 @@ public class GuardService extends Service {
         }
     }
 
+    /** 手动停止：同时记录用户意图，避免下次亮屏/重开 App 自动拉起。 */
     public static void stop(Context ctx) {
+        setDesired(ctx, false);
         try {
             ctx.stopService(new Intent(ctx, GuardService.class));
         } catch (Exception e) {
@@ -68,6 +104,7 @@ public class GuardService extends Service {
 
     /** 休眠唤醒即时补探：30 秒内去重，探测在独立线程执行 */
     public static void wakeProbe(Context ctx) {
+        if (!isDesired(ctx)) return;
         long now = System.currentTimeMillis();
         if (now - lastWakeProbeMs < 30_000L) return;
         lastWakeProbeMs = now;
@@ -88,13 +125,16 @@ public class GuardService extends Service {
     public void onCreate() {
         super.onCreate();
         stopped = false;
+        running = true;
         try {
             createChannels();
-            startForeground(NOTIFY_ID, buildNotification(
-                    "CampusGuard · 后台守护", "正在读取守护配置", false));
+            startForegroundCompat(buildNotification(
+                    "CampusGuard · 锁屏守护", "正在读取守护配置", false));
         } catch (Exception e) {
             Log.w(TAG, "startForeground failed", e);
         }
+        // 前台服务只保证进程优先级；锁屏后 CPU/Wi‑Fi 休眠仍需显式持锁，才能真正按周期探测与保活。
+        acquireLocks();
         workerThread = new HandlerThread("campus-guard-worker", Process.THREAD_PRIORITY_BACKGROUND);
         workerThread.start();
         worker = new Handler(workerThread.getLooper());
@@ -103,6 +143,7 @@ public class GuardService extends Service {
             public void run() {
                 if (stopped) return;
                 try {
+                    acquireLocks();
                     if (!initialized) {
                         Core.init(GuardService.this);
                         initialized = true;
@@ -169,7 +210,7 @@ public class GuardService extends Service {
                     main.post(() -> {
                         if (stopped) return;
                         try {
-                            startForeground(NOTIFY_ID, buildNotification(title, text, false));
+                            startForegroundCompat(buildNotification(title, text, false));
                             NotificationManager nm = getSystemService(NotificationManager.class);
                             if (nm != null) {
                                 if (!resultNotify) {
@@ -191,6 +232,63 @@ public class GuardService extends Service {
         };
         worker.post(this::postWakeProbe);
         worker.postDelayed(tick, 1_000L);
+    }
+
+    private void startForegroundCompat(Notification notification) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(NOTIFY_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        } else {
+            startForeground(NOTIFY_ID, notification);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void acquireLocks() {
+        try {
+            if (wakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                if (pm != null) {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,
+                            "CampusGuard:GuardWakeLock");
+                    wakeLock.setReferenceCounted(false);
+                }
+            }
+            if (wakeLock != null) {
+                // 每次 tick 续期；若进程/线程意外卡死，最多 10 分钟后自动释放，避免异常耗电。
+                wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "acquire wake lock failed", t);
+        }
+        try {
+            if (wifiLock == null) {
+                WifiManager wm = (WifiManager) getApplicationContext()
+                        .getSystemService(Context.WIFI_SERVICE);
+                if (wm != null) {
+                    wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL,
+                            "CampusGuard:GuardWifiLock");
+                    wifiLock.setReferenceCounted(false);
+                }
+            }
+            if (wifiLock != null && !wifiLock.isHeld()) {
+                wifiLock.acquire();
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "acquire wifi lock failed", t);
+        }
+    }
+
+    private void releaseLocks() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        } catch (Throwable ignored) {
+        }
+        wakeLock = null;
+        try {
+            if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
+        } catch (Throwable ignored) {
+        }
+        wifiLock = null;
     }
 
     private void postWakeProbe() {
@@ -251,10 +349,37 @@ public class GuardService extends Service {
     }
 
     @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        // 用户从最近任务划掉 App 时，只要仍期望守护就立即拉回服务（START_STICKY 的补充）。
+        if (isDesired(this)) {
+            try {
+                Intent i = new Intent(this, GuardService.class);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(i);
+                } else {
+                    startService(i);
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "restart after task removed failed", e);
+            }
+        }
+        super.onTaskRemoved(rootIntent);
+    }
+
+    @Override
+    public void onTimeout(int startId, int fgsType) {
+        // Android 15+ 前台服务超时兜底：主动停止，避免系统 ANR；specialUse 类型通常不会触发。
+        Log.w(TAG, "foreground service timeout, fgsType=" + fgsType);
+        stopSelf();
+    }
+
+    @Override
     public void onDestroy() {
         stopped = true;
+        running = false;
         if (worker != null && tick != null) worker.removeCallbacks(tick);
         if (workerThread != null) workerThread.quitSafely();
+        releaseLocks();
         super.onDestroy();
     }
 

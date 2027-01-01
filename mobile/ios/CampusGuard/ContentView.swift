@@ -1769,11 +1769,11 @@ struct ContentView: View {
                 Circle()
                     .fill(HIG.green)
                     .frame(width: 8, height: 8)
-                Text("后台守护任务已注册 · 约每 15 分钟一次")
+                Text("后台守护任务已注册 · 锁屏由系统机会调度")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundColor(HIG.label)
             }
-            Text("iOS 通过 BGTaskScheduler 在后台周期性探测与续认证；受系统调度策略影响，建议将本应用加入快捷指令自动化以获得更高稳定性。")
+            Text("iOS 通过 BGAppRefresh 与 BGProcessing 在后台尽可能探测与续认证，切后台/锁屏瞬间也会立即补探一次；但锁屏后 App 会被系统挂起，无法像桌面端一样保证无限期连续运行，建议配合快捷指令自动化提高稳定性。")
                 .font(.system(size: 13))
                 .foregroundColor(HIG.secondary)
                 .lineSpacing(2)

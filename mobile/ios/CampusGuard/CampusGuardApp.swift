@@ -2,8 +2,10 @@ import SwiftUI
 import BackgroundTasks
 import Security
 import Foundation
+import UIKit
 
 private let bgTaskId = "com.campusguard.mobile.refresh"
+private let bgProcessingTaskId = "com.campusguard.mobile.processing"
 
 @main
 struct CampusGuardApp: App {
@@ -15,7 +17,10 @@ struct CampusGuardApp: App {
         }
         .onChange(of: scenePhase) { phase in
             if phase == .background {
+                // 进入后台/锁屏前：提交两种后台任务，并争取系统给的几十秒后台收尾时间立刻完成一次探测/续认证。
                 scheduleBackgroundRefresh()
+                scheduleBackgroundProcessing()
+                beginBackgroundGraceProbe()
             }
         }
     }
@@ -30,6 +35,9 @@ struct CampusGuardApp: App {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: bgTaskId, using: nil) { task in
             handleBackgroundRefresh(task as? BGAppRefreshTask)
         }
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: bgProcessingTaskId, using: nil) { task in
+            handleBackgroundProcessing(task as? BGProcessingTask)
+        }
     }
 
     private func scheduleBackgroundRefresh() {
@@ -38,12 +46,56 @@ struct CampusGuardApp: App {
         do {
             try BGTaskScheduler.shared.submit(req)
         } catch {
-            print("后台任务提交失败: \(error)")
+            print("后台刷新任务提交失败: \(error)")
+        }
+    }
+
+    private func scheduleBackgroundProcessing() {
+        let req = BGProcessingTaskRequest(identifier: bgProcessingTaskId)
+        req.requiresNetworkConnectivity = true
+        req.requiresExternalPower = false
+        req.earliestBeginDate = Date(timeIntervalSinceNow: 5 * 60)
+        do {
+            try BGTaskScheduler.shared.submit(req)
+        } catch {
+            print("后台处理任务提交失败: \(error)")
+        }
+    }
+
+    /// 锁屏/切后台瞬间利用系统短暂的后台执行窗口补一次探测，避免等到下一次机会调度。
+    private func beginBackgroundGraceProbe() {
+        var bgTask: UIBackgroundTaskIdentifier = .invalid
+        bgTask = UIApplication.shared.beginBackgroundTask(withName: "CampusGuardGuardProbe") {
+            if bgTask != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTask)
+                bgTask = .invalid
+            }
+        }
+        guard bgTask != .invalid else { return }
+        DispatchQueue.global(qos: .utility).async {
+            _ = Core.shared.call("auto_probe")
+            DispatchQueue.main.async {
+                if bgTask != .invalid {
+                    UIApplication.shared.endBackgroundTask(bgTask)
+                    bgTask = .invalid
+                }
+            }
         }
     }
 
     private func handleBackgroundRefresh(_ task: BGAppRefreshTask?) {
         scheduleBackgroundRefresh()
+        scheduleBackgroundProcessing()
+        runBackgroundProbe(task)
+    }
+
+    private func handleBackgroundProcessing(_ task: BGProcessingTask?) {
+        scheduleBackgroundRefresh()
+        scheduleBackgroundProcessing()
+        runBackgroundProbe(task)
+    }
+
+    private func runBackgroundProbe(_ task: BGTask?) {
         // BGTask 的 setTaskCompleted 只能调用一次；到期回调与正常完成可能竞争。
         let lock = NSLock()
         var completed = false

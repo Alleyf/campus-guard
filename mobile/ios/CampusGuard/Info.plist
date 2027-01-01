@@ -57,10 +57,12 @@
     <key>UIBackgroundModes</key>
     <array>
         <string>fetch</string>
+        <string>processing</string>
     </array>
     <key>BGTaskSchedulerPermittedIdentifiers</key>
     <array>
         <string>com.campusguard.mobile.refresh</string>
+        <string>com.campusguard.mobile.processing</string>
     </array>
     <key>ITSAppUsesNonExemptEncryption</key>
     <false/>

@@ -10,6 +10,7 @@ public class WakeReceiver extends BroadcastReceiver {
     public void onReceive(Context context, Intent intent) {
         String action = intent == null ? "" : intent.getAction();
         if (Intent.ACTION_SCREEN_ON.equals(action)
+                || Intent.ACTION_USER_PRESENT.equals(action)
                 || "android.os.action.DEVICE_IDLE_MODE_CHANGED".equals(action)) {
             GuardService.wakeProbe(context.getApplicationContext());
         }

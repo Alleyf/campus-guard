@@ -28,7 +28,9 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -93,6 +95,7 @@ public class MainActivity extends Activity {
 
     private static final String PREFS = "campusguard";
     private static final String KEY_LAST_DEVICE_SYNC = "campusguard.last_device_sync";
+    private static final String KEY_BATTERY_PROMPTED = "campusguard.battery_prompted";
     private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
     private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
 
@@ -2257,18 +2260,30 @@ public class MainActivity extends Activity {
         blp.topMargin = dp(14);
         contentHost.addView(filledButton("保存并登录", R.drawable.ic_lock, false, v -> login()), blp);
 
-        contentHost.addView(sectionTitle("后台守护", serviceRunning ? "运行中" : "已暂停"));
+        boolean batteryOk = isIgnoringBatteryOptimizations();
+        contentHost.addView(sectionTitle("后台守护", serviceRunning ? "锁屏守护中" : "已暂停"));
         LinearLayout svc = card(22, 0);
         svc.addView(actionRow(R.drawable.ic_power, C_PRIMARY,
                 serviceRunning ? "停止守护服务" : "启动守护服务",
-                "常驻运行，定时探测并自动恢复网络连接",
+                serviceRunning
+                        ? (batteryOk ? "前台服务 + CPU/Wi‑Fi 持锁，锁屏也持续探测与自愈"
+                                     : "已启动，但尚未放行电池优化；锁屏后可能被系统限制")
+                        : "一次开启长期守护，亮屏与锁屏均定时探测并自动重连",
                 statusPill(serviceRunning ? "运行中" : "已暂停",
                         serviceRunning ? C_SECONDARY_CONTAINER : C_SURFACE_CONTAINER,
                         serviceRunning ? C_ON_SECONDARY_CONTAINER : C_ON_SURFACE_VARIANT),
                 this::toggleService));
+        svc.addView(actionRow(R.drawable.ic_bolt, batteryOk ? C_PRIMARY : C_WARN,
+                batteryOk ? "电池优化：已放行" : "允许锁屏后台运行",
+                batteryOk ? "系统已允许忽略电池优化，锁屏探测不受限制"
+                          : "点击将本应用加入电池优化白名单；部分机型还需允许自启动",
+                statusPill(batteryOk ? "已放行" : "待设置",
+                        batteryOk ? C_SECONDARY_CONTAINER : C_SURFACE_CONTAINER,
+                        batteryOk ? C_ON_SECONDARY_CONTAINER : C_ON_SURFACE_VARIANT),
+                this::openBatteryOptimizationRequest));
         contentHost.addView(svc, new LinearLayout.LayoutParams(MATCH, WRAP));
 
-        TextView foot = hintText("账号与会话仅保存在本机，不会上传至任何服务器。");
+        TextView foot = hintText("账号与会话仅保存在本机，不会上传至任何服务器。锁屏持续守护需保持通知权限，并允许忽略电池优化（部分机型还需允许自启动）。");
         foot.setPadding(dp(8), dp(16), dp(8), dp(4));
         contentHost.addView(foot);
     }
@@ -2891,6 +2906,7 @@ public class MainActivity extends Activity {
     private void refresh() {
         runAsync(p -> Core.call("snapshot"), "{}", resp -> {
             if (resp.optBoolean("ok")) applySnapshot(resp.optJSONObject("data"));
+            ensureGuardAutoStart();
             renderAll();
             autoLoadDevicesIfNeeded();
         });
@@ -3055,6 +3071,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean queryServiceRunning() {
+        if (GuardService.isRunning()) return true;
         try {
             android.app.ActivityManager am =
                     (android.app.ActivityManager) getSystemService(android.content.Context.ACTIVITY_SERVICE);
@@ -3069,6 +3086,70 @@ public class MainActivity extends Activity {
         return false;
     }
 
+    private boolean isIgnoringBatteryOptimizations() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void openBatteryOptimizationRequest() {
+        if (isIgnoringBatteryOptimizations()) {
+            toast("系统已允许 CampusGuard 忽略电池优化");
+            renderAll();
+            return;
+        }
+        try {
+            Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            i.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                toast("请在电池优化列表中找到 CampusGuard 并设为「不优化」");
+            } catch (Exception ignored) {
+                toast("无法打开电池优化设置，请手动在系统设置中允许后台运行");
+            }
+        }
+    }
+
+    private void maybePromptBatteryExemption() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+        if (isIgnoringBatteryOptimizations()) return;
+        if (prefs().getBoolean(KEY_BATTERY_PROMPTED, false)) return;
+        prefs().edit().putBoolean(KEY_BATTERY_PROMPTED, true).apply();
+        if (isFinishing()) return;
+        new AlertDialog.Builder(this, R.style.CampusDialog)
+                .setTitle("开启锁屏持续守护")
+                .setMessage("为了锁屏后仍能持续探测并自动重连校园网，需要允许 CampusGuard 忽略电池优化。\n\n部分小米/华为/OPPO/vivo 等机型还需在系统设置中允许「自启动」和「后台运行」。")
+                .setNegativeButton("暂不", null)
+                .setPositiveButton("去设置", (d, w) -> openBatteryOptimizationRequest())
+                .show();
+    }
+
+    /** 打开 App 且守护开关开启时自动拉起前台守护服务；用户手动停止后不再强制拉起。 */
+    private void ensureGuardAutoStart() {
+        serviceRunning = queryServiceRunning();
+        if (!GuardService.isDesired(this)) return;
+        if (!guardEnabled()) return;
+        if (serviceRunning) return;
+        boolean started = GuardService.start(this);
+        if (started) {
+            serviceRunning = true;
+            maybePromptBatteryExemption();
+            overviewHandler.postDelayed(() -> {
+                boolean nowRunning = queryServiceRunning();
+                if (nowRunning != serviceRunning) {
+                    serviceRunning = nowRunning;
+                    renderAll();
+                }
+            }, 900L);
+        }
+    }
+
     private void toggleService() {
         serviceRunning = queryServiceRunning();
         if (serviceRunning) {
@@ -3077,8 +3158,20 @@ public class MainActivity extends Activity {
             toast("已停止后台守护");
         } else {
             boolean started = GuardService.start(this);
-            serviceRunning = started && queryServiceRunning();
-            toast(started ? "已启动后台守护" : "系统暂不允许启动后台服务，请检查自启动与通知权限");
+            serviceRunning = started;
+            if (started) {
+                maybePromptBatteryExemption();
+                overviewHandler.postDelayed(() -> {
+                    boolean nowRunning = queryServiceRunning();
+                    if (nowRunning != serviceRunning) {
+                        serviceRunning = nowRunning;
+                        renderAll();
+                    }
+                }, 900L);
+                toast("已启动后台守护，锁屏后仍会持续守护");
+            } else {
+                toast("系统暂不允许启动后台服务，请检查自启动与通知权限");
+            }
         }
         renderAll();
     }
