@@ -538,6 +538,27 @@ fn self_url_cooling() -> bool {
         .unwrap_or(false)
 }
 
+/// 门户/CAS 回调可能仍返回规范域名 `myself.hust.edu.cn:8080`；在 Windows 等公网 DNS
+/// 把该域名解析到不可达的 210.42.109.4 时，统一改写为当前已验证可达的 origin（如内网 IP:8080）。
+fn rewrite_self_service_origin(cfg: &Config, url: &str) -> String {
+    let u = url.trim();
+    let Some((_, rest)) = u.split_once("://") else { return u.to_string() };
+    let split = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = (&rest[..split], &rest[split..]);
+    let host = authority.rsplit_once(':').map(|(h, _)| h).unwrap_or(authority);
+    if !host.eq_ignore_ascii_case("myself.hust.edu.cn") {
+        return u.to_string();
+    }
+    let base = self_base(cfg);
+    if let Some((base_scheme, base_rest)) = base.split_once("://") {
+        let base_authority = base_rest.split(['/', '?', '#']).next().unwrap_or("");
+        if !base_authority.is_empty() && !base_authority.eq_ignore_ascii_case(authority) {
+            return format!("{base_scheme}://{base_authority}{tail}");
+        }
+    }
+    u.to_string()
+}
+
 /// 使用门户 `getOnlineUserInfo` 下发的 selfUrl 免密换取自助服务会话
 fn login_portal_sso(cfg: &Config) -> Result<String, String> {
     // 门户在会话刚建立时常先返回 result:"wait" 且不携带 selfUrl，需多次轻量重试
@@ -545,7 +566,8 @@ fn login_portal_sso(cfg: &Config) -> Result<String, String> {
     if acc.self_url.is_empty() {
         return Err("门户未下发自助服务单点登录地址".into());
     }
-    let resp = req(&acc.self_url, "GET", &[], &[])?;
+    let self_url = rewrite_self_service_origin(cfg, &acc.self_url);
+    let resp = req(&self_url, "GET", &[], &[])?;
     let body = decode_gbk(&resp.body);
     if body.contains("login_self_hk.jsf") && body.contains("self.location") {
         return Err("门户单点登录凭据已失效".into());
@@ -1276,12 +1298,15 @@ pub fn login_cas_with_code_and_pwd(
     // CAS 回调 sso.jsf 后才由自助服务系统下发最终 JSESSIONID。
     // 这里只带自助服务域的 Cookie：CAS 的 JSESSIONID / BIGipServerpool 属于 pass.hust.edu.cn，
     // 混发到 myself.hust.edu.cn:8080 会污染会话，导致「自助服务会话未登录或已过期」。
-    let sso_callback = join_url(&ch.cas_url, &resp.location);
+    let sso_callback = join_url(&ch.cas_url, &rewrite_self_service_origin(cfg, &resp.location));
     let mut ck = ch.sso_cookie.clone();
     if let Ok(r) = req(&sso_callback, "GET", &[], &[("Cookie", &ck)]) {
         ck = merge_cookie(&ck, &decode_cookie(&r));
         if !r.location.is_empty() {
-            let target = join_url(&sso_callback, &r.location);
+            let target = join_url(
+                &sso_callback,
+                &rewrite_self_service_origin(cfg, &r.location),
+            );
             if let Ok(r2) = req(&target, "GET", &[], &[("Cookie", &ck)]) {
                 ck = merge_cookie(&ck, &decode_cookie(&r2));
             }
@@ -1938,6 +1963,22 @@ pub fn online_account_from_selfservice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rewrite_self_service_origin_maps_unreachable_canonical_host_to_learned_ip() {
+        let mut cfg = Config::default();
+        cfg.self_service_url = "http://192.168.240.27:8080/selfservice/".into();
+        assert_eq!(
+            rewrite_self_service_origin(
+                &cfg,
+                "http://myself.hust.edu.cn:8080/selfservice/sso.jsf?ticket=ST-123"
+            ),
+            "http://192.168.240.27:8080/selfservice/sso.jsf?ticket=ST-123"
+        );
+        // 其他域名与已一致地址保持原样
+        let cas = "http://pass.hust.edu.cn/cas/login?service=x";
+        assert_eq!(rewrite_self_service_origin(&cfg, cas), cas);
+    }
 
     #[test]
     fn parse_live_device_html() {
