@@ -766,6 +766,27 @@ pub fn connect(ssid: &str) -> Result<String, String> {
     win::connect(ssid)
 }
 
+/// 桌面端校园网本地门控：只读本机 Wi-Fi/有线/IP 状态，不产生任何网络请求。
+/// 断网、未连接、家庭/公共 Wi-Fi 或非校园网有线时返回阻断原因。
+pub fn campus_block_reason(cfg: &campus_core::config::Config) -> Option<String> {
+    let st = status();
+    let eth = ethernet_status();
+    let ssid = st.connected_ssid.clone().unwrap_or_default();
+    let wifi_connected = if st.connected_ssid.is_some() {
+        Some(true)
+    } else {
+        None
+    };
+    let local = campus_core::net::detect_local_ipv4();
+    campus_core::net::campus_network_block_reason(
+        wifi_connected,
+        &ssid,
+        eth.connected,
+        cfg.wifi_ssid.trim(),
+        &local,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

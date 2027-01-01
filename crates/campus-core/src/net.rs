@@ -36,6 +36,105 @@ pub fn local_ip() -> String {
     LOCAL_IP.lock().map(|g| g.clone()).unwrap_or_default()
 }
 
+/// 通过 UDP 路由表探测当前默认出口的本机 IPv4（不发送任何网络报文）。
+/// 断网/无默认路由时返回空字符串，用于判断是否仍处于校园网 10.x 网段。
+pub fn detect_local_ipv4() -> String {
+    let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") else {
+        return String::new();
+    };
+    if sock.connect("8.8.8.8:80").is_err() {
+        return String::new();
+    }
+    match sock.local_addr() {
+        Ok(SocketAddr::V4(v4)) if !v4.ip().is_unspecified() => v4.ip().to_string(),
+        _ => String::new(),
+    }
+}
+
+/// 是否为校园网地址（HUST 校园网为 10.x 私网段；不发起任何网络请求）
+pub fn is_campus_ipv4(ip: &str) -> bool {
+    match ip.trim().parse::<std::net::Ipv4Addr>() {
+        Ok(v4) => v4.octets()[0] == 10,
+        Err(_) => false,
+    }
+}
+
+/// 系统无法读取 SSID 时的占位文案，不算“已知 SSID”
+fn ssid_is_known(ssid: &str) -> bool {
+    let s = ssid.trim();
+    if s.is_empty() {
+        return false;
+    }
+    let lower = s.to_lowercase();
+    if lower.contains("ssid需定位权限")
+        || lower == "<unknown ssid>"
+        || lower == "unknown ssid"
+        || lower == "unknown"
+        || lower == "0x"
+    {
+        return false;
+    }
+    true
+}
+
+/// 识别 SSID 是否可用于确认“当前在校园网”：
+/// - 用户在设置中指定了 wifi_ssid：必须与指定 SSID 完全一致；
+/// - 未指定：仅接受 HUST / 华中 / 校园 等明确的校园网标识（不再使用 campus / eduroam / wlan 等宽泛词）。
+pub fn ssid_is_campus(ssid: &str, expected_ssid: &str) -> bool {
+    let current = ssid.trim();
+    if current.is_empty() || !ssid_is_known(current) {
+        return false;
+    }
+    let expected = expected_ssid.trim();
+    if !expected.is_empty() {
+        return current.eq_ignore_ascii_case(expected);
+    }
+    let lower = current.to_lowercase();
+    lower.contains("hust") || current.contains("华中") || current.contains("校园")
+}
+
+/// 校园网本地门控：仅依据本机网卡/SSID/IP 判断，不发起任何网络请求。
+/// 断网、未连 Wi‑Fi、连接家庭/公共 Wi‑Fi、蜂窝网络或无法确认在校园网时均返回阻断原因；
+/// 只有明确处于校园网（校园 SSID 或 10.x 校园地址）才返回 None。
+pub fn campus_network_block_reason(
+    wifi_connected: Option<bool>,
+    ssid: &str,
+    ethernet_connected: bool,
+    expected_ssid: &str,
+    local_ipv4: &str,
+) -> Option<String> {
+    let current = ssid.trim();
+    let known_ssid = ssid_is_known(current);
+    let campus_ip = is_campus_ipv4(local_ipv4);
+    // 有线校园网（默认出口为 10.x）优先放行，即使同时连接了非校园 Wi-Fi
+    if ethernet_connected && campus_ip {
+        return None;
+    }
+    // 原生层明确报告未连接 Wi‑Fi（蜂窝/断网）：即使有残留 SSID/IP 也不放行
+    if wifi_connected == Some(false) {
+        if ethernet_connected {
+            return Some("当前有线网络不是校园网".into());
+        }
+        return Some("当前未连接校园网 Wi‑Fi".into());
+    }
+    if known_ssid {
+        if ssid_is_campus(current, expected_ssid) {
+            return None;
+        }
+        return Some(format!("当前 Wi‑Fi「{current}」不是校园网"));
+    }
+    if campus_ip {
+        return None;
+    }
+    if wifi_connected == Some(true) {
+        return Some("无法确认当前 Wi‑Fi 为校园网".into());
+    }
+    if ethernet_connected {
+        return Some("当前有线网络不是校园网".into());
+    }
+    Some("当前未检测到校园网连接".into())
+}
+
 /// 最近一次从门户拿到的 userIndex（登录响应 / 成功页跳转 / getOnlineUserInfo 返回）。
 /// 门户 getOnlineUserInfo 的 userIndex 形如 hex("<token>_<ip>_<账号>")，
 /// 带真实 userIndex 查询不依赖“按来源 IP 反查会话”，是已认证状态下取回会话的稳定通道。
@@ -793,13 +892,14 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-/// 一次轻量探测：返回 (状态, 门户 queryString, 描述)
+/// 一次轻量探测：返回 (状态, 门户 queryString, 描述)。
+/// 只访问外部连通性探测目标，绝不访问学校门户/自助服务接口：
+/// 因此断网或不在校园网时不会对门户产生任何请求。
 pub fn probe(cfg: &Config) -> (NetStatus, String, String) {
     let timeout = Duration::from_secs(cfg.timeout_sec);
     let marker = cfg.online_marker.trim().to_ascii_lowercase();
     let here = local_ip();
     let mut empty_portal_detail = String::new();
-    let mut tried_portal_index = false;
     for target in &cfg.check_targets {
         if let Ok(resp) = http_req_lenient(target, "GET", &[], &[], timeout, 4096) {
             let body_lower = String::from_utf8_lossy(&resp.body).to_ascii_lowercase();
@@ -816,29 +916,14 @@ pub fn probe(cfg: &Config) -> (NetStatus, String, String) {
                 || body_lower.contains("eportal")
                 || contains_bytes(&resp.body, "上网认证".as_bytes());
             if is_portal {
-                if q.is_empty() {
-                    // 某个探测目标可能只返回不带参数的拦截页；继续尝试其他目标
-                    if !tried_portal_index {
-                        tried_portal_index = true;
-                        let portal_index =
-                            format!("{}/index.jsp", cfg.portal_base.trim_end_matches('/'));
-                        if let Ok(r2) = http_req_lenient(&portal_index, "GET", &[], &[], timeout, 4096) {
-                            let mut q2 = query_from_text(&r2.location);
-                            if q2.is_empty() {
-                                q2 = query_from_text(&String::from_utf8_lossy(&r2.body));
-                            }
-                            if !q2.is_empty() && query_is_for_here(&q2, &here) {
-                                return (NetStatus::Portal, q2, "被认证门户拦截".into());
-                            }
-                        }
-                    }
-                    if empty_portal_detail.is_empty() {
-                        empty_portal_detail =
-                            "被认证门户拦截（未从响应中取得认证参数）".into();
-                    }
-                    continue;
+                if !q.is_empty() {
+                    return (NetStatus::Portal, q, "被认证门户拦截".into());
                 }
-                return (NetStatus::Portal, q, "被认证门户拦截".into());
+                if empty_portal_detail.is_empty() {
+                    empty_portal_detail =
+                        "被认证门户拦截（未从响应中取得认证参数）".into();
+                }
+                continue;
             }
             if resp.status == 200 {
                 let target_lower = target.to_ascii_lowercase();
@@ -851,7 +936,7 @@ pub fn probe(cfg: &Config) -> (NetStatus, String, String) {
         }
     }
     if !empty_portal_detail.is_empty() {
-        // 再试几个常见的 HTTP 强制门户探测地址，直到拿到带参数的跳转
+        // 再试几个常见的 HTTP 强制门户探测地址（均为外部公共地址，不触碰学校门户）
         for target in [
             "http://1.1.1.1/",
             "http://captive.apple.com/hotspot-detect.html",
@@ -870,25 +955,8 @@ pub fn probe(cfg: &Config) -> (NetStatus, String, String) {
         }
         return (NetStatus::Portal, String::new(), empty_portal_detail);
     }
-    // 外网不可达时，看门户本身是否可达
-    let base = cfg.portal_base.trim_end_matches('/');
-    let portal = format!("{base}/index.jsp");
-    if let Ok(resp) = http_req_lenient(&portal, "GET", &[], &[], timeout, 4096) {
-        let mut q = query_from_text(&resp.location);
-        if q.is_empty() {
-            q = query_from_text(&String::from_utf8_lossy(&resp.body));
-        }
-        if !q.is_empty() && !query_is_for_here(&q, &here) {
-            q.clear();
-        }
-        let detail = if q.is_empty() {
-            "外网不通但门户可达（未从响应中取得认证参数）"
-        } else {
-            "外网不通但门户可达"
-        };
-        return (NetStatus::Portal, q, detail.into());
-    }
-    (NetStatus::LinkDown, String::new(), "链路/DNS 暂不可达".into())
+    // 外网目标全部失败时直接判定链路不可达；不再兜底请求学校门户 index.jsp。
+    (NetStatus::LinkDown, String::new(), "链路不可达（仅外部探测失败，未访问学校门户）".into())
 }
 
 /// 会话状态与网络出口状态分离：online 只代表外网可达，不代表本机已认证/已拿到用户信息
@@ -2025,6 +2093,47 @@ pub fn keepalive(cfg: &Config) -> Result<(String, AccountInfo), String> {
 mod tests {
     use super::*;
     use std::net::Ipv4Addr;
+
+    #[test]
+    fn campus_gate_blocks_off_campus_and_disconnected_networks() {
+        // 未连接任何网络 / Wi‑Fi 关闭 / 蜂窝：一律阻断
+        assert!(campus_network_block_reason(None, "", false, "", "").is_some());
+        assert!(campus_network_block_reason(Some(false), "", false, "", "").is_some());
+        assert!(campus_network_block_reason(Some(false), "HUST-WLAN", false, "", "10.1.2.3").is_some());
+        // 明确的校园 SSID：放行
+        assert!(campus_network_block_reason(Some(true), "HUST-WLAN", false, "", "").is_none());
+        assert!(campus_network_block_reason(Some(true), "HUST_WIRELESS_2.4G", false, "", "").is_none());
+        // 明确的非校园 SSID：即使拿到 10.x 地址也阻断（家庭路由常见 10.x）
+        assert!(campus_network_block_reason(Some(true), "HomeWiFi", false, "", "10.1.2.3").is_some());
+        // 宽泛词 campus / eduroam 不再单独作为校园网证明
+        assert!(campus_network_block_reason(Some(true), "Campus-5G", false, "", "").is_some());
+        assert!(campus_network_block_reason(Some(true), "eduroam", false, "", "").is_some());
+        // 用户指定 SSID 时必须完全一致
+        assert!(campus_network_block_reason(Some(true), "HUST-WLAN", false, "HUST-WIRELESS", "").is_some());
+        assert!(campus_network_block_reason(Some(true), "HUST-WLAN", false, "hust-wlan", "").is_none());
+        // SSID 无法读取（无定位权限/占位符）：仅 10.x 校园地址可放行
+        assert!(campus_network_block_reason(Some(true), "（SSID需定位权限）", false, "", "10.9.8.7").is_none());
+        assert!(campus_network_block_reason(Some(true), "（SSID需定位权限）", false, "", "192.168.1.9").is_some());
+        assert!(campus_network_block_reason(Some(true), "<unknown ssid>", false, "", "172.20.10.3").is_some());
+        // 桌面有线：10.x 校园网放行，非 10.x / 无 IP 阻断
+        assert!(campus_network_block_reason(None, "", true, "", "10.5.6.7").is_none());
+        assert!(campus_network_block_reason(None, "", true, "", "192.168.0.5").is_some());
+        assert!(campus_network_block_reason(None, "", true, "", "").is_some());
+        assert!(campus_network_block_reason(None, "", false, "", "10.5.6.7").is_none());
+        // 有线 10.x 优先于同时连接的非校园 Wi‑Fi
+        assert!(campus_network_block_reason(Some(true), "HomeWiFi", true, "", "10.5.6.7").is_none());
+        assert!(campus_network_block_reason(Some(true), "HomeWiFi", true, "", "192.168.0.5").is_some());
+    }
+
+    #[test]
+    fn campus_ipv4_helper_only_accepts_10_slash_8() {
+        assert!(is_campus_ipv4("10.0.0.1"));
+        assert!(is_campus_ipv4("10.255.255.254"));
+        assert!(!is_campus_ipv4("192.168.1.1"));
+        assert!(!is_campus_ipv4("172.18.18.61"));
+        assert!(!is_campus_ipv4(""));
+        assert!(!is_campus_ipv4("not-an-ip"));
+    }
 
     #[test]
     fn rsa_matches_portal_js() {

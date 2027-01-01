@@ -4,7 +4,7 @@
 用法：
   python packaging/release_manifest.py keygen
   python packaging/release_manifest.py sign --key-hex <64位hex私钥种子> \
-      --version 1.9.6 --tag v1.9.6 --assets-dir release-assets --output release.json
+      --version 1.9.7 --tag v1.9.7 --assets-dir release-assets --output release.json
 
 签名载荷必须与 crates/campus-core/src/update.rs 的 canonical_payload_bytes 保持一致：
   {"schema":1,"version":"...","tag":"...","assets":[{"name":"...","size":123,"sha256":"..."}]}

@@ -5,7 +5,7 @@
 <h1 align="center">CampusGuard</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.9.6-0D7E74?style=flat-square" alt="version">
+  <img src="https://img.shields.io/badge/version-v1.9.7-0D7E74?style=flat-square" alt="version">
   <img src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20macOS%20%C2%B7%20Android%20%C2%B7%20iOS-0A4E4B?style=flat-square" alt="platforms">
   <img src="https://img.shields.io/badge/core-Rust%20%2B%20single%20source-dea584?style=flat-square" alt="rust">
   <img src="https://img.shields.io/badge/privacy-local%20only-4FE0BD?style=flat-square" alt="privacy">
@@ -145,7 +145,7 @@
 ### 安静守护，全链路自愈
 - **会话自愈**：门户会话失活或被挤掉时按门户协议自动认证；后台 15s 在线 / 5s 离线探测，动态倒计时清楚显示下次动作。
 - **链路自愈**：Windows 通过 WLAN API、macOS 通过系统 `networksetup` 自动重连已保存的校园 Wi‑Fi（无需管理员权限），桌面端同时识别有线以太网；移动端绑定物理 Wi‑Fi 网卡并绕过 VPN 劫持，避免 Clash 等代理把认证请求带偏。
-- **防封友好**：30s 认证冷却、300s 滑动窗口最多 6 次认证、指数退避、随机抖动与连续失败熔断；认证失败自动冷却，不反复撞门户。
+- **防封友好**：30s 认证冷却、300s 滑动窗口最多 6 次认证、指数退避、随机抖动与连续失败熔断；认证失败自动冷却，不反复撞门户。**断网、未连接校园网、连接家庭/公共 Wi‑Fi 或蜂窝网络时，本地门控会阻止访问学校门户与自助服务接口，外网探测也不再兜底请求门户**，只有明确处于校园网（校园 Wi‑Fi SSID 或 10.x 校园网地址）才允许访问门户。
 
 ### 设备尽在掌握
 - **免登录先看清单**：门户随会话下发的在线会话与无感认证设备可直接展示，并按本机 IP 标出「本机」。
@@ -200,6 +200,7 @@ Windows 双击 `campus_guard.exe` 不会挂起终端（GUI 子系统）；配置
 
 | 能力 | Windows 桌面 | macOS 桌面 | Android | iOS |
 |---|:---:|:---:|:---:|:---:|
+| 本地校园网门控（断网/非校园网禁止访问门户） | ✓ | ✓ | ✓ | ✓ |
 | 外网探测 / 门户登录 / 手动刷新（不自动保活） | ✓ | ✓ | ✓ | ✓ |
 | Wi‑Fi 链路自动重连 | ✓（WLAN API） | ✓（networksetup） | 前台服务 + 系统设置联动 | 系统 Wi‑Fi 绑定与直连 DNS |
 | 有线以太网识别 | ✓ | ✓ | —（仅 Wi‑Fi） | —（仅 Wi‑Fi） |
@@ -235,10 +236,10 @@ Windows 双击 `campus_guard.exe` 不会挂起终端（GUI 子系统）；配置
 
 CampusGuard 把「探测、判定、自愈、验证」做成一条运行在本机的闭环：
 
-1. **周期探测**：在线时每 15 秒探测外网连通性，离线时每 5 秒探测；不再自动做门户会话保活或定时刷新账号，自助服务设备清单仅在用户手动刷新时请求；休眠唤醒后立即补探，勿扰时段暂停自动动作。
-2. **状态判定**：结合出口连通性、门户会话、本机 IP 与链路类型，区分正常在线、会话失效或被挤、链路断开、无门户会话等状态。
-3. **自愈执行**：按状态选择门户认证、会话刷新或 Wi‑Fi / 有线链路重连；必要时触发无感认证接管，重新触发门户认证取回会话。
-4. **防封约束**：所有自动认证都经过认证冷却、滑动窗口限流、指数退避、随机抖动与连续失败熔断；同时移除后台自动保活与账号/设备定时轮询，只在掉线认证或用户手动刷新时访问门户，避免反复请求门户。
+1. **周期探测**：在线时每 15 秒探测外网连通性，离线时每 5 秒探测；探测只访问外部公共连通性检查地址，**绝不访问学校门户/自助服务接口，也不再在失败时兜底请求门户 `index.jsp`**；不再自动做门户会话保活或定时刷新账号，自助服务设备清单仅在用户手动刷新时请求；休眠唤醒后立即补探，勿扰时段暂停自动动作。
+2. **状态判定**：先做仅依赖本机信息的**校园网门控**（校园 Wi‑Fi SSID / 有线 10.x 校园网地址；SSID 未知时按 IP 判断，非校园网 SSID 优先阻断），再结合出口连通性、门户会话、本机 IP 与链路类型，区分正常在线、会话失效或被挤、链路断开、非校园网环境、无门户会话等状态。
+3. **自愈执行**：仅在明确处于校园网时，按状态选择门户认证、会话刷新或 Wi‑Fi / 有线链路重连；断网、蜂窝网络、家庭/公共 Wi‑Fi 等非校园网环境下直接跳过并提示，不向门户或自助服务发出任何请求。
+4. **防封约束**：所有门户/自助服务请求前都经过本地校园网门控；自动认证再叠加认证冷却、滑动窗口限流、指数退避、随机抖动与连续失败熔断；同时移除后台自动保活与账号/设备定时轮询，只在明确处于校园网的掉线认证或用户手动刷新时访问门户，断网/非校园网下不探测门户，避免账号风控。
 5. **结果沉淀**：状态回写本机配置与日志，驱动总览倒计时、设备清单、守护报告与一键脱敏诊断包；配置、状态与日志仅保存在本机，不上传云端。
 
 桌面端同一份 CPUI 原生界面在 Windows 与 macOS 上复用：Windows 通过 WLAN API 与登录计划任务接管无线和自启，macOS 通过 `networksetup` 与用户级 LaunchAgent 接管，并在应用内升级时由独立脚本替换 `.app` 后重新打开。
@@ -366,8 +367,8 @@ bash mobile/ios/build_ios.sh
 `.github/workflows/release.yml` 在发布 Release 或手动 `Run workflow` 时并行构建四端（Windows / macOS / Android / iOS），并把 `Setup.exe` / `Portable.zip` / `macOS.zip` / `.apk` / `.ipa` 自动挂到该 Release：
 
 ```bash
-git tag v1.9.6 && git push origin v1.9.6
-gh release create v1.9.6 --generate-notes
+git tag v1.9.7 && git push origin v1.9.7
+gh release create v1.9.7 --generate-notes
 ```
 
 iOS 与 macOS 构建均无需配置 Secrets，任一 iOS 构建池成功即可完成发布。

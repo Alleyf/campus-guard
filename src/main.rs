@@ -2634,13 +2634,17 @@ impl GuardApp {
             self.login_rx = Some(rx);
             self.login_state = LoginState::Checking;
             std::thread::spawn(move || {
-                let (status, qs, detail) = net::probe(&cfg);
-                let result = match status {
-                    NetStatus::LinkDown => Err(format!("无法连接校园网门户（{detail}）")),
-                    // 网络已经认证在线时，网关不会再下发 queryString 重定向；
-                    // 此时无需强行再登录，直接保存配置进入守护即可，后续离线时自愈会重新获取参数认证。
-                    NetStatus::Online => Ok("当前网络已认证在线，已保存配置".to_string()),
-                    _ => net::login(&cfg, &qs),
+                let result = if let Some(reason) = wifi::campus_block_reason(&cfg) {
+                    Err(format!("{reason}，已阻止访问校园门户"))
+                } else {
+                    let (status, qs, detail) = net::probe(&cfg);
+                    match status {
+                        NetStatus::LinkDown => Err(format!("无法连接校园网门户（{detail}）")),
+                        // 网络已经认证在线时，网关不会再下发 queryString 重定向；
+                        // 此时无需强行再登录，直接保存配置进入守护即可，后续离线时自愈会重新获取参数认证。
+                        NetStatus::Online => Ok("当前网络已认证在线，已保存配置".to_string()),
+                        _ => net::login(&cfg, &qs),
+                    }
                 };
                 let _ = tx.send(result);
                 if let Some(w) = waker.lock().unwrap().as_ref() {
@@ -4045,7 +4049,7 @@ impl GuardApp {
             });
 
             let mut wifi_options: Vec<(String, String)> =
-                vec![(String::new(), "自动识别校园 Wi-Fi（HUST / 校园 / campus / eduroam）".into())];
+                vec![(String::new(), "自动识别校园 Wi-Fi（HUST / 华中 / 校园）".into())];
             let wifi_live = if snap.wifi_profiles.is_empty() {
                 Some(crate::wifi::status())
             } else {
@@ -5296,6 +5300,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if args.iter().any(|a| a == "--reconnect") {
+        if let Some(reason) = wifi::campus_block_reason(&cfg) {
+            println!("{reason}，已阻止访问校园门户");
+            return Ok(());
+        }
         let (_, qs, _) = net::probe(&cfg);
         match net::login(&cfg, &qs) {
             Ok(msg) => println!("认证成功：{msg}"),
@@ -5304,6 +5312,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if args.iter().any(|a| a == "--account") {
+        if let Some(reason) = wifi::campus_block_reason(&cfg) {
+            println!("{reason}，已阻止访问校园门户");
+            return Ok(());
+        }
         match net::get_online_info(&cfg) {
             Ok((_, a)) => println!(
                 "姓名={} 账号={} 分组={} IP={} MAC={} 套餐={} 余额={} 到期={} 同步={} 事件={:?}",

@@ -453,9 +453,19 @@ impl Guard {
         self.wake();
     }
 
-    /// 从自助服务系统同步同账号在线设备清单（仅手动刷新时请求，避免频繁访问学校接口）
+    /// 从自助服务系统同步同账号在线设备清单（仅手动刷新时请求，且必须处于校园网）
     fn maybe_refresh_devices(&mut self, manual: bool) {
         if !manual {
+            return;
+        }
+        let _ = self.refresh_wifi_status();
+        if let Some(reason) = wifi::campus_block_reason(&self.cfg) {
+            let msg = format!("{reason}，已阻止访问学校自助服务");
+            self.log(msg.clone());
+            if let Ok(mut s) = self.snap.write() {
+                s.devices.error = msg;
+            }
+            self.wake();
             return;
         }
         if self
@@ -540,7 +550,7 @@ impl Guard {
     }
 
     /// 断线事件状态机：仅在确认过在线之后记录，恢复后自动回填离线时长与自愈方式
-    fn track_disconnect(&mut self, status: &NetStatus, qs: &str, detail: &str, prev_label: &str) {
+    fn track_disconnect(&mut self, status: &NetStatus, qs: &str, detail: &str, prev_label: &str, allow_portal_evidence: bool) {
         if *status == NetStatus::Online {
             self.was_online = true;
             // 进程重启后若存在上一轮未闭合的记录，首次确认在线时核销，避免永久「进行中」
@@ -604,7 +614,7 @@ impl Guard {
             return;
         }
         let mut evidence = std::mem::take(&mut self.pending_evidence);
-        if evidence.is_empty() && *status == NetStatus::Portal {
+        if evidence.is_empty() && *status == NetStatus::Portal && allow_portal_evidence {
             let (signal, raw) = net::disconnect_evidence(&self.cfg, qs);
             match signal {
                 EvictionSignal::SelfEvicted(ev) => evidence = ev,
@@ -815,6 +825,9 @@ impl Guard {
         if !self.cfg.keepalive {
             return;
         }
+        if wifi::campus_block_reason(&self.cfg).is_some() {
+            return;
+        }
         match net::keepalive(&self.cfg) {
             Ok((msg, acc)) => {
                 self.last_keepalive = Some(Instant::now());
@@ -968,6 +981,8 @@ impl Guard {
         }
         // 每次探测同步无线信息：在线时下拉框也能列出系统已保存的 Wi-Fi 配置
         self.refresh_wifi_status();
+        // 本地校园网门控（纯本机信息，不产生网络请求）；非校园网/断网时禁止访问学校门户
+        let campus_block = wifi::campus_block_reason(&self.cfg);
         let t0 = Instant::now();
         let (status, qs, detail) = net::probe(&self.cfg);
         self.last_probe_epoch = now_epoch();
@@ -1003,9 +1018,11 @@ impl Guard {
                 }
             }
         }
-        self.remember_qs(&qs);
+        if campus_block.is_none() {
+            self.remember_qs(&qs);
+        }
         let mut changed = prev.0 != self.snap.read().map(|s| s.label.clone()).unwrap_or_default();
-        self.track_disconnect(&status, &qs, &detail, &prev.0);
+        self.track_disconnect(&status, &qs, &detail, &prev.0, campus_block.is_none());
 
         match status {
             NetStatus::Online => {
@@ -1022,6 +1039,16 @@ impl Guard {
                 }
             }
             NetStatus::Portal => {
+                if let Some(reason) = campus_block.as_deref() {
+                    if let Ok(mut s) = self.snap.write() {
+                        s.label = "非校园网环境".into();
+                        s.detail = format!("{reason} · 已阻止访问学校门户");
+                    }
+                    if prev.0 != "非校园网环境" || manual {
+                        self.log(format!("{reason}，已阻止访问校园门户"));
+                    }
+                    changed = true;
+                } else {
                 let paused = !manual && prev.1 >= self.cfg.max_failures;
                 if paused {
                     if let Ok(mut s) = self.snap.write() {
@@ -1089,7 +1116,7 @@ impl Guard {
                             }
                             let _ = self.lease.save(&crate::config::data_dir());
                             self.log(format!("自动重连成功：{msg}"));
-                            self.track_disconnect(&s2, "", &d2, &prev.0);
+                            self.track_disconnect(&s2, "", &d2, &prev.0, true);
                             self.last_keepalive = None;
                             self.do_keepalive();
                         }
@@ -1121,6 +1148,7 @@ impl Guard {
                             self.log(format!("{text}（第 {failures} 次）"));
                         }
                     }
+                }
                 }
             }
             NetStatus::LinkDown => {
@@ -1178,11 +1206,26 @@ impl Guard {
                     }
                     self.manual_heal = true;
                     self.log("手动触发立即重连".into());
+                    let _ = self.refresh_wifi_status();
+                    let campus_block = wifi::campus_block_reason(&self.cfg);
                     let t0 = Instant::now();
                     let (status, qs, _) = net::probe(&self.cfg);
-                    self.remember_qs(&qs);
+                    if campus_block.is_none() {
+                        self.remember_qs(&qs);
+                    }
                     if let Ok(mut s) = self.snap.write() {
                         s.last_probe_ms = t0.elapsed().as_millis().min(99999) as u64;
+                    }
+                    if let Some(reason) = campus_block {
+                        let msg = format!("{reason}，已阻止访问校园门户");
+                        self.log(format!("手动重连被本地校园网门控拦截：{msg}"));
+                        if let Ok(mut s) = self.snap.write() {
+                            s.label = "非校园网环境".into();
+                            s.detail = msg;
+                        }
+                        self.wake();
+                        next_delay = self.schedule_next(None);
+                        continue;
                     }
                     if status == NetStatus::Online {
                         match self.auth_gate() {
@@ -1210,6 +1253,7 @@ impl Guard {
                                             "",
                                             "手动重连成功",
                                             "手动重连",
+                                            true,
                                         );
                                         self.last_keepalive = None;
                                         self.do_keepalive();
@@ -1237,6 +1281,18 @@ impl Guard {
                     continue;
                 }
                 Ok(Cmd::RefreshAccount) => {
+                    let _ = self.refresh_wifi_status();
+                    if let Some(reason) = wifi::campus_block_reason(&self.cfg) {
+                        let msg = format!("{reason}，已阻止访问校园门户");
+                        self.log(msg.clone());
+                        if let Ok(mut s) = self.snap.write() {
+                            s.label = "非校园网环境".into();
+                            s.detail = msg;
+                        }
+                        self.wake();
+                        next_delay = self.schedule_next(None);
+                        continue;
+                    }
                     // 先做只读出口探测：会话已掉线时不要盲目打 getOnlineUserInfo
                     let (status, qs, detail) = net::probe(&self.cfg);
                     self.remember_qs(&qs);
@@ -1300,6 +1356,16 @@ impl Guard {
                         selfservice::DeviceAction::Kick(_) => "强制下线",
                         selfservice::DeviceAction::CancelNoSense(_) => "关闭无感认证",
                     };
+                    let _ = self.refresh_wifi_status();
+                    if let Some(reason) = wifi::campus_block_reason(&self.cfg) {
+                        let msg = format!("{reason}，已阻止访问学校自助服务");
+                        self.log(msg.clone());
+                        if let Ok(mut s) = self.snap.write() {
+                            s.devices.error = msg;
+                        }
+                        self.wake();
+                        continue;
+                    }
                     match selfservice::device_action(&self.cfg, &action) {
                         Ok(_) => {
                             self.log(format!("自助服务{label}成功，正在刷新设备列表"));

@@ -69,30 +69,7 @@ fn account_matches_user(acc: &net::AccountInfo, user: &str) -> bool {
 }
 
 fn wifi_block_reason(wifi: Option<bool>, current_ssid: &str, expected_ssid: &str) -> Option<String> {
-    if wifi == Some(false) {
-        return Some("当前未连接 Wi‑Fi".into());
-    }
-    let current = current_ssid.trim();
-    if current.is_empty() {
-        return None;
-    }
-    let expected = expected_ssid.trim();
-    if !expected.is_empty() {
-        if current.eq_ignore_ascii_case(expected) {
-            return None;
-        }
-        return Some(format!("当前 Wi‑Fi「{current}」不是校园网「{expected}」"));
-    }
-    let lower = current.to_lowercase();
-    let campus = lower.contains("hust")
-        || lower.contains("campus")
-        || lower.contains("eduroam")
-        || current.contains("校园");
-    if campus {
-        None
-    } else {
-        Some(format!("当前 Wi‑Fi「{current}」不是校园网"))
-    }
+    net::campus_network_block_reason(wifi, current_ssid, false, expected_ssid, "")
 }
 
 pub struct MobileCore {
@@ -354,9 +331,16 @@ impl MobileCore {
         self.last_net = (status.key().into(), detail.to_string());
     }
 
-    /// 移动端由原生层上报 Wi‑Fi/SSID；未连接 Wi‑Fi 或明确不是校园 Wi‑Fi 时跳过自动认证/保活
+    /// 移动端由原生层上报 Wi‑Fi/SSID/IP；仅明确处于校园网（校园 SSID 或 10.x 校园地址）才放行门户访问。
+    /// SSID 未知时若本机 IP 不在校园网段，同样按“非校园网”阻断，避免蜂窝/家庭网络探测学校门户。
     fn wifi_block_reason(&self) -> Option<String> {
-        wifi_block_reason(self.network_wifi, &self.network_ssid, self.cfg.wifi_ssid.trim())
+        net::campus_network_block_reason(
+            self.network_wifi,
+            &self.network_ssid,
+            false,
+            self.cfg.wifi_ssid.trim(),
+            &self.local_ip,
+        )
     }
 
     fn auth_gate(&mut self) -> Result<(), String> {
@@ -412,6 +396,9 @@ impl MobileCore {
 
     /// 刷新在线账号：直接走门户 getOnlineUserInfo（成功后页面 userIndex / 缓存 userIndex / 旧通道兜底）
     fn refresh_online_account(&mut self, attempts: u32) -> Result<String, String> {
+        if let Some(reason) = self.wifi_block_reason() {
+            return Err(format!("{reason}，已阻止访问校园门户"));
+        }
         match net::get_online_info_with_retry(&self.cfg, attempts) {
             Ok((_, account)) => {
                 self.state.account = Some(account);
@@ -712,13 +699,17 @@ impl MobileCore {
         self.log("手动触发立即重连");
         self.lease.claim(&self.cfg.username, crate::history::now_epoch());
         let _ = self.lease.save(&config::data_dir());
-        // 不再仅凭原生层上报的 Wi‑Fi 标记提前拒绝：VPN / 无感认证 / NWPath 延迟都可能让
-        // 上报短暂为 false，而物理 Wi‑Fi 实际可用。先探测；确实不可达且未连 Wi‑Fi 时再提示。
+        // 先做本地校园网门控（纯本机信息，不产生网络请求），非校园网/断网时不触碰门户
+        let wifi_block = self.wifi_block_reason();
         let (net_status, mut qs, detail) = net::probe(&self.cfg);
         self.state.checks += 1;
         self.state.record_check(net_status == NetStatus::Online);
         self.state.last_check = now_hms();
-        self.remember_qs(&qs);
+        if wifi_block.is_none() {
+            self.remember_qs(&qs);
+        } else {
+            qs.clear();
+        }
         let mut auth_ok = false;
         let action;
         match net_status {
@@ -733,7 +724,10 @@ impl MobileCore {
             }
             NetStatus::Portal | NetStatus::Online => {
                 self.set_net(&net_status, &detail);
-                if self.cfg.username.trim().is_empty() || self.cfg.password.is_empty() {
+                if let Some(reason) = wifi_block.as_deref() {
+                    action = format!("{reason}，已阻止访问校园门户");
+                    self.log(format!("{action}（{detail}）"));
+                } else if self.cfg.username.trim().is_empty() || self.cfg.password.is_empty() {
                     action = "未配置账号，请先填写校园网账号与密码".into();
                     self.log(action.clone());
                 } else {
@@ -855,13 +849,15 @@ impl MobileCore {
         if after_wake {
             self.log("休眠唤醒即时补探");
         }
+        let wifi_block = self.wifi_block_reason();
         let (net_status, qs, detail) = net::probe(&self.cfg);
         self.state.checks += 1;
         self.state.record_check(net_status == NetStatus::Online);
         self.state.last_check = now_hms();
-        self.remember_qs(&qs);
+        if wifi_block.is_none() {
+            self.remember_qs(&qs);
+        }
         let mut action = "无变化".to_string();
-        let wifi_block = self.wifi_block_reason();
 
         match net_status {
             NetStatus::Portal => {
@@ -1137,12 +1133,21 @@ impl MobileCore {
         self.last_account = None;
         self.log("已保存账号配置，开始认证");
 
+        let wifi_block = self.wifi_block_reason();
         let (net_status, qs, detail) = net::probe(&self.cfg);
         self.state.checks += 1;
         self.state.record_check(net_status == NetStatus::Online);
         self.state.last_check = now_hms();
-        self.remember_qs(&qs);
+        if wifi_block.is_none() {
+            self.remember_qs(&qs);
+        }
         self.set_net(&net_status, &detail);
+        if let Some(reason) = wifi_block.as_deref() {
+            let action = format!("{reason}，已阻止访问校园门户");
+            self.log(format!("{action}（{detail}）"));
+            self.save();
+            return Ok(self.no_change_snapshot(action, false));
+        }
         if net_status == NetStatus::LinkDown {
             let action = format!("网络不可达，无法认证：{detail}");
             self.log(action.clone());
@@ -1365,6 +1370,30 @@ impl MobileCore {
                 "devices": [],
                 "source": "cache",
                 "hint": "尚未同步设备列表 · 点击刷新或下拉刷新时才访问学校接口",
+                "local_ip": self.local_ip,
+                "current_device": "",
+                "cached": true,
+                "fetched_at": "",
+            }));
+        }
+        // 手动刷新同样要求当前明确处于校园网：不在校园网时只回缓存，不访问门户/自助服务
+        if let Some(reason) = self.wifi_block_reason() {
+            if let Some((list, fetched_at)) = self.devices_cache.clone() {
+                let (devices, current_device) = self.annotate_devices(list);
+                return Ok(json!({
+                    "devices": devices,
+                    "source": "cache",
+                    "hint": format!("{reason}，已跳过访问学校接口 · 缓存于 {fetched_at}"),
+                    "local_ip": self.local_ip,
+                    "current_device": current_device,
+                    "cached": true,
+                    "fetched_at": fetched_at,
+                }));
+            }
+            return Ok(json!({
+                "devices": [],
+                "source": "cache",
+                "hint": format!("{reason}，已阻止访问学校接口"),
                 "local_ip": self.local_ip,
                 "current_device": "",
                 "cached": true,
@@ -1773,7 +1802,17 @@ mod tests {
         assert!(wifi_block_reason(Some(true), "HomeWiFi", "").is_some());
         assert!(wifi_block_reason(Some(true), "Campus-5G", "HUST-WLAN").is_some());
         assert!(wifi_block_reason(Some(true), "HUST-WLAN", "hust-wlan").is_none());
-        assert!(wifi_block_reason(None, "", "").is_none());
+        // SSID 未知且无校园网 IP 证据时也必须阻断，不能放行探测门户
+        assert!(wifi_block_reason(None, "", "").is_some());
+        assert!(wifi_block_reason(Some(true), "", "").is_some());
+        assert!(wifi_block_reason(Some(true), "<unknown ssid>", "").is_some());
+        // SSID 被系统隐藏但本机 IP 在校园网 10.x 段时允许
+        assert!(net::campus_network_block_reason(Some(true), "", false, "", "10.12.34.56").is_none());
+        assert!(net::campus_network_block_reason(Some(true), "", false, "", "192.168.1.8").is_some());
+        // 未连 Wi‑Fi（蜂窝/断网）即使残留 10.x 也不放行
+        assert!(net::campus_network_block_reason(Some(false), "", false, "", "10.12.34.56").is_some());
+        // 明确的非校园 SSID 优先于 10.x 地址（家庭路由同样常见 10.x 网段）
+        assert!(net::campus_network_block_reason(Some(true), "HomeWiFi", false, "", "10.12.34.56").is_some());
     }
 
     #[test]
