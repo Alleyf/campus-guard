@@ -5,7 +5,7 @@
 <h1 align="center">CampusGuard</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.8.0-0D7E74?style=flat-square" alt="version">
+  <img src="https://img.shields.io/badge/version-v1.9.0-0D7E74?style=flat-square" alt="version">
   <img src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20macOS%20%C2%B7%20Android%20%C2%B7%20iOS-0A4E4B?style=flat-square" alt="platforms">
   <img src="https://img.shields.io/badge/core-Rust%20%2B%20single%20source-dea584?style=flat-square" alt="rust">
   <img src="https://img.shields.io/badge/privacy-local%20only-4FE0BD?style=flat-square" alt="privacy">
@@ -366,8 +366,8 @@ bash mobile/ios/build_ios.sh
 `.github/workflows/release.yml` 在发布 Release 或手动 `Run workflow` 时并行构建四端（Windows / macOS / Android / iOS），并把 `Setup.exe` / `Portable.zip` / `macOS.zip` / `.apk` / `.ipa` 自动挂到该 Release：
 
 ```bash
-git tag v1.8.0 && git push origin v1.8.0
-gh release create v1.8.0 --generate-notes
+git tag v1.9.0 && git push origin v1.9.0
+gh release create v1.9.0 --generate-notes
 ```
 
 iOS 与 macOS 构建均无需配置 Secrets，任一 iOS 构建池成功即可完成发布。
