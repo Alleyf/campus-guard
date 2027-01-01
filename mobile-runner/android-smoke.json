@@ -14,7 +14,8 @@
         {"name": "wait_for", "arguments": {"label": "Allow", "timeout_ms": 30000}},
         {"name": "tap_and_observe", "arguments": {"label": "Allow", "timeout_ms": 15000}},
         {"name": "wait_for", "arguments": {"label": "CampusGuard", "timeout_ms": 120000}},
-        {"name": "wait_for", "arguments": {"label": "立即重连", "timeout_ms": 30000}}
+        {"name": "snapshot", "arguments": {"limit": 40}},
+        {"name": "wait_for", "arguments": {"label": "立即重连", "timeout_ms": 15000}}
       ],
       "snapshot": {"limit": 40}
     }
