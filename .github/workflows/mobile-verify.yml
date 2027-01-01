@@ -120,7 +120,6 @@ jobs:
     env:
       MOBILE_IOS_HEADLESS: "1"
       MOBILE_WDA_INSTALL: "1"
-      MOBILE_WDA_PREBUILT: ${{ runner.temp }}/wda-simulator
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -154,16 +153,18 @@ jobs:
           set -euo pipefail
           export APPIUM_HOME="$RUNNER_TEMP/ios-appium-home"
           export PATH="$RUNNER_TEMP/ios-tools/bin:$PATH"
+          WDA_PREBUILT="$RUNNER_TEMP/wda-simulator"
           npm install --global --prefix "$RUNNER_TEMP/ios-tools" --no-audit --no-fund appium@3.9.1
           appium driver install xcuitest@12.12.4
           appium driver list --installed
           project="$(find "$APPIUM_HOME" -name WebDriverAgent.xcodeproj -type d -print -quit)"
           test -d "$project"
           xcodebuild -quiet build-for-testing -project "$project" -scheme WebDriverAgentRunner \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$MOBILE_WDA_PREBUILT" \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$WDA_PREBUILT" \
             CODE_SIGNING_ALLOWED=NO
-          test -d "$MOBILE_WDA_PREBUILT/Build/Products/Debug-iphonesimulator/WebDriverAgentRunner-Runner.app"
+          test -d "$WDA_PREBUILT/Build/Products/Debug-iphonesimulator/WebDriverAgentRunner-Runner.app"
           echo "APPIUM_HOME=$APPIUM_HOME" >> "$GITHUB_ENV"
+          echo "MOBILE_WDA_PREBUILT=$WDA_PREBUILT" >> "$GITHUB_ENV"
           echo "PATH=$RUNNER_TEMP/ios-tools/bin:$PATH" >> "$GITHUB_ENV"
       - name: Render iOS scenario and run mobile-runner smoke
         run: |
