@@ -96,6 +96,16 @@ jobs:
           BIN_DIR="$(dirname "$(find "$RUNNER_TEMP/mobile-runner-dist" -path '*/linux-x64/mobile-runner' -type f -print -quit)")"
           echo "$BIN_DIR" >> "$GITHUB_PATH"
           "$BIN_DIR/mobile-runner" --version
+      - name: Build mobile-runner instrumentation UI reader
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/mobile-runner-src.tar.gz" \
+            "https://github.com/nassim-arifette/mobile-runner/archive/refs/tags/v${MOBILE_RUNNER_VERSION}.tar.gz"
+          mkdir -p "$RUNNER_TEMP/mobile-runner-src"
+          tar -xzf "$RUNNER_TEMP/mobile-runner-src.tar.gz" --strip-components=1 -C "$RUNNER_TEMP/mobile-runner-src"
+          BUILD_TOOLS=35.0.0 COMPILE_SDK=35 bash "$RUNNER_TEMP/mobile-runner-src/android-ui/build.sh"
+          test -f "$RUNNER_TEMP/mobile-runner-src/artifacts/mobile-runner-ui.apk"
+          echo "MOBILE_ANDROID_UI_APK=$RUNNER_TEMP/mobile-runner-src/artifacts/mobile-runner-ui.apk" >> "$GITHUB_ENV"
       - name: Run mobile-runner Android smoke scenario
         run: |
           set -euo pipefail

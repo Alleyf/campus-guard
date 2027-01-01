@@ -15,7 +15,7 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-const LOCK_WAIT: Duration = Duration::from_secs(5);
+const LOCK_WAIT: Duration = Duration::from_secs(15);
 const STALE_LOCK_AFTER: Duration = Duration::from_secs(10);
 
 fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -132,27 +132,34 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::copy(path, &bak);
     }
 
-    match fs::rename(&tmp, path) {
+    let last_err = match fs::rename(&tmp, path) {
         Ok(()) => {
             sync_parent(path);
-            Ok(())
+            return Ok(());
         }
-        Err(first_err) => {
-            // Windows 上目标被短暂占用时，尝试移除后重命名；失败则从备份恢复。
-            if path.exists() {
-                let _ = fs::remove_file(path);
-                if fs::rename(&tmp, path).is_ok() {
-                    sync_parent(path);
-                    return Ok(());
-                }
-                if bak.exists() {
-                    let _ = fs::copy(&bak, path);
-                }
+        Err(err) => err,
+    };
+    // Windows 上杀毒/索引器或瞬时占用会让替换短暂返回 PermissionDenied；
+    // 退避重试几次，避免把可恢复的瞬时占用变成写入失败。
+    for attempt in 1..=6u32 {
+        thread::sleep(Duration::from_millis(20 * u64::from(attempt)));
+        if fs::rename(&tmp, path).is_ok() {
+            sync_parent(path);
+            return Ok(());
+        }
+        if path.exists() {
+            let _ = fs::remove_file(path);
+            if fs::rename(&tmp, path).is_ok() {
+                sync_parent(path);
+                return Ok(());
             }
-            let _ = fs::remove_file(&tmp);
-            Err(first_err)
+        }
+        if bak.exists() {
+            let _ = fs::copy(&bak, path);
         }
     }
+    let _ = fs::remove_file(&tmp);
+    Err(last_err)
 }
 
 /// 原子写入 JSON。
