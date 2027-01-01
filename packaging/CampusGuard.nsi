@@ -5,7 +5,7 @@ Unicode true
 RequestExecutionLevel user
 
 !ifndef PRODUCT_VERSION
-  !define PRODUCT_VERSION "1.9.3"
+  !define PRODUCT_VERSION "1.9.4"
 !endif
 !ifndef PACKAGING_DIR
   !define PACKAGING_DIR "${__FILEDIR__}"
@@ -90,6 +90,16 @@ SectionEnd
 
 Section "开机自启（推荐，登录 Windows 时后台自启）" SEC_AUTOSTART
   ExecWait '"$INSTDIR\campus_guard.exe" --autostart=on'
+SectionEnd
+
+; 静默升级（应用内一键更新）不显示完成页，由安装器自己重新拉起新版启动器，
+; 兼容旧版更新脚本可能因路径解析错误而没有执行重启的情况。
+Section "-SilentLaunch"
+  IfSilent silent_launch_now
+  Goto silent_launch_done
+silent_launch_now:
+  Exec '"$INSTDIR\campus_guard.exe"'
+silent_launch_done:
 SectionEnd
 
 Section "Uninstall"

@@ -10,7 +10,7 @@ BUILD="$IOS/build/sim"
 PROJECT="$IOS/CampusGuard.xcodeproj"
 BUNDLE_ID="${BUNDLE_ID:-com.campusguard.mobile}"
 APP_VERSION="$(grep -m1 '^version = ' "$ROOT/Cargo.toml" | sed -E 's/.*"([^"]+)".*/\1/' || true)"
-APP_VERSION="${APP_VERSION:-1.9.3}"
+APP_VERSION="${APP_VERSION:-1.9.4}"
 BUILD_NUMBER="${BUILD_NUMBER:-$(echo "$APP_VERSION" | awk -F. '{printf "%d%02d%02d", $1, $2, $3}')}"
 
 echo "==> 1/3 编译 Rust 模拟器静态库（arm64 + x86_64）"

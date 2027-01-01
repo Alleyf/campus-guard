@@ -1482,28 +1482,33 @@ fn spawn_update_download(
 }
 
 #[cfg(windows)]
+fn installer_target_launcher(exe: &std::path::Path) -> std::path::PathBuf {
+    // 正式版界面通常运行在学校专属副本 `schools/<id>/campus_guard_<id>.exe`；
+    // 升级后要重新拉起的是安装根目录的启动器 `campus_guard.exe`，而不是已被安装器重建的专属副本。
+    if let Some(dir) = exe.parent() {
+        let under_schools = dir
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            == Some("schools");
+        if under_schools {
+            if let Some(root) = dir.parent().and_then(|p| p.parent()) {
+                return root.join("campus_guard.exe");
+            }
+        }
+    }
+    exe.to_path_buf()
+}
+
+#[cfg(windows)]
 fn launch_installer_and_restart(setup_path: &str) -> Result<(), String> {
     let setup = std::path::Path::new(setup_path);
     if !setup.exists() {
         return Err("安装包不存在，请重新下载".into());
     }
     let exe = std::env::current_exe()
-        .ok()
-        .map(|p| {
-            if p.parent()
-                .and_then(|d| d.file_name())
-                .and_then(|n| n.to_str())
-                == Some("schools")
-            {
-                p.parent()
-                    .and_then(|d| d.parent())
-                    .map(|d| d.join("campus_guard.exe"))
-                    .unwrap_or(p.clone())
-            } else {
-                p
-            }
-        })
-        .unwrap_or_else(|| config::data_dir().join("campus_guard.exe"));
+        .map(|p| installer_target_launcher(&p))
+        .unwrap_or_else(|_| config::data_dir().join("campus_guard.exe"));
     let exe_str = exe.to_string_lossy().replace('\'', "''");
     let setup_str = setup_path.replace('\'', "''");
     let backup_str = format!("{exe_str}.update-backup");
@@ -4531,12 +4536,14 @@ impl GuardApp {
                                         #[cfg(target_os = "macos")]
                                         {
                                             self.toast = Some("更新程序已启动，应用退出后会自动替换、校验并在失败时回滚".into());
-                                            self.pending_quit = true;
                                         }
                                         #[cfg(not(target_os = "macos"))]
                                         {
                                             self.toast = Some("安装程序已启动，升级完成后会自动重新打开 CampusGuard；失败会自动恢复旧版".into());
                                         }
+                                        // 统一在后台升级启动后退出当前进程，释放单实例锁与文件占用，
+                                        // 避免安装器强杀旧进程后新版本因单实例互斥直接退出。
+                                        self.pending_quit = true;
                                     }
                                     Err(e) => self.toast = Some(e),
                                 }
@@ -5488,6 +5495,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn installer_target_launcher_resolves_school_copy_to_root_launcher() {
+        use std::path::Path;
+        let school = Path::new(r"A:\Apps\CampusGuard\schools\hust\campus_guard_hust.exe");
+        assert_eq!(
+            installer_target_launcher(school),
+            Path::new(r"A:\Apps\CampusGuard\campus_guard.exe")
+        );
+        let launcher = Path::new(r"A:\Apps\CampusGuard\campus_guard.exe");
+        assert_eq!(installer_target_launcher(launcher), launcher);
+    }
 
     #[test]
     fn semver_comparison_handles_v_prefix_and_lengths() {
