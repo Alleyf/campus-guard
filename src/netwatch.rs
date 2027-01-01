@@ -8,18 +8,24 @@
 //! 事件只做轻量唤醒，由后台守护线程（桌面）或核心探测（移动）复检，轮询与系统唤醒仍作为兜底。
 
 #[cfg(windows)]
-pub fn start<F>(on_change: F)
+/// Windows 回调上下文必须是 Sized 的具体类型。
+/// 不能把 `Arc<dyn Fn()>` 这类胖指针直接 `as *const c_void`：那样会丢掉 vtable，
+/// 系统回调里再按 `*const Arc<dyn Fn()>` 还原时就会把闭包内存当成指针解引用，
+/// 在网络接口变化时直接触发 0xC0000005 崩溃。
+struct NetWatchContext(Box<dyn Fn() + Send + Sync>);
+
+#[cfg(windows)]
+fn start_windows<F>(on_change: F, initial_notification: bool)
 where
     F: Fn() + Send + Sync + 'static,
 {
     use std::ffi::c_void;
-    use std::sync::Arc;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::NetworkManagement::IpHelper::NotifyIpInterfaceChange;
     use windows::Win32::Networking::WinSock::AF_UNSPEC;
 
-    let cb: Arc<dyn Fn() + Send + Sync> = Arc::new(on_change);
-    let ctx = Arc::into_raw(cb) as *const c_void;
+    let cb = Box::new(NetWatchContext(Box::new(on_change)));
+    let ctx = Box::into_raw(cb) as *const c_void;
 
     unsafe extern "system" fn callback(
         callercontext: *const c_void,
@@ -30,24 +36,39 @@ where
             return;
         }
         // 回调在系统线程中执行，只做轻量 send，不做阻塞 IO。
-        let f = &*(callercontext as *const Arc<dyn Fn() + Send + Sync>);
-        f();
+        let cb = &*(callercontext as *const NetWatchContext);
+        (cb.0)();
     }
 
     let mut handle = HANDLE::default();
     let err = unsafe {
-        NotifyIpInterfaceChange(AF_UNSPEC, Some(callback), Some(ctx), false, &mut handle)
+        NotifyIpInterfaceChange(
+            AF_UNSPEC,
+            Some(callback),
+            Some(ctx),
+            initial_notification,
+            &mut handle,
+        )
     };
     if err.0 != 0 {
         // 订阅失败时回退到纯轮询；释放上下文避免泄漏。
         unsafe {
-            drop(Arc::from_raw(ctx as *const Arc<dyn Fn() + Send + Sync>));
+            drop(Box::from_raw(ctx as *mut NetWatchContext));
         }
         return;
     }
-    // 故意保留通知句柄直到进程结束（守护线程与进程同生命周期）；
-    // 系统回调持有 Arc 上下文，进程退出时由操作系统回收。
+    // 故意保留通知句柄与回调上下文直到进程结束（守护线程与进程同生命周期）；
+    // 系统回调持有该上下文，进程退出时由操作系统回收。
     let _ = handle;
+    let _ = ctx;
+}
+
+#[cfg(windows)]
+pub fn start<F>(on_change: F)
+where
+    F: Fn() + Send + Sync + 'static,
+{
+    start_windows(on_change, false);
 }
 
 #[cfg(target_os = "macos")]
@@ -97,4 +118,30 @@ pub fn start<F>(_on_change: F)
 where
     F: Fn() + Send + Sync + 'static,
 {
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::start_windows;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn windows_interface_notification_invokes_callback_once() {
+        let called = Arc::new(AtomicBool::new(false));
+        let flag = called.clone();
+        // initial_notification = true 让系统立即回调一次，直接覆盖真实 FFI 回调路径。
+        start_windows(
+            move || {
+                flag.store(true, Ordering::SeqCst);
+            },
+            true,
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !called.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(called.load(Ordering::SeqCst), "系统接口通知未触发回调");
+    }
 }
