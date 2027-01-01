@@ -54,31 +54,10 @@ jobs:
           path: mobile/android/app/build/outputs/apk/release/CampusGuard-*.apk
           if-no-files-found: error
 
-  ios-arm64:
-    name: iOS IPA (macos-15)
-    # 与 intel 池并行排队，任一池成功即可发布；产物均为 arm64 交叉编译，与宿主架构无关
-    runs-on: macos-15
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim
-      - name: Build self-signable IPA and XCFramework (no certificate required)
-        run: |
-          chmod +x mobile/ios/build_ios.sh
-          bash mobile/ios/build_ios.sh
-      - name: Upload IPA artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: campusguard-ios-ipa
-          path: |
-            mobile/ios/build/ipa/*.ipa
-            mobile/ios/build/CampusCore.xcframework
-          if-no-files-found: error
-
   ios-intel:
     name: iOS IPA (macos-15-intel)
+    # 只使用容量稳定的 macos-15-intel runner；产物为 arm64 交叉编译，与宿主架构无关，
+    # 避免 macos-15（arm64）池长期排队导致发布流程被阻塞。
     runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
@@ -178,9 +157,8 @@ jobs:
 
   publish:
     name: Attach to GitHub Release
-    needs: [android, ios-arm64, ios-intel, desktop, macos]
-    # iOS 两个池中任一池成功即可发布（另一个池排队取消不应阻塞）
-    if: ${{ !cancelled() && needs.android.result == 'success' && needs.desktop.result == 'success' && needs.macos.result == 'success' && (needs.ios-arm64.result == 'success' || needs.ios-intel.result == 'success') }}
+    needs: [android, ios-intel, desktop, macos]
+    if: ${{ !cancelled() && needs.android.result == 'success' && needs.ios-intel.result == 'success' && needs.desktop.result == 'success' && needs.macos.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

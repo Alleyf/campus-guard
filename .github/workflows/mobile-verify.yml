@@ -125,7 +125,8 @@ jobs:
 
   ios-smoke:
     name: iOS Simulator smoke (mobile-runner)
-    runs-on: macos-15
+    # 固定使用容量稳定的 Intel 池，避免 macos-15（arm64）长期排队；模拟器构建同时产出 x86_64+arm64 通用库。
+    runs-on: macos-15-intel
     timeout-minutes: 75
     env:
       MOBILE_IOS_HEADLESS: "1"

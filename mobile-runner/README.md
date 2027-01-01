@@ -14,7 +14,7 @@ CampusGuard 使用开源项目 [nassim-arifette/mobile-runner](https://github.co
 `.github/workflows/mobile-verify.yml` 会在移动端或核心代码变更时运行，也可在 Actions 页面手动触发 `Mobile verification (mobile-runner)`：
 
 - **Android**：`ubuntu-latest` 上构建三架构 Rust 库与 Release APK，启用 KVM 创建一次性 `MobileRunner` AVD；用 mobile-runner v0.2.0 自带的 `android-ui` 构建仪器化 UI Reader APK（`MOBILE_ANDROID_UI_APK`），避免页面有动画/倒计时时 `uiautomator dump` 卡住；随后安装 APK、首次启动点掉通知权限弹窗、断言首屏 `CampusGuard` 与 `立即重连` 文本并上传截图与 JSONL 结果。
-- **iOS**：`macos-15` 上运行 `mobile/ios/build_simulator.sh` 构建通用模拟器 `.app`，安装 Appium + XCUITest 驱动并预编译 WebDriverAgent，选择一台可用 iPhone Simulator 后执行渲染后的 `ios-smoke.json`，断言首屏并上传截图与 JSONL 结果。
+- **iOS**：`macos-15-intel` 上运行 `mobile/ios/build_simulator.sh` 构建通用模拟器 `.app`，安装 Appium + XCUITest 驱动并预编译 WebDriverAgent，选择一台可用 iPhone Simulator 后执行渲染后的 `ios-smoke.json`，断言首屏并上传截图与 JSONL 结果。
 
 ## 本地运行
 
