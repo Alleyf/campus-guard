@@ -39,6 +39,12 @@ public class GuardService extends Service {
     private static final long WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 1000L;
     private static long lastWakeProbeMs = 0L;
     private static volatile boolean running = false;
+    /** 界面在前台时由 Activity 的定时探测负责，服务不再并发抢核心锁，避免点击操作被长探测阻塞。 */
+    private static volatile boolean uiForeground = false;
+
+    public static void setUiForeground(boolean foreground) {
+        uiForeground = foreground;
+    }
 
     private HandlerThread workerThread;
     private Handler worker;
@@ -158,6 +164,11 @@ public class GuardService extends Service {
                     if (!initialized) {
                         Core.init(GuardService.this);
                         initialized = true;
+                    }
+                    if (uiForeground) {
+                        // App 在前台：探测交给总览页定时器，服务只维持前台保活与持锁，避免重复探测。
+                        if (!stopped) worker.postDelayed(this, TICK_INTERVAL_MS);
+                        return;
                     }
                     JSONObject snap = Core.call("snapshot");
                     JSONObject data = snap != null ? snap.optJSONObject("data") : null;

@@ -297,6 +297,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        GuardService.setUiForeground(true);
         refresh();
         if (guardEnabled()) autoProbe();
         startOverviewTicker();
@@ -304,6 +305,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        GuardService.setUiForeground(false);
         stopOverviewTicker();
         super.onPause();
     }
