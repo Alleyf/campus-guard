@@ -51,7 +51,12 @@ impl FileLock {
                     let _ = write!(f, "pid={}\n", std::process::id());
                     return Ok(Self { path });
                 }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                // Windows 上锁文件正被另一个线程删除时会短暂返回 AccessDenied，
+                // 同样视为竞争并退避重试，而不是让本次写入直接失败。
+                Err(e)
+                    if e.kind() == io::ErrorKind::AlreadyExists
+                        || e.kind() == io::ErrorKind::PermissionDenied =>
+                {
                     if let Ok(meta) = fs::metadata(&path) {
                         let stale = meta
                             .modified()

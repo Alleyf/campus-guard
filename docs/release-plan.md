@@ -30,7 +30,7 @@
 
 ## v2.0.0 — 分发与跨端迁移（Epic E3 + E4 深化，进行中）
 - ✅ 配置档案二维码在 Android/iOS UI 的完整扫码导入。
-- ✅ `--verify-release` 离线更新清单验签 + 资产 SHA-256 校验；跨平台 `packaging/bench_idle.sh` 与 `packaging/soak.sh`；mobile-runner 驱动的 Android 模拟器 / iOS Simulator 自动验收工作流。
+- ✅ `--verify-release` 离线更新清单验签 + 资产 SHA-256 校验；跨平台 `packaging/bench_idle.sh` 与 `packaging/soak.sh`；mobile-runner 驱动的 Android 模拟器 / iOS Simulator 自动验收工作流（两端均已实测通过，Android 使用仪器化 UI Reader 并处理首次权限弹窗）。
 - ✅ 桌面/移动设置与文档补齐作者信息、开机自启、统一深浅主题、调试模式隐藏技术日志等既有待办（见 README 与代码）。
 - ⏸ macOS Developer ID 签名 + notarization、Windows Authenticode 签名、Homebrew cask / winget 清单、TestFlight 上架：依赖外部账号与证书。
 - ⏸ 真实双设备同账号 30 分钟互踢与真实校园网长跑：依赖两台真机与校园网环境。
