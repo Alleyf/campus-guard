@@ -765,8 +765,8 @@ struct GuardApp {
 impl GuardApp {
     fn new(instance: Option<SingleInstance>, cfg: Config, start_minimized: bool, tab: Tab) -> Self {
         notify::init_app_id();
-        // 开始菜单快捷方式始终指向当前学校带校徽的 exe，保证图标与通知归属同步
-        notify::register_shortcut();
+        // 不在每次启动时重写开始菜单快捷方式：避免从临时目录/便携副本/测试构建启动时，
+        // 把正式安装版的快捷方式改指向当前进程。安装器通过 --register-shortcut 显式注册。
         let appearance = match cfg.appearance {
             1 => Appearance::Light,
             2 => Appearance::Dark,
@@ -2641,10 +2641,12 @@ impl GuardApp {
             self.login_state = LoginState::Checking;
             std::thread::spawn(move || {
                 let (status, qs, detail) = net::probe(&cfg);
-                let result = if status == NetStatus::LinkDown {
-                    Err(format!("无法连接校园网门户（{detail}）"))
-                } else {
-                    net::login(&cfg, &qs)
+                let result = match status {
+                    NetStatus::LinkDown => Err(format!("无法连接校园网门户（{detail}）")),
+                    // 网络已经认证在线时，网关不会再下发 queryString 重定向；
+                    // 此时无需强行再登录，直接保存配置进入守护即可，后续离线时自愈会重新获取参数认证。
+                    NetStatus::Online => Ok("当前网络已认证在线，已保存配置".to_string()),
+                    _ => net::login(&cfg, &qs),
                 };
                 let _ = tx.send(result);
                 if let Some(w) = waker.lock().unwrap().as_ref() {
