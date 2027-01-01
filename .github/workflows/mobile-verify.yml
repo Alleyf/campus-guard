@@ -110,7 +110,7 @@ jobs:
         run: |
           set -euo pipefail
           export MOBILE_ANDROID_LOG="$RUNNER_TEMP/android-emulator.log"
-          trap 'tail -120 "$MOBILE_ANDROID_LOG" || true; echo "--- logcat (CampusGuard) ---"; timeout 15s "$ANDROID_HOME/platform-tools/adb" logcat -d -t 500 | grep -iE "campusguard|AndroidRuntime|FATAL EXCEPTION|ForegroundService|ActivityManager.*campusguard" | tail -120 || true' ERR
+          trap 'tail -80 "$MOBILE_ANDROID_LOG" || true; echo "--- crash buffer ---"; timeout 10s "$ANDROID_HOME/platform-tools/adb" logcat -d -b crash -t 100 2>&1 | tail -80 || true; echo "--- logcat (CampusGuard) ---"; timeout 15s "$ANDROID_HOME/platform-tools/adb" logcat -d -t 500 2>&1 | grep -iE "campusguard|AndroidRuntime|FATAL EXCEPTION|ForegroundService|ActivityManager|ANR in" | tail -120 || true' ERR
           mkdir -p artifacts/mobile-runner-android
           mobile-runner run mobile-runner/android-smoke.json artifacts/mobile-runner-android | tee "$RUNNER_TEMP/android-smoke.jsonl"
       - name: Upload Android verification artifacts
