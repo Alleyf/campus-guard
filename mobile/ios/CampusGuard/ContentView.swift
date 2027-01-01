@@ -1582,7 +1582,11 @@ struct ContentView: View {
             confirmTitle: "打开 Wi‑Fi 设置",
             destructive: false
         ) {
-            _ = Core.shared.call("set_network", ["wifi": false, "ssid": "", "local_ip": "", "local_mac": "", "ifindex": 0])
+            // 不在主线程同步调用 Core（后台探测可能持有核心锁数秒）；立即打开系统设置，
+            // 状态上报放到后台队列完成，避免界面无响应。
+            self.runInBackground {
+                _ = Core.shared.call("set_network", ["wifi": false, "ssid": "", "local_ip": "", "local_mac": "", "ifindex": 0])
+            }
             if let url = URL(string: UIApplication.openSettingsURLString) {
                 UIApplication.shared.open(url, options: [:], completionHandler: nil)
             }
