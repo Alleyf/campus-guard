@@ -87,12 +87,12 @@ jobs:
       - name: Install mobile-runner
         run: |
           set -euo pipefail
-          curl -fsSL -o "$RUNNER_TEMP/mobile-runner.zip" \
+          curl -fsSL -o "$RUNNER_TEMP/mobile-runner-${MOBILE_RUNNER_VERSION}-x64.zip" \
             "https://github.com/nassim-arifette/mobile-runner/releases/download/v${MOBILE_RUNNER_VERSION}/mobile-runner-${MOBILE_RUNNER_VERSION}-x64.zip"
           curl -fsSL -o "$RUNNER_TEMP/mobile-runner-sha.txt" \
             "https://github.com/nassim-arifette/mobile-runner/releases/download/v${MOBILE_RUNNER_VERSION}/SHA256SUMS.txt"
           (cd "$RUNNER_TEMP" && grep " mobile-runner-${MOBILE_RUNNER_VERSION}-x64.zip$" mobile-runner-sha.txt | sha256sum -c -)
-          unzip -q "$RUNNER_TEMP/mobile-runner.zip" -d "$RUNNER_TEMP/mobile-runner-dist"
+          unzip -q "$RUNNER_TEMP/mobile-runner-${MOBILE_RUNNER_VERSION}-x64.zip" -d "$RUNNER_TEMP/mobile-runner-dist"
           BIN_DIR="$(dirname "$(find "$RUNNER_TEMP/mobile-runner-dist" -path '*/linux-x64/mobile-runner' -type f -print -quit)")"
           echo "$BIN_DIR" >> "$GITHUB_PATH"
           "$BIN_DIR/mobile-runner" --version
@@ -138,12 +138,12 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$(uname -m)" == "arm64" ]]; then ASSET="mobile-runner-${MOBILE_RUNNER_VERSION}-macos-arm64.zip"; else ASSET="mobile-runner-${MOBILE_RUNNER_VERSION}-macos-x64.zip"; fi
-          curl -fsSL -o "$RUNNER_TEMP/mobile-runner.zip" \
+          curl -fsSL -o "$RUNNER_TEMP/$ASSET" \
             "https://github.com/nassim-arifette/mobile-runner/releases/download/v${MOBILE_RUNNER_VERSION}/${ASSET}"
           curl -fsSL -o "$RUNNER_TEMP/mobile-runner-sha.txt" \
             "https://github.com/nassim-arifette/mobile-runner/releases/download/v${MOBILE_RUNNER_VERSION}/SHA256SUMS.txt"
           (cd "$RUNNER_TEMP" && grep " ${ASSET}$" mobile-runner-sha.txt | sha256sum -c -)
-          unzip -q "$RUNNER_TEMP/mobile-runner.zip" -d "$RUNNER_TEMP/mobile-runner-dist"
+          unzip -q "$RUNNER_TEMP/$ASSET" -d "$RUNNER_TEMP/mobile-runner-dist"
           BIN="$(find "$RUNNER_TEMP/mobile-runner-dist" -name mobile-runner -type f -perm -u+x -print -quit)"
           chmod +x "$BIN"
           echo "$(dirname "$BIN")" >> "$GITHUB_PATH"
