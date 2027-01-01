@@ -78,6 +78,9 @@ pub struct PersistedState {
     pub last_status: String,
     #[serde(default)]
     pub last_detail: String,
+    /// 用户手动暂停自动守护的截止 UTC 秒（跨重启保留）
+    #[serde(default)]
+    pub paused_until: Option<u64>,
     /// 最近 90 个自然日的守护采样（日报 / 周报数据源）
     #[serde(default)]
     pub daily: BTreeMap<String, DailyMetric>,
@@ -104,6 +107,7 @@ impl Default for PersistedState {
             uptime_sec: 0,
             last_status: String::new(),
             last_detail: String::new(),
+            paused_until: None,
             daily: BTreeMap::new(),
         }
     }

@@ -4,6 +4,7 @@ import Combine
 import Network
 import UserNotifications
 import Darwin
+import AVFoundation
 
 // MARK: - Design Tokens (Studio × Fintech, adaptive light / dark)
 
@@ -222,6 +223,166 @@ private struct ActivityView: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
+// MARK: - 档案二维码扫描
+
+private struct ArchiveQRScanner: UIViewControllerRepresentable {
+    let onCode: (String) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onCode: onCode) }
+
+    func makeUIViewController(context: Context) -> ArchiveScannerViewController {
+        let vc = ArchiveScannerViewController()
+        vc.scannerDelegate = context.coordinator
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: ArchiveScannerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate {
+        private let onCode: (String) -> Void
+        private var handled = false
+
+        init(onCode: @escaping (String) -> Void) { self.onCode = onCode }
+
+        func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput metadataObjects: [AVMetadataObject], from connection: AVCaptureConnection) {
+            guard !handled,
+                  let object = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
+                  object.type == .qr,
+                  let value = object.stringValue,
+                  !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            handled = true
+            DispatchQueue.main.async { self.onCode(value) }
+        }
+    }
+}
+
+private final class ArchiveScannerViewController: UIViewController {
+    weak var scannerDelegate: AVCaptureMetadataOutputObjectsDelegate?
+    private let session = AVCaptureSession()
+    private let sessionQueue = DispatchQueue(label: "com.campusguard.archive-qr")
+    private var previewLayer: AVCaptureVideoPreviewLayer?
+    private var toastLabel: UILabel?
+    private var configured = false
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        configureSessionIfNeeded()
+    }
+
+    private func configureSessionIfNeeded() {
+        guard !configured else { return }
+        configured = true
+        guard let device = AVCaptureDevice.default(for: .video),
+              let input = try? AVCaptureDeviceInput(device: device),
+              session.canAddInput(input) else {
+            showUnavailable("当前设备无法使用相机，请手动粘贴档案文本")
+            return
+        }
+        session.beginConfiguration()
+        session.addInput(input)
+        let output = AVCaptureMetadataOutput()
+        if session.canAddOutput(output) {
+            session.addOutput(output)
+            output.setMetadataObjectsDelegate(scannerDelegate, queue: .main)
+            if output.availableMetadataObjectTypes.contains(.qr) {
+                output.metadataObjectTypes = [.qr]
+            }
+        }
+        session.commitConfiguration()
+        let layer = AVCaptureVideoPreviewLayer(session: session)
+        layer.videoGravity = .resizeAspectFill
+        layer.frame = view.bounds
+        view.layer.addSublayer(layer)
+        previewLayer = layer
+        if output.availableMetadataObjectTypes.contains(.qr) == false {
+            showUnavailable("当前设备不支持二维码扫描，请手动粘贴档案文本")
+        }
+    }
+
+    private func showUnavailable(_ message: String) {
+        let label = UILabel()
+        label.text = message
+        label.textColor = .white
+        label.numberOfLines = 0
+        label.textAlignment = .center
+        label.font = .systemFont(ofSize: 15, weight: .medium)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            label.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 32),
+            label.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -32),
+        ])
+        toastLabel = label
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        previewLayer?.frame = view.bounds
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if session.inputs.isEmpty { return }
+        sessionQueue.async { [weak self] in
+            guard let self = self, !self.session.isRunning else { return }
+            self.session.startRunning()
+        }
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        sessionQueue.async { [weak self] in
+            guard let self = self, self.session.isRunning else { return }
+            self.session.stopRunning()
+        }
+    }
+}
+
+private struct ArchiveQRScannerView: View {
+    let onCode: (String) -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        ZStack {
+            ArchiveQRScanner(onCode: onCode)
+                .ignoresSafeArea()
+            VStack {
+                HStack {
+                    Spacer()
+                    Button(action: onCancel) {
+                        Text("取消")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 9)
+                            .background(Color.black.opacity(0.55))
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 12)
+                Spacer()
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(Color.white.opacity(0.9), lineWidth: 2)
+                    .frame(width: 240, height: 240)
+                Spacer()
+                Text("将配置档案二维码置于取景框内")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Color.black.opacity(0.55))
+                    .clipShape(Capsule())
+                    .padding(.bottom, 24)
+            }
+        }
+        .background(Color.black.ignoresSafeArea())
+    }
+}
+
 // MARK: - ContentView
 
 struct ContentView: View {
@@ -289,6 +450,7 @@ struct ContentView: View {
     @State private var archiveText = ""
     @State private var archiveBusy = false
     @State private var archiveMessage = ""
+    @State private var showArchiveScanner = false
     // 每秒检查一次是否到达自适应探测间隔（由核心按状态/退避输出 probe_interval_sec），而非固定 15 秒。
     private let autoProbeTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -2961,6 +3123,21 @@ struct ContentView: View {
                             .foregroundColor(HIG.label)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    Button(action: { openArchiveScanner() }) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "qrcode.viewfinder")
+                            Text("扫描档案二维码")
+                        }
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(HIG.label)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                        .background(HIG.card)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(HIG.cardBorder, lineWidth: 0.75))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(archiveBusy)
                     Button(action: { exportArchive() }) {
                         Text(archiveBusy ? "正在处理…" : "导出加密档案（生成二维码文本）")
                             .font(.system(size: 15, weight: .semibold))
@@ -2997,6 +3174,35 @@ struct ContentView: View {
             }
         }
         .navigationViewStyle(.stack)
+        .fullScreenCover(isPresented: $showArchiveScanner) {
+            ArchiveQRScannerView(
+                onCode: { code in
+                    showArchiveScanner = false
+                    archiveText = code
+                    archiveMessage = "已识别档案二维码，请核对口令后点击导入"
+                },
+                onCancel: { showArchiveScanner = false }
+            )
+        }
+    }
+
+    private func openArchiveScanner() {
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            showArchiveScanner = true
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { granted in
+                DispatchQueue.main.async {
+                    if granted {
+                        showArchiveScanner = true
+                    } else {
+                        archiveMessage = "需要相机权限才能扫描二维码；可在系统设置中开启，或手动粘贴档案文本"
+                    }
+                }
+            }
+        default:
+            archiveMessage = "相机权限已关闭，请在系统设置中允许 CampusGuard 访问相机，或手动粘贴档案文本"
+        }
     }
 
     private func exportArchive() {

@@ -60,15 +60,19 @@ impl LeaseBook {
         if book.guard_id.is_empty() {
             book.guard_id = guard_id;
         }
-        let now = crate::history::now_epoch();
-        for lease in book.accounts.values_mut() {
+        book.prune_kicks(crate::history::now_epoch());
+        book
+    }
+
+    /// 清理过期互踢记录（保留最近 24 小时）并截断到 `MAX_KICKS` 条。
+    pub fn prune_kicks(&mut self, now: u64) {
+        for lease in self.accounts.values_mut() {
             lease.kicks.retain(|t| now.saturating_sub(*t) <= 86400);
             if lease.kicks.len() > MAX_KICKS {
                 let drop = lease.kicks.len() - MAX_KICKS;
                 lease.kicks.drain(0..drop);
             }
         }
-        book
     }
 
     pub fn save(&self, data_dir: &Path) -> std::io::Result<()> {
@@ -242,6 +246,150 @@ mod tests {
         assert!(!loaded.is_yielding("user", now + YIELD_SEC + 1));
         assert_eq!(loaded.guard_id, book.guard_id);
         assert_eq!(mask_guard_id(&loaded.guard_id).chars().count(), 9);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn sample_book() -> LeaseBook {
+        LeaseBook {
+            schema_version: 1,
+            guard_id: "ab".repeat(16),
+            accounts: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn note_kicked_truncates_history_to_max_kicks() {
+        let mut book = sample_book();
+        let mut last_time = 0;
+        let mut all_times = Vec::new();
+        for i in 0..(MAX_KICKS as u64 + 9) {
+            last_time = 10_000 + i * (YIELD_SEC + 1);
+            all_times.push(last_time);
+            assert_eq!(book.note_kicked("user", last_time), last_time + YIELD_SEC);
+        }
+        let lease = book.accounts.get("user").unwrap();
+        assert_eq!(lease.kicks.len(), MAX_KICKS);
+        let expected: Vec<u64> = all_times[all_times.len() - MAX_KICKS..].to_vec();
+        assert_eq!(lease.kicks, expected, "应保留最近的 MAX_KICKS 条互踢记录");
+        assert_eq!(lease.updated_at, last_time);
+        assert_eq!(lease.yield_until, last_time + YIELD_SEC);
+    }
+
+    #[test]
+    fn prune_kicks_keeps_24h_boundary_and_truncates_overflow() {
+        let mut book = sample_book();
+        let now = 2_000_000u64;
+        let mut lease = AccountLease::default();
+        lease.kicks = vec![
+            now - 86401, // 过期：丢弃
+            now - 86400, // 恰好 24 小时：保留
+            now - 10,
+            now,
+        ];
+        book.accounts.insert("user".into(), lease);
+        book.prune_kicks(now);
+        assert_eq!(
+            book.accounts.get("user").unwrap().kicks,
+            vec![now - 86400, now - 10, now]
+        );
+
+        let mut lease = AccountLease::default();
+        lease.kicks = (0..(MAX_KICKS + 5) as u64).map(|i| now - 100 + i).collect();
+        book.accounts.insert("user".into(), lease);
+        book.prune_kicks(now);
+        let kicks = &book.accounts.get("user").unwrap().kicks;
+        assert_eq!(kicks.len(), MAX_KICKS);
+        assert_eq!(kicks.first().copied(), Some(now - 100 + 5));
+        assert_eq!(kicks.last().copied(), Some(now - 100 + MAX_KICKS as u64 + 4));
+    }
+
+    #[test]
+    fn record_online_updates_holder_without_clearing_yield() {
+        let mut book = sample_book();
+        let now = 50_000;
+        let until = book.note_kicked("User", now);
+        book.record_online(" USER ", now + 5);
+        let lease = book.accounts.get("user").unwrap();
+        assert_eq!(lease.yield_until, until, "认证成功不应擅自清除让出状态");
+        assert!(book.is_yielding("user", now + 6));
+        assert_eq!(lease.holder, book.guard_id);
+        assert_eq!(lease.updated_at, now + 5);
+    }
+
+    #[test]
+    fn claim_resets_yield_but_preserves_kick_history() {
+        let mut book = sample_book();
+        let now = 80_000;
+        book.note_kicked("alice", now);
+        book.note_kicked("bob", now);
+        let kicks_before = book.accounts.get("alice").unwrap().kicks.clone();
+        book.claim("  ALICE ", now + 123);
+        let lease = book.accounts.get("alice").unwrap();
+        assert_eq!(lease.yield_until, 0);
+        assert!(!book.is_yielding("alice", now + 124));
+        assert_eq!(book.yield_remaining("alice", now + 124), None);
+        assert_eq!(lease.kicks, kicks_before);
+        assert_eq!(lease.holder, book.guard_id);
+        assert_eq!(lease.updated_at, now + 123);
+        // 其他账号不受影响
+        assert!(book.is_yielding("bob", now + 124));
+        assert_eq!(book.accounts.len(), 2);
+    }
+
+    #[test]
+    fn account_keys_are_trimmed_and_lowercased() {
+        assert_eq!(LeaseBook::account_key("  Alice\t"), "alice");
+        assert_eq!(LeaseBook::account_key("STUDENT_01"), "student_01");
+        let mut book = sample_book();
+        book.note_kicked(" Alice ", 100);
+        assert!(book.is_yielding("alice", 101));
+        assert!(book.is_yielding("ALICE", 101));
+        assert!(book.is_yielding("  alice  ", 101));
+        assert_eq!(book.yield_remaining("aLiCe", 101), Some(YIELD_SEC - 1));
+        assert_eq!(book.accounts.keys().next().map(String::as_str), Some("alice"));
+    }
+
+    #[test]
+    fn yield_expiry_and_remaining_boundaries() {
+        let mut book = sample_book();
+        let now = 100_000;
+        let until = book.note_kicked("user", now);
+        assert_eq!(book.yield_remaining("user", until - 1), Some(1));
+        assert_eq!(book.yield_remaining("user", until), None);
+        assert!(!book.is_yielding("user", until), "截止时刻等于 now 视为已到期");
+        assert_eq!(book.yield_remaining("user", until + 1), None);
+        assert!(!book.is_yielding("user", until + 1));
+        assert_eq!(book.note_kicked("user", until), until + YIELD_SEC, "到期后可开启新一轮让出");
+        assert_eq!(book.yield_remaining("unknown", now), None);
+        assert!(!book.is_yielding("unknown", now));
+    }
+
+    #[test]
+    fn load_or_init_prunes_stale_kicks_and_recovers_from_bak() {
+        let dir = std::env::temp_dir().join(format!("cg_lease_bak_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut book = LeaseBook::load_or_init(&dir);
+        let now = crate::history::now_epoch();
+        book.note_kicked("alice", now);
+        book.save(&dir).unwrap();
+        let guard_id = book.guard_id.clone();
+        // 第二次保存会把上一版写入 leases.json.bak
+        book.note_kicked("bob", now);
+        book.save(&dir).unwrap();
+        std::fs::write(dir.join("leases.json"), b"{broken json").unwrap();
+        let recovered = LeaseBook::load_or_init(&dir);
+        assert_eq!(recovered.guard_id, guard_id);
+        assert!(recovered.accounts.contains_key("alice"), "应从 .bak 恢复上一版账本");
+        assert!(!recovered.accounts.contains_key("bob"));
+
+        let mut with_stale = recovered;
+        let now2 = crate::history::now_epoch();
+        let lease = with_stale.accounts.entry("carol".into()).or_default();
+        lease.kicks = vec![now2.saturating_sub(86401), now2.saturating_sub(10)];
+        with_stale.save(&dir).unwrap();
+        let loaded = LeaseBook::load_or_init(&dir);
+        assert_eq!(loaded.accounts.get("carol").unwrap().kicks, vec![now2.saturating_sub(10)]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

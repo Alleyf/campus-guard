@@ -18,11 +18,20 @@
 4. 双设备同账号登录：一台被挤后进入 30 分钟让出期，30 分钟内互踢 0 次；手动重连可立即收回。
 5. `pwsh packaging/bench_idle.ps1 -Seconds 60` 记录空载 CPU/工作集基线；`packaging/soak.ps1` 跑 24h 无失败。
 
-## v1.9.0 — 适配器生态 + 系统事件（Epic D 深化 + E2）
-- 把 HUST 自助服务设备解析继续下沉为适配器字段；补充第二所学校适配器与 golden fixtures。
+## v1.9.0 — 适配器生态 + 系统事件（Epic D 深化 + E2，进行中）
+- ✅ 已把 HUST 自助服务设备页解析规则、登录/设备/AJAX/SSO 路径、CAS 登录模板下沉到 `SchoolAdapter.self_service`（含 `DeviceParseSpec`），切换学校时同步更新/清空 `self_service_url`，并补齐自定义解析规则与路径测试。
+- ⏸ 第二所学校适配器与 golden fixtures：需真实学校门户抓包与测试账号，当前没有第二所学校可供适配，待条件具备后补充。
+- ✅ 离线 `--school-compile` 支持同时提取门户与自助服务地址、规范化完整 `/eportal/index.jsp?query` 地址、生成稳定中文校名哈希 ID，并输出人工确认提示；校验器增加重复探测地址、URL 模板占位符与路径前导斜杠检查。
+- ✅ 移动端加密配置档案二维码扫码导入：Android 使用 zxing-android-embedded + 运行时相机权限，iOS 使用 AVFoundation + `NSCameraUsageDescription`，扫描结果回填文本后复用已有导入流程。
+- ✅ 手动暂停自动守护（1 小时/到明天 07:00）跨重启持久化，过期暂停启动时自动忽略。
+- ✅ 连接状态机 9 态优先级矩阵、租约历史截断/24h 清理/claim/record_online/边界与移动暂停恢复测试补齐。
 - 系统网络事件监听四端均已落地：Windows `NotifyIpInterfaceChange`（`src/netwatch.rs`）、macOS Network.framework `nw_path_monitor`（`src/netwatch.rs`）、Android `ConnectivityManager.registerDefaultNetworkCallback`（`MainActivity.java`）、iOS `NWPathMonitor`（`ContentView.swift`）；事件只做轻量唤醒立即补探，轮询与休眠唤醒补探继续作为兜底。
 - AI 配置编译器的在线版本（当前为离线确定性草案生成 `--school-compile`）。
 
-## v2.0.0 — 分发与跨端迁移（Epic E3 + E4 深化）
-- macOS Developer ID 签名 + notarization、Windows Authenticode 签名、Homebrew cask / winget 清单、TestFlight 评估。
-- 配置档案二维码在移动端 UI 的完整扫码导入；快捷方式/快捷指令入口；可选本地 JSON API 扩展。
+## v2.0.0 — 分发与跨端迁移（Epic E3 + E4 深化，进行中）
+- ✅ 配置档案二维码在 Android/iOS UI 的完整扫码导入。
+- ✅ `--verify-release` 离线更新清单验签 + 资产 SHA-256 校验；跨平台 `packaging/bench_idle.sh` 与 `packaging/soak.sh`；mobile-runner 驱动的 Android 模拟器 / iOS Simulator 自动验收工作流。
+- ✅ 桌面/移动设置与文档补齐作者信息、开机自启、统一深浅主题、调试模式隐藏技术日志等既有待办（见 README 与代码）。
+- ⏸ macOS Developer ID 签名 + notarization、Windows Authenticode 签名、Homebrew cask / winget 清单、TestFlight 上架：依赖外部账号与证书。
+- ⏸ 真实双设备同账号 30 分钟互踢与真实校园网长跑：依赖两台真机与校园网环境。
+- ⏸ 快捷方式/快捷指令入口深化、本地 JSON API 扩展：属可选增强，留待后续版本评估。

@@ -441,4 +441,183 @@ mod tests {
         assert_eq!(d.state, ConnectionState::NoSenseOnline);
         assert_eq!(d.next_action, NextAction::RetryProbe);
     }
+
+    #[test]
+    fn all_connection_states_expose_stable_codes_and_semantics() {
+        let expected = [
+            (ConnectionState::LinkDown, "link_down", false, true),
+            (ConnectionState::IpUnavailable, "ip_unavailable", false, true),
+            (ConnectionState::PortalUnreachable, "portal_unreachable", false, true),
+            (ConnectionState::SessionExpired, "session_expired", false, true),
+            (ConnectionState::SessionKicked, "session_kicked", false, true),
+            (ConnectionState::NoSenseOnline, "no_sense_online", true, false),
+            (ConnectionState::AuthCoolingDown, "auth_cooling_down", false, true),
+            (ConnectionState::SuspendedByPeer, "suspended_by_peer", false, true),
+            (ConnectionState::Online, "online", true, false),
+        ];
+        assert_eq!(expected.len(), 9);
+        let mut codes = std::collections::BTreeSet::new();
+        for (state, code, online, problem) in expected {
+            assert_eq!(state.code(), code);
+            assert_eq!(state.is_online(), online, "{state:?}");
+            assert_eq!(state.is_problem(), problem, "{state:?}");
+            assert!(codes.insert(code), "重复 code: {code}");
+            let json = serde_json::to_string(&state).unwrap();
+            assert_eq!(json, format!("\"{code}\""));
+            let parsed: ConnectionState = serde_json::from_str(&json).unwrap();
+            assert_eq!(parsed, state);
+        }
+    }
+
+    #[test]
+    fn full_state_priority_matrix_is_reachable_and_deterministic() {
+        let mut cases: Vec<(Evidence, ConnectionState, Layer, NextAction, bool)> = Vec::new();
+
+        // 1. LinkDown（Wi-Fi / 以太网 / 未知）
+        cases.push((
+            Evidence { link_up: false, link_kind: LinkKind::Ethernet, now: 100, ..Default::default() },
+            ConnectionState::LinkDown, Layer::Link, NextAction::ConnectNetwork, true,
+        ));
+        cases.push((
+            Evidence { link_up: false, link_kind: LinkKind::None, now: 100, ..Default::default() },
+            ConnectionState::LinkDown, Layer::Link, NextAction::ConnectNetwork, true,
+        ));
+        // 2. IpUnavailable
+        cases.push((
+            Evidence { link_up: true, link_kind: LinkKind::Wifi, has_ip: false, now: 100, ..Default::default() },
+            ConnectionState::IpUnavailable, Layer::Network, NextAction::RenewIp, false,
+        ));
+        // 3. PortalUnreachable
+        cases.push((
+            Evidence { link_up: true, has_ip: true, portal_reachable: Some(false), now: 100, ..Default::default() },
+            ConnectionState::PortalUnreachable, Layer::Portal, NextAction::RetryProbe, false,
+        ));
+        // 4. SessionExpired（普通过期 / 凭据错误 / 限流）
+        cases.push((
+            Evidence { link_up: true, has_ip: true, portal_reachable: Some(true), online_probe: OnlineProbe::ConfirmedOffline, now: 100, ..Default::default() },
+            ConnectionState::SessionExpired, Layer::Auth, NextAction::Reauth, false,
+        ));
+        cases.push((
+            Evidence { link_up: true, has_ip: true, portal_reachable: Some(true), online_probe: OnlineProbe::ConfirmedOffline, auth_failure: AuthFailure::CredentialsRejected, now: 100, ..Default::default() },
+            ConnectionState::SessionExpired, Layer::Auth, NextAction::FixCredentials, true,
+        ));
+        cases.push((
+            Evidence { link_up: true, has_ip: true, portal_reachable: Some(true), online_probe: OnlineProbe::ConfirmedOffline, auth_failure: AuthFailure::RateLimited, now: 100, ..Default::default() },
+            ConnectionState::SessionExpired, Layer::Auth, NextAction::WaitCooldown, false,
+        ));
+        // 5. SessionKicked（无冷却 / 有冷却）
+        cases.push((
+            Evidence { link_up: true, has_ip: true, portal_reachable: Some(true), auth_failure: AuthFailure::KickedByPeer, now: 100, ..Default::default() },
+            ConnectionState::SessionKicked, Layer::Auth, NextAction::Reauth, false,
+        ));
+        cases.push((
+            Evidence { link_up: true, has_ip: true, portal_reachable: Some(true), auth_failure: AuthFailure::KickedByPeer, cooldown_until: Some(130), now: 100, ..Default::default() },
+            ConnectionState::SessionKicked, Layer::Auth, NextAction::WaitCooldown, false,
+        ));
+        // 6. NoSenseOnline（外网可达 / 尚未探测）
+        cases.push((
+            Evidence { link_up: true, has_ip: true, portal_reachable: Some(true), connectivity_ok: Some(true), now: 100, ..Default::default() },
+            ConnectionState::NoSenseOnline, Layer::Portal, NextAction::RefreshSession, false,
+        ));
+        cases.push((
+            Evidence { link_up: true, has_ip: true, now: 100, ..Default::default() },
+            ConnectionState::NoSenseOnline, Layer::Portal, NextAction::RetryProbe, false,
+        ));
+        // 7. AuthCoolingDown
+        cases.push((
+            Evidence { link_up: true, has_ip: true, portal_reachable: Some(true), cooldown_until: Some(145), now: 100, ..Default::default() },
+            ConnectionState::AuthCoolingDown, Layer::Auth, NextAction::WaitCooldown, false,
+        ));
+        // 8. SuspendedByPeer
+        cases.push((
+            Evidence { link_up: true, has_ip: true, portal_reachable: Some(true), suspended_by_peer: true, cooldown_until: Some(460), now: 100, ..Default::default() },
+            ConnectionState::SuspendedByPeer, Layer::Arbitration, NextAction::WaitPeer, true,
+        ));
+        // 9. Online（已确认在线优先级最高，即使同时存在冷却/让出/掉链路证据）
+        cases.push((
+            Evidence { link_up: false, link_kind: LinkKind::Wifi, has_ip: false, online_probe: OnlineProbe::ConfirmedOnline, auth_failure: AuthFailure::KickedByPeer, suspended_by_peer: true, cooldown_until: Some(999), now: 100, ..Default::default() },
+            ConnectionState::Online, Layer::Auth, NextAction::None, false,
+        ));
+
+        let mut seen = std::collections::BTreeSet::new();
+        for (ev, state, layer, action, requires_user) in cases {
+            let d = classify(&ev);
+            assert_eq!(d.state, state, "evidence={ev:?} -> {d:?}");
+            assert_eq!(d.layer, layer, "state={state:?}");
+            assert_eq!(d.next_action, action, "state={state:?}");
+            assert_eq!(d.requires_user, requires_user, "state={state:?}");
+            assert!(!d.summary.trim().is_empty(), "state={state:?} 缺少用户文案");
+            seen.insert(state.code());
+        }
+        assert_eq!(seen.len(), 9, "矩阵应覆盖全部 9 种连接状态");
+    }
+
+    #[test]
+    fn cooldown_boundary_and_diagnosis_helpers() {
+        let ev = Evidence {
+            cooldown_until: Some(100),
+            now: 100,
+            ..Default::default()
+        };
+        assert_eq!(ev.cooldown_remaining(), None, "截止时刻等于当前时间视为已到期");
+        let ev = Evidence {
+            cooldown_until: Some(99),
+            now: 100,
+            ..Default::default()
+        };
+        assert_eq!(ev.cooldown_remaining(), None);
+        let ev = Evidence {
+            cooldown_until: Some(101),
+            now: 100,
+            ..Default::default()
+        };
+        assert_eq!(ev.cooldown_remaining(), Some(1));
+
+        // 冷却已过期时不再阻断，直接进入会话/无感分支
+        let mut ev = base_online_evidence();
+        ev.cooldown_until = Some(1_000);
+        ev.online_probe = OnlineProbe::ConfirmedOffline;
+        let d = classify(&ev);
+        assert_eq!(d.state, ConnectionState::SessionExpired);
+        assert_eq!(d.next_action, NextAction::Reauth);
+        assert_eq!(d.retry_after_sec, None);
+    }
+
+    #[test]
+    fn suspended_by_peer_takes_priority_over_link_down_and_kick() {
+        let mut ev = base_online_evidence();
+        ev.suspended_by_peer = true;
+        ev.link_up = false;
+        ev.auth_failure = AuthFailure::KickedByPeer;
+        let d = classify(&ev);
+        assert_eq!(d.state, ConnectionState::SuspendedByPeer);
+        assert_eq!(d.next_action, NextAction::WaitPeer);
+        assert_eq!(d.layer, Layer::Arbitration);
+    }
+
+    #[test]
+    fn next_action_automatic_and_user_action_matrix() {
+        for action in [
+            NextAction::None,
+            NextAction::FixCredentials,
+            NextAction::WaitPeer,
+            NextAction::ConnectNetwork,
+        ] {
+            assert!(!action.is_automatic(), "{action:?} 不应由守护自动执行");
+        }
+        for action in [
+            NextAction::RenewIp,
+            NextAction::RefreshSession,
+            NextAction::Reauth,
+            NextAction::WaitCooldown,
+            NextAction::RetryProbe,
+        ] {
+            assert!(action.is_automatic(), "{action:?} 应可由守护自动重试");
+        }
+        for action in [NextAction::None, NextAction::RenewIp, NextAction::RefreshSession, NextAction::Reauth, NextAction::WaitCooldown, NextAction::FixCredentials, NextAction::RetryProbe] {
+            let json = serde_json::to_string(&action).unwrap();
+            let back: NextAction = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, action);
+        }
+    }
 }

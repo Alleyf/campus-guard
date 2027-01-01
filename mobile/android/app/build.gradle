@@ -52,3 +52,8 @@ android {
 
 
 
+
+dependencies {
+    // 仅用于「加密配置档案二维码」扫码导入；POM 仅传递依赖 zxing core，不引入 AppCompat
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+}

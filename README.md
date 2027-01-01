@@ -226,7 +226,8 @@ Windows 双击 `campus_guard.exe` 不会挂起终端（GUI 子系统）；配置
 - **系统网络事件**：Windows `NotifyIpInterfaceChange`、macOS `nw_path_monitor`、Android `ConnectivityManager.registerDefaultNetworkCallback`、iOS `NWPathMonitor` 四端均监听系统网络变化并立即补探，与定时轮询、休眠唤醒补探组成多触发；网络可用性探测与保活仍持续定期监测。
 - **声明式学校适配器**：`schema_version = 1` 的 `SchoolAdapter` + 本地回环 mock 门户合同测试；支持 `--school-validate=<id|file>`、`--school-test`、`--school-compile="<描述>"` 命令，并接入三平台 CI 与 24h soak / 空载资源基准脚本。
 - **加密档案迁移**：配置档案使用 PBKDF2-HMAC-SHA256 + ChaCha20-Poly1305 口令加密，可导出文件或 `campusguard://archive?d=...` 二维码载荷；错误口令或篡改内容会拒绝导入。桌面 CLI（`--export-archive` / `--import-archive`）与 Android / iOS「更多 → 加密档案迁移」使用同一格式。
-- 分发与签名评估见 [docs/distribution.md](docs/distribution.md)，版本节奏与验收清单见 [docs/release-plan.md](docs/release-plan.md)。
+- 分发与签名评估见 [docs/distribution.md](docs/distribution.md)，版本节奏与验收清单见 [docs/release-plan.md](docs/release-plan.md)，本地验收记录见 [docs/release-acceptance.md](docs/release-acceptance.md)。
+- 移动端自动化验收使用 [mobile-runner](mobile-runner/README.md)：GitHub Actions 在 Android 模拟器与 iOS Simulator 上安装、启动并断言首屏；真机仍用于相机扫码、Keychain、后台调度与真实校园网认证抽检。
 
 ## 原理与机制架构
 

@@ -214,6 +214,9 @@ impl MobileCore {
         } else {
             (state.last_status.clone(), state.last_detail.clone())
         };
+        let paused_until = state
+            .paused_until
+            .filter(|until| *until > crate::history::now_epoch());
         Self {
             cfg,
             state,
@@ -234,7 +237,7 @@ impl MobileCore {
             last_vpn_bypass: false,
             started_at: Instant::now(),
             last_save: Instant::now(),
-            paused_until: None,
+            paused_until,
             lease: crate::lease::LeaseBook::load_or_init(&config::data_dir()),
         }
     }
@@ -327,6 +330,7 @@ impl MobileCore {
         self.state.last_status = self.last_net.0.clone();
         self.state.last_detail = self.last_net.1.clone();
         let mut st = self.state.clone();
+        st.paused_until = self.paused_until.filter(|until| *until > now);
         trim_logs(&mut st.logs, self.cfg.log_limit);
         st.uptime_sec = self.state.uptime_sec.saturating_add(self.started_at.elapsed().as_secs());
         st.trim_daily();
@@ -1577,6 +1581,7 @@ impl MobileCore {
                 self.cfg = clamp(imported);
                 self.cfg.save().map_err(|e| format!("保存配置失败：{e}"))?;
                 self.paused_until = None;
+                self.state.paused_until = None;
                 self.last_account = None;
                 self.last_net = ("unknown".into(), "已导入配置档案，等待探测".into());
                 self.log(format!(
@@ -1826,4 +1831,104 @@ mod tests {
         assert_eq!(base64_decode_mobile(&encoded).as_deref(), Some(&raw[..]));
         assert!(base64_decode_mobile("!!!not-base64!!!").is_none());
     }
+
+    #[test]
+    fn pause_auto_hour_resume_and_default_modes() {
+        let dir = std::env::temp_dir().join(format!("campusguard-pause-test-{}", now_epoch()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut core = MobileCore::new(dir.to_str().unwrap());
+        core.network_wifi = Some(true);
+        core.local_ip = "10.0.0.5".into();
+        let before = now_epoch();
+        let resp: Value = serde_json::from_str(&core.call("pause_auto", r#"{"mode":"hour"}"#)).unwrap();
+        let data = resp["data"].as_object().unwrap();
+        let until = data["paused_until"].as_u64().unwrap();
+        assert!(until >= before + 3599 && until <= before + 3602, "应为 1 小时暂停：{until}");
+        assert_eq!(data["diagnosis"]["state"], "auth_cooling_down");
+        assert_eq!(data["diagnosis"]["next_action"], "wait_cooldown");
+        assert!(core.paused_until.is_some());
+        assert!(core.state.logs.iter().any(|l| l.contains("已暂停自动守护 1 小时")));
+
+        // 未知 mode 走默认 1 小时
+        let resp: Value = serde_json::from_str(&core.call("pause_auto", r#"{"mode":"unknown"}"#)).unwrap();
+        let data = resp["data"].as_object().unwrap();
+        let until2 = data["paused_until"].as_u64().unwrap();
+        assert!(until2 >= before + 3599);
+
+        // resume 清除暂停，诊断回到探测前的“待确认”而不是冷却
+        let resp: Value = serde_json::from_str(&core.call("pause_auto", r#"{"mode":"resume"}"#)).unwrap();
+        let data = resp["data"].as_object().unwrap();
+        assert!(data["paused_until"].is_null());
+        assert!(core.paused_until.is_none());
+        assert_eq!(data["diagnosis"]["state"], "no_sense_online");
+        assert!(core.state.logs.iter().any(|l| l.contains("已恢复自动守护")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pause_auto_tomorrow_targets_local_seven_am() {
+        let dir = std::env::temp_dir().join(format!("campusguard-pause-tomorrow-{}", now_epoch()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut core = MobileCore::new(dir.to_str().unwrap());
+        let now = now_epoch();
+        let local = now + 8 * 3600;
+        let day_start = local - local % 86400;
+        let expected = day_start + 86400 + 7 * 3600 - 8 * 3600;
+        let resp: Value = serde_json::from_str(&core.call("pause_auto", r#"{"mode":"tomorrow"}"#)).unwrap();
+        assert_eq!(resp["data"]["paused_until"].as_u64(), Some(expected));
+        assert!(expected > now);
+        assert!(core.state.logs.iter().any(|l| l.contains("已暂停自动守护至明天 07:00")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pause_auto_survives_restart_and_expired_pause_is_ignored() {
+        let dir = std::env::temp_dir().join(format!("campusguard-pause-persist-{}", now_epoch()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut core = MobileCore::new(dir.to_str().unwrap());
+        let resp: Value = serde_json::from_str(&core.call("pause_auto", r#"{"mode":"hour"}"#)).unwrap();
+        let until = resp["data"]["paused_until"].as_u64().unwrap();
+        let reloaded = MobileCore::new(dir.to_str().unwrap());
+        assert_eq!(reloaded.paused_until, Some(until), "手动暂停应跨重启保留");
+
+        // 已过期的暂停在启动时忽略，且快照不再展示
+        let mut state = PersistedState::load();
+        state.paused_until = Some(now_epoch().saturating_sub(1));
+        state.save();
+        let expired = MobileCore::new(dir.to_str().unwrap());
+        assert_eq!(expired.paused_until, None);
+        assert!(expired.snapshot_json()["paused_until"].is_null());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn diagnosis_reflects_peer_lease_and_wifi_layer() {
+        let dir = std::env::temp_dir().join(format!("campusguard-diag-test-{}", now_epoch()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut core = MobileCore::new(dir.to_str().unwrap());
+        core.cfg.username = "student1".into();
+        core.network_wifi = Some(false);
+        core.network_ssid.clear();
+        core.local_ip.clear();
+        core.last_net = ("linkdown".into(), "Wi-Fi 已关闭".into());
+        let d = core.diagnosis();
+        assert_eq!(d.state.code(), "link_down");
+        assert_eq!(d.layer, crate::connection::Layer::Link);
+
+        core.network_wifi = Some(true);
+        core.local_ip = "10.0.0.5".into();
+        core.last_net = ("portal".into(), "检测到认证页面".into());
+        core.lease.note_kicked("student1", now_epoch());
+        let d = core.diagnosis();
+        assert_eq!(d.state.code(), "suspended_by_peer");
+        assert!(d.requires_user);
+        let snap = core.snapshot_json();
+        assert!(snap["yield_remaining_sec"].as_u64().unwrap() > 0);
+
+        // 手动立即重连会收回租约（不依赖真实网络：先断言 claim 后的租约状态）
+        core.lease.claim("student1", now_epoch());
+        assert!(!core.lease.is_yielding("student1", now_epoch()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

@@ -1,0 +1,22 @@
+[
+  {
+    "name": "start_ios",
+    "arguments": {"udid": "__IOS_UDID__"}
+  },
+  {
+    "name": "run_matrix",
+    "arguments": {
+      "targets": ["main"],
+      "steps": [
+        {"name": "wait_ready", "arguments": {"timeout_ms": 300000}},
+        {"name": "install", "arguments": {"path": "__IOS_APP__"}},
+        {"name": "launch", "arguments": {"id": "com.campusguard.mobile"}},
+        {"name": "wait_for", "arguments": {"label": "CampusGuard", "timeout_ms": 60000}},
+        {"name": "wait_for", "arguments": {"label": "立即重连", "timeout_ms": 30000}}
+      ],
+      "snapshot": {"limit": 40}
+    }
+  },
+  {"name": "screenshot", "arguments": {}},
+  {"name": "stop", "arguments": {}}
+]

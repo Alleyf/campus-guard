@@ -5147,6 +5147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             || a.starts_with("--select-school=")
             || a.starts_with("--school-validate=") || a == "--school-test"
             || a.starts_with("--school-compile=")
+            || a.starts_with("--verify-release=")
             || a == "--platform-json"
             || a.starts_with("--export-archive=") || a.starts_with("--import-archive=")
     }) {
@@ -5182,11 +5183,47 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(format!("适配器校验失败：\n- {}", errs.join("\n- ")).into());
     }
     if let Some(desc) = arg_value(&args, "--school-compile=") {
-        let draft = campus_core::adapter::SchoolAdapter::compile_draft(&desc);
+        let (draft, notes) = campus_core::adapter::SchoolAdapter::compile_draft_report(&desc);
         println!("{}", serde_json::to_string_pretty(&draft)?);
+        for note in notes {
+            eprintln!("提示：{note}");
+        }
         let errs = draft.validate();
         if !errs.is_empty() {
             eprintln!("提示：草案仍需人工补全字段：{}", errs.join("；"));
+        }
+        return Ok(());
+    }
+    if let Some(path) = arg_value(&args, "--verify-release=") {
+        let bytes = std::fs::read(&path)
+            .map_err(|e| format!("无法读取更新清单 {path}：{e}"))?;
+        let manifest = campus_core::update::verify_manifest(&bytes, None)
+            .map_err(|e| format!("更新清单验签失败：{e}"))?;
+        println!(
+            "✔ 更新清单验签通过：version={} tag={} assets={}",
+            manifest.release.version,
+            manifest.release.tag,
+            manifest.release.assets.len()
+        );
+        for asset in &manifest.release.assets {
+            println!("  - {} ({} 字节) {}", asset.name, asset.size, asset.sha256);
+        }
+        if let Some(dir) = arg_value(&args, "--asset-dir=") {
+            let mut failures = Vec::new();
+            for asset in &manifest.release.assets {
+                let asset_path = std::path::Path::new(&dir).join(&asset.name);
+                if !asset_path.is_file() {
+                    failures.push(format!("缺少资产文件：{}", asset_path.display()));
+                    continue;
+                }
+                match campus_core::update::verify_asset_file(&asset_path, asset) {
+                    Ok(()) => println!("✔ 资产校验通过：{}（{} 字节，SHA-256 匹配）", asset.name, asset.size),
+                    Err(e) => failures.push(format!("{} 校验失败：{e}", asset.name)),
+                }
+            }
+            if !failures.is_empty() {
+                return Err(format!("发布资产校验未通过：\n- {}", failures.join("\n- ")).into());
+            }
         }
         return Ok(());
     }

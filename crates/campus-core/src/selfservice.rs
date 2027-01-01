@@ -690,19 +690,31 @@ fn pairs_form(pairs: &[(&str, &str)]) -> String {
         .join("&")
 }
 
+/// 当前学校适配器的自助服务规格；运行时配置 `self_service_url` 优先覆盖适配器默认根地址。
+fn self_service_spec(cfg: &Config) -> crate::adapter::SelfServiceSpec {
+    use crate::adapter::{SchoolAdapter, SelfServiceSpec};
+    let id = cfg.school_id.trim();
+    let all = crate::schools::load_all();
+    let adapter = if id.is_empty() {
+        SchoolAdapter::hust()
+    } else {
+        SchoolAdapter::builtin(id)
+            .or_else(|| crate::schools::find(&all, id).map(SchoolAdapter::from_profile))
+            .unwrap_or_else(SchoolAdapter::hust)
+    };
+    let mut spec = adapter.self_service.unwrap_or_else(SelfServiceSpec::default);
+    if !cfg.self_service_url.trim().is_empty() {
+        spec.base = cfg.self_service_url.trim().to_string();
+    }
+    // 无自助服务适配器的学校若仍出现旧配置，沿用历史 HUST 默认根地址兜底，避免空 URL 崩溃
+    if spec.normalized_base().is_empty() {
+        spec.base = "http://myself.hust.edu.cn:8080/selfservice/".into();
+    }
+    spec
+}
+
 fn self_base(cfg: &Config) -> String {
-    let s = cfg.self_service_url.trim();
-    let s = if s.is_empty() {
-        "http://myself.hust.edu.cn:8080/selfservice/"
-    } else {
-        s
-    };
-    let s = if s.ends_with('/') { s.to_string() } else { format!("{s}/") };
-    let s = if s.contains("/selfservice/") {
-        s
-    } else {
-        format!("{s}selfservice/")
-    };
+    let spec = self_service_spec(cfg);
     // 配置仍是默认域名时，优先门户 selfUrl 下发的可达内网 origin；
     // 公网 DNS 把 myself.hust.edu.cn 解析到 210.42.109.4，该地址 8080 端口不可达
     if is_default_self_host(cfg) {
@@ -710,7 +722,12 @@ fn self_base(cfg: &Config) -> String {
             return format!("{origin}/selfservice/");
         }
     }
-    s
+    spec.normalized_base()
+}
+
+fn sso_url(cfg: &Config) -> String {
+    let spec = self_service_spec(cfg);
+    format!("{}{}", self_base(cfg), spec.sso_path.trim_start_matches('/'))
 }
 
 fn host_of(url: &str) -> String {
@@ -789,8 +806,13 @@ fn diag_resp(resp: &net::HttpResp) -> String {
 }
 
 /// SAM 自助服务登录：login_self_hk.jsf → login_judge.jsf
-fn login_sam(base: &str, user: &str, pwd: &str) -> Result<String, String> {
-    let login_url = format!("{base}module/scgroup/web/login_self_hk.jsf");
+fn login_sam(
+    base: &str,
+    spec: &crate::adapter::SelfServiceSpec,
+    user: &str,
+    pwd: &str,
+) -> Result<String, String> {
+    let login_url = format!("{base}{}", spec.login_form_path.trim_start_matches('/'));
     let page = req(&login_url, "GET", &[], &[])?;
     let html = decode_gbk(&page.body);
     let key = html
@@ -812,7 +834,7 @@ fn login_sam(base: &str, user: &str, pwd: &str) -> Result<String, String> {
     ]);
     let cookie = decode_cookie(&page);
     let resp = req(
-        &format!("{base}module/scgroup/web/login_judge.jsf"),
+        &format!("{base}{}", spec.login_judge_path.trim_start_matches('/')),
         "POST",
         body.as_bytes(),
         &[
@@ -829,8 +851,13 @@ fn login_sam(base: &str, user: &str, pwd: &str) -> Result<String, String> {
 }
 
 /// 华科统一身份认证（CAS）登录：sso.jsf → pass.hust.edu.cn/cas/login
-fn login_cas(base: &str, user: &str, pwd: &str) -> Result<String, String> {
-    let sso = format!("{base}module/scgroup/web/sso.jsf");
+fn login_cas(
+    base: &str,
+    spec: &crate::adapter::SelfServiceSpec,
+    user: &str,
+    pwd: &str,
+) -> Result<String, String> {
+    let sso = format!("{base}{}", spec.sso_path.trim_start_matches('/'));
     let first = req(&sso, "GET", &[], &[])?;
     let cas_url = if first.location.is_empty() {
         String::new()
@@ -971,18 +998,15 @@ fn cas_error_text(html: &str) -> String {
     "统一身份认证未通过（若验证码无误，请确认填写的是智慧华中大统一身份认证密码，而非校园网 ePortal 密码）".into()
 }
 
-/// 自助服务入口暂不可达时，按华科 CAS 约定直接构造统一身份认证登录地址
-fn cas_login_url_for(sso: &str) -> String {
-    format!(
-        "http://pass.hust.edu.cn/cas/login?service={}",
-        enc_component(sso)
-    )
+/// 自助服务入口暂不可达时，按适配器模板直接构造统一身份认证登录地址
+fn cas_login_url_for(cfg: &Config, sso: &str) -> String {
+    self_service_spec(cfg).cas_login_url(sso)
 }
 
 /// 拉取统一身份认证登录表单与图形验证码（不提交凭据，无锁定风险）
 pub fn cas_challenge(cfg: &Config) -> Result<CasChallenge, String> {
     ensure_origin_learned(cfg);
-    let sso = format!("{}module/scgroup/web/sso.jsf", self_base(cfg));
+    let sso = sso_url(cfg);
     let mut degraded = false;
     let mut sso_cookie = String::new();
     let cas_url = match req(&sso, "GET", &[], &[]) {
@@ -993,7 +1017,7 @@ pub fn cas_challenge(cfg: &Config) -> Result<CasChallenge, String> {
         _ => {
             // 学校自助服务 8080 偶发超时时仍可展示验证码，避免误报验证码通道故障
             degraded = true;
-            cas_login_url_for(&sso)
+            cas_login_url_for(cfg, &sso)
         }
     };
     if !cas_url.contains("/cas/login") {
@@ -1276,7 +1300,7 @@ pub fn login_cas_with_code_and_pwd(
         }
     };
     let html = device_page(cfg, &session).map_err(PageError::into_message)?;
-    let count = parse_devices(&html).len();
+    let count = parse_devices_for(cfg, &html).len();
     cfg.self_service_cookie = session.cookie.clone();
     cfg.self_service_session_at = crate::history::now_epoch();
     cfg.self_service_session_expired = false;
@@ -1357,7 +1381,15 @@ fn first_arg(row: &str, func: &str) -> String {
 /// 解析 onlinedevice_list_hk.jsf 的服务端渲染 HTML（不依赖外部 HTML 解析器）
 /// 同时提取改名、强制下线、关闭无感认证所需的全部隐藏主键
 pub fn parse_devices(html: &str) -> Vec<OnlineDevice> {
-    let ns_pos = html.find("mainNSDeviceDiv").unwrap_or(usize::MAX);
+    parse_devices_with(html, &crate::adapter::DeviceParseSpec::default())
+}
+
+/// 按学校适配器提供的解析规则解析在线设备页。
+pub fn parse_devices_with(
+    html: &str,
+    spec: &crate::adapter::DeviceParseSpec,
+) -> Vec<OnlineDevice> {
+    let ns_pos = html.find(&spec.container_marker).unwrap_or(usize::MAX);
     let mut out: Vec<OnlineDevice> = Vec::new();
     let mut cursor = 0usize;
     for (idx, row) in html.split("<tr").enumerate() {
@@ -1368,14 +1400,14 @@ pub fn parse_devices(html: &str) -> Vec<OnlineDevice> {
             continue;
         }
         let no_sense = start > ns_pos;
-        let identifier = find_attr_text(row, "title=\"IP地址\"")
-            .or_else(|| find_attr_text(row, "title=\"MAC地址\""))
+        let identifier = find_attr_text(row, &spec.ip_title_marker)
+            .or_else(|| find_attr_text(row, &spec.mac_title_marker))
             .unwrap_or_default();
         if identifier.is_empty() {
             continue;
         }
-        let time = find_attr_text(row, "title=\"上线时间\"")
-            .or_else(|| find_attr_text(row, "title=\"无感认证的开启时间\""))
+        let time = find_attr_text(row, &spec.online_time_title_marker)
+            .or_else(|| find_attr_text(row, &spec.nosense_time_title_marker))
             .unwrap_or_default();
         let uuid = call_args(row, "showchangename")
             .into_iter()
@@ -1433,13 +1465,13 @@ pub fn parse_devices(html: &str) -> Vec<OnlineDevice> {
             if v.is_empty() { "kn".into() } else { v }
         };
         let category = row
-            .split("<img title=\"")
+            .split(&spec.category_prefix)
             .nth(1)
             .and_then(|s| s.split('"').next())
-            .unwrap_or("终端")
+            .unwrap_or(&spec.default_category)
             .to_string();
         let label_name = row
-            .split("class=\"devicelabel\"")
+            .split(&spec.label_marker)
             .nth(1)
             .and_then(|s| s.split("</div>").next())
             .map(|s| {
@@ -1457,7 +1489,7 @@ pub fn parse_devices(html: &str) -> Vec<OnlineDevice> {
         } else if !label_name.is_empty() {
             label_name
         } else {
-            "我的设备".to_string()
+            spec.default_name.clone()
         };
         let dev = OnlineDevice {
             name,
@@ -1508,11 +1540,14 @@ fn strip_tags(s: &str) -> String {
 }
 
 fn device_url(cfg: &Config) -> String {
-    format!("{}module/webcontent/web/onlinedevice_list_hk.jsf", self_base(cfg))
+    let spec = self_service_spec(cfg);
+    format!("{}{}", self_base(cfg), spec.device_page_path.trim_start_matches('/'))
 }
 
 fn ajax_url(cfg: &Config, method: &str) -> String {
-    format!("{}module/userself/web/userself_ajax.jsf?methodName={method}", self_base(cfg))
+    let spec = self_service_spec(cfg);
+    let path = spec.ajax_path.replace("{method}", method);
+    format!("{}{}", self_base(cfg), path.trim_start_matches('/'))
 }
 
 /// 设备页错误分类：区分「会话过期/未登录」与「网络异常」，避免把断网误报成 Cookie 过期
@@ -1537,7 +1572,10 @@ fn device_page(cfg: &Config, session: &SamSession) -> Result<String, PageError> 
         &[],
         &[
             ("Cookie", &session.cookie),
-            ("Referer", &format!("{}module/scgroup/web/", self_base(cfg))),
+            ("Referer", &{
+                let spec = self_service_spec(cfg);
+                format!("{}{}", self_base(cfg), spec.referer_path.trim_start_matches('/'))
+            }),
         ],
     )
     .map_err(|e| PageError::Other(format!("无法连接自助服务：{e}")))?;
@@ -1647,9 +1685,10 @@ fn ensure_session(cfg: &Config) -> Result<SamSession, String> {
                 }
             }
             let base = self_base(cfg);
+            let spec = self_service_spec(cfg);
             let user = cfg.username.trim();
             let pwd = cfg.password.trim();
-            if let Ok(ck) = login_sam(&base, user, pwd) {
+            if let Ok(ck) = login_sam(&base, &spec, user, pwd) {
                 if !ck.is_empty() {
                     if let Ok(s) = make_session(cfg, ck, "门户账号密码自动登录") {
                         clear_failure();
@@ -1672,6 +1711,7 @@ fn ensure_session(cfg: &Config) -> Result<SamSession, String> {
         ));
     }
     let base = self_base(cfg);
+    let spec = self_service_spec(cfg);
     let user = if cfg.self_service_username.trim().is_empty() {
         cfg.username.as_str()
     } else {
@@ -1679,8 +1719,13 @@ fn ensure_session(cfg: &Config) -> Result<SamSession, String> {
     };
     let pwd = cfg.self_service_password.trim();
     let mut last = "自助服务登录失败".to_string();
-    for login in [login_sam, login_cas] {
-        match login(&base, user, pwd) {
+    for kind in [0u8, 1u8] {
+        let result = if kind == 0 {
+            login_sam(&base, &spec, user, pwd)
+        } else {
+            login_cas(&base, &spec, user, pwd)
+        };
+        match result {
             Ok(ck) if !ck.is_empty() => match make_session(cfg, ck, "自助服务密码登录") {
                 Ok(s) => {
                     clear_failure();
@@ -1751,7 +1796,7 @@ pub fn import_cookie(cfg: &mut Config, cookie: &str) -> Result<usize, String> {
     let s = make_session(cfg, cleaned.clone(), "浏览器会话导入")
         .map_err(|e| format!("Cookie 未通过自助服务校验：{e}"))?;
     let html = device_page(cfg, &s).map_err(PageError::into_message)?;
-    let count = parse_devices(&html).len();
+    let count = parse_devices_for(cfg, &html).len();
     cfg.self_service_cookie = cleaned;
     cfg.self_service_session_at = crate::history::now_epoch();
     cfg.self_service_session_expired = false;
@@ -1836,7 +1881,11 @@ pub fn fetch_devices(cfg: &Config) -> Result<Vec<OnlineDevice>, String> {
     let session = ensure_session(cfg)?;
     let html = device_page(cfg, &session).map_err(PageError::into_message)?;
     clear_failure();
-    Ok(parse_devices(&html))
+    Ok(parse_devices_for(cfg, &html))
+}
+
+fn parse_devices_for(cfg: &Config, html: &str) -> Vec<OnlineDevice> {
+    parse_devices_with(html, &self_service_spec(cfg).device_parse)
 }
 
 /// 设备记录是否与本机上报的 Wi‑Fi IPv4 一致
@@ -1862,7 +1911,7 @@ pub fn online_account_from_selfservice(
     let session = ensure_session(cfg)?;
     let html = device_page(cfg, &session).map_err(PageError::into_message)?;
     clear_failure();
-    let devices = parse_devices(&html);
+    let devices = parse_devices_for(cfg, &html);
     let current = devices.iter().find(|d| device_matches_ip(d, local_ip));
     let fallback = devices.first();
     let chosen = current.or(fallback);
@@ -1900,6 +1949,51 @@ mod tests {
         assert!(devs.iter().any(|d| d.identifier == "10.0.0.13"));
         assert!(devs.iter().any(|d| d.identifier == "AA-BB-CC-DD-EE-22" && d.kind == DeviceKind::NoSense));
         assert!(devs.iter().all(|d| !d.time.is_empty() && d.name == "我的设备"));
+    }
+
+    #[test]
+    fn parse_devices_respects_adapter_parse_spec() {
+        let html = include_str!("../../../assets/testdata/onlinedevice_list_hk.html");
+        let custom = html
+            .replace("mainNSDeviceDiv", "customNSDiv")
+            .replace("title=\"IP地址\"", "title=\"IP\"")
+            .replace("title=\"MAC地址\"", "title=\"MAC\"")
+            .replace("title=\"上线时间\"", "title=\"TIME\"")
+            .replace("title=\"无感认证的开启时间\"", "title=\"NS\"")
+            .replace("<img title=\"", "<img data-kind=\"")
+            .replace("class=\"devicelabel\"", "class=\"lbl\"");
+        // 默认 HUST 规则无法解析脱敏/改标记后的页面
+        assert!(parse_devices(&custom).is_empty());
+        let spec = crate::adapter::DeviceParseSpec {
+            container_marker: "customNSDiv".into(),
+            ip_title_marker: "title=\"IP\"".into(),
+            mac_title_marker: "title=\"MAC\"".into(),
+            online_time_title_marker: "title=\"TIME\"".into(),
+            nosense_time_title_marker: "title=\"NS\"".into(),
+            category_prefix: "<img data-kind=\"".into(),
+            default_category: "自定义终端".into(),
+            label_marker: "class=\"lbl\"".into(),
+            default_name: "适配器设备".into(),
+        };
+        let devs = parse_devices_with(&custom, &spec);
+        assert_eq!(devs.len(), 4);
+        assert!(devs.iter().any(|d| d.identifier == "10.0.0.12"));
+        assert!(devs.iter().any(|d| d.kind == DeviceKind::NoSense && d.identifier == "AA-BB-CC-DD-EE-22"));
+    }
+
+    #[test]
+    fn adapter_self_service_base_and_endpoints() {
+        let mut cfg = Config::default();
+        let spec = self_service_spec(&cfg);
+        assert_eq!(self_base(&cfg), "http://myself.hust.edu.cn:8080/selfservice/");
+        assert!(device_url(&cfg).ends_with("/selfservice/module/webcontent/web/onlinedevice_list_hk.jsf"));
+        assert!(sso_url(&cfg).ends_with("/selfservice/module/scgroup/web/sso.jsf"));
+        assert_eq!(ajax_url(&cfg, "kick"), format!("{}module/userself/web/userself_ajax.jsf?methodName=kick", self_base(&cfg)));
+        assert_eq!(spec.device_parse, crate::adapter::DeviceParseSpec::default());
+
+        cfg.self_service_url = "http://10.9.8.7:9000/selfservice/".into();
+        assert_eq!(self_base(&cfg), "http://10.9.8.7:9000/selfservice/");
+        assert!(device_url(&cfg).starts_with("http://10.9.8.7:9000/selfservice/module/"));
     }
 
     #[test]
@@ -1946,7 +2040,7 @@ mod tests {
     fn cas_login_url_fallback_encodes_service() {
         let sso = "http://myself.hust.edu.cn:8080/selfservice/module/scgroup/web/sso.jsf";
         assert_eq!(
-            cas_login_url_for(sso),
+            cas_login_url_for(&Config::default(), sso),
             "http://pass.hust.edu.cn/cas/login?service=http%3A%2F%2Fmyself.hust.edu.cn%3A8080%2Fselfservice%2Fmodule%2Fscgroup%2Fweb%2Fsso.jsf"
         );
     }

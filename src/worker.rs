@@ -430,6 +430,7 @@ impl Guard {
             uptime_sec: s.uptime_sec.saturating_add(s.started_at.elapsed().as_secs()),
             last_status: s.status.key().into(),
             last_detail: s.detail.clone(),
+            paused_until: None,
             daily: {
                 let mut daily = self.daily.clone();
                 while daily.len() > 90 {

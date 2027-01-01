@@ -372,11 +372,18 @@ impl Config {
         // 切换学校后需重新确认门户与账号登录，避免沿用上一所学校的会话配置
         self.school_onboarded = false;
         // 运行时学校参数统一经由声明式 SchoolAdapter 编译，避免 UI/核心各自维护一份学校逻辑。
-        let adapter = crate::adapter::SchoolAdapter::from_profile(s);
+        // 内置适配器优先，自定义档案再走 from_profile；这样 HUST 的历史端口等细节不会丢失。
+        let adapter = crate::adapter::SchoolAdapter::builtin(s.id.trim())
+            .unwrap_or_else(|| crate::adapter::SchoolAdapter::from_profile(s));
         self.portal_base = adapter.portal.base;
         self.portal_url = adapter.portal.index_url;
         self.check_targets = adapter.probes;
         self.online_marker = adapter.online_marker;
+        self.self_service_url = adapter
+            .self_service
+            .as_ref()
+            .map(|ss| ss.normalized_base())
+            .unwrap_or_default();
         // 自助服务会话与已保存的统一身份认证密码绑定原学校，切换学校后必须清空，避免误用旧校凭据
         self.self_service_cookie.clear();
         self.self_service_saved_password.clear();
@@ -473,5 +480,32 @@ mod tests {
         cfg.apply_portal_base("http://10.0.0.1:8080/eportal");
         assert_eq!(cfg.portal_base, "http://10.0.0.1:8080/eportal/");
         assert_eq!(cfg.portal_url, "http://10.0.0.1:8080/eportal/index.jsp");
+    }
+
+    #[test]
+    fn apply_school_syncs_adapter_self_service_url() {
+        let all = crate::schools::load_all();
+        let mut cfg = Config::default();
+        assert!(cfg.apply_school("hust", &all));
+        assert_eq!(cfg.self_service_url, "http://myself.hust.edu.cn:8080/selfservice/");
+        assert!(cfg.self_service_url.contains(":8080"), "HUST 自助服务保留历史端口");
+
+        let mut custom = crate::schools::hust();
+        custom.id = "demo-univ".into();
+        custom.name = "示例大学".into();
+        custom.short = "示例".into();
+        custom.self_service = "http://self.demo.edu.cn:8080/selfservice".into();
+        if let Some(p) = all.iter().find(|p| p.id == "hust") {
+            custom.portal_base = p.portal_base.clone();
+            custom.portal_url = p.portal_url.clone();
+        }
+        let custom_all = vec![custom];
+        assert!(cfg.apply_school("demo-univ", &custom_all));
+        assert_eq!(cfg.self_service_url, "http://self.demo.edu.cn:8080/selfservice/");
+        assert!(cfg.self_service_cookie.is_empty());
+
+        // 切回 HUST 能恢复内置适配器地址
+        assert!(cfg.apply_school("hust", &all));
+        assert_eq!(cfg.self_service_url, "http://myself.hust.edu.cn:8080/selfservice/");
     }
 }

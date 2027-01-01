@@ -30,6 +30,14 @@ CampusGuard v1.8.0
   campus_guard.exe --autostart=status  查询开机自启状态（on / off 可启停）
   campus_guard.exe --notify-test       系统通知自检
   campus_guard.exe --minimized         仅托盘启动（配合开机自启）
+  campus_guard.exe --school-validate=<id|file>  校验学校适配器（hust 或 JSON 文件）
+  campus_guard.exe --school-test       运行内置 mock 门户合同自检（不访问真实校园网）
+  campus_guard.exe --school-compile="<描述>"    从描述生成学校适配器草案 JSON
+  campus_guard.exe --verify-release=<release.json> [--asset-dir=<目录>]
+                                        离线校验更新清单 Ed25519 签名及资产 SHA-256
+  campus_guard.exe --platform-json     输出当前平台能力矩阵
+  campus_guard.exe --export-archive=<file> / --import-archive=<file>
+                                        导出/导入加密配置档案（口令通过 CG_ARCHIVE_PASSPHRASE 环境变量提供）
 
 数据与自启
 - 配置文件均保存在 exe 同目录：config.json / guard_state.json / ui_state.json /
@@ -41,6 +49,13 @@ CampusGuard v1.8.0
 
 提示词
 - AGENT_SETUP_PROMPT.txt 可直接复制给 AI Agent，用于抓包适配新学校门户并生成 schools.json
+
+发布前验收脚本
+  Windows:  pwsh packaging/bench_idle.ps1 -Seconds 60
+            pwsh packaging/soak.ps1 -Hours 24
+  Linux/macOS: bash packaging/bench_idle.sh -s 60
+               bash packaging/soak.sh -H 24
+  移动端模拟器冒烟：见仓库 mobile-runner/README.md（GitHub Actions 自动运行）
 
 构建源码
   cargo test && cargo build --release

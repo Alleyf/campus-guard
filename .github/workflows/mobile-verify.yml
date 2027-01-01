@@ -1,0 +1,209 @@
+name: Mobile verification (mobile-runner)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master, main]
+    paths:
+      - 'mobile/**'
+      - 'mobile-runner/**'
+      - 'crates/**'
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/mobile-verify.yml'
+  pull_request:
+    paths:
+      - 'mobile/**'
+      - 'mobile-runner/**'
+      - 'crates/**'
+      - '.github/workflows/mobile-verify.yml'
+
+permissions:
+  contents: read
+
+env:
+  MOBILE_RUNNER_VERSION: "0.2.0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  android-smoke:
+    name: Android emulator smoke (mobile-runner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      MOBILE_ANDROID_ACCEL: "on"
+      MOBILE_ANDROID_GPU: swiftshader
+      MOBILE_ANDROID_RAM_MB: "2048"
+      MOBILE_ANDROID_BOOT_TIMEOUT_SECS: "300"
+      MOBILE_ANDROID_CONSOLE: "0"
+      MOBILE_IDLE_PAUSE_SECS: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - name: Install Android NDK, platform, build tools and emulator image
+        run: |
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0" \
+            "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64" >/dev/null
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - name: Build Rust libraries and release APK
+        run: |
+          bash mobile/android/build_rust.sh "$ANDROID_NDK_HOME"
+          cd mobile/android
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+          mkdir -p ../../artifacts
+          cp app/build/outputs/apk/release/app-release.apk ../../artifacts/campusguard-android.apk
+          ls -lh ../../artifacts/campusguard-android.apk
+      - name: Enable KVM and create disposable AVD
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -c /dev/kvm
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then sudo chown "$(id -u)" /dev/kvm; fi
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd \
+            --name MobileRunner --package "system-images;android-35;google_apis;x86_64" --device pixel
+          echo "ANDROID_USER_HOME=$ANDROID_USER_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_EMULATOR_HOME=$ANDROID_EMULATOR_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx MobileRunner
+      - name: Install mobile-runner
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/mobile-runner.zip" \
+            "https://github.com/nassim-arifette/mobile-runner/releases/download/v${MOBILE_RUNNER_VERSION}/mobile-runner-${MOBILE_RUNNER_VERSION}-x64.zip"
+          curl -fsSL -o "$RUNNER_TEMP/mobile-runner-sha.txt" \
+            "https://github.com/nassim-arifette/mobile-runner/releases/download/v${MOBILE_RUNNER_VERSION}/SHA256SUMS.txt"
+          (cd "$RUNNER_TEMP" && grep " mobile-runner-${MOBILE_RUNNER_VERSION}-x64.zip$" mobile-runner-sha.txt | sha256sum -c -)
+          unzip -q "$RUNNER_TEMP/mobile-runner.zip" -d "$RUNNER_TEMP/mobile-runner-dist"
+          BIN_DIR="$(dirname "$(find "$RUNNER_TEMP/mobile-runner-dist" -path '*/linux-x64/mobile-runner' -type f -print -quit)")"
+          echo "$BIN_DIR" >> "$GITHUB_PATH"
+          "$BIN_DIR/mobile-runner" --version
+      - name: Run mobile-runner Android smoke scenario
+        run: |
+          set -euo pipefail
+          export MOBILE_ANDROID_LOG="$RUNNER_TEMP/android-emulator.log"
+          trap 'tail -120 "$MOBILE_ANDROID_LOG" || true' ERR
+          mkdir -p artifacts/mobile-runner-android
+          mobile-runner run mobile-runner/android-smoke.json artifacts/mobile-runner-android | tee "$RUNNER_TEMP/android-smoke.jsonl"
+      - name: Upload Android verification artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-runner-android
+          path: |
+            artifacts/mobile-runner-android
+            ${{ runner.temp }}/android-smoke.jsonl
+          if-no-files-found: warn
+
+  ios-smoke:
+    name: iOS Simulator smoke (mobile-runner)
+    runs-on: macos-15
+    timeout-minutes: 75
+    env:
+      MOBILE_IOS_HEADLESS: "1"
+      MOBILE_WDA_INSTALL: "1"
+      MOBILE_WDA_PREBUILT: ${{ runner.temp }}/wda-simulator
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim,x86_64-apple-ios
+      - name: Build iOS Simulator app
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          bash mobile/ios/build_simulator.sh
+          APP="$PWD/mobile/ios/build/sim/Build/Products/Debug-iphonesimulator/CampusGuard.app"
+          test -d "$APP"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
+          xcrun simctl list devices available
+      - name: Install mobile-runner
+        run: |
+          set -euo pipefail
+          if [[ "$(uname -m)" == "arm64" ]]; then ASSET="mobile-runner-${MOBILE_RUNNER_VERSION}-macos-arm64.zip"; else ASSET="mobile-runner-${MOBILE_RUNNER_VERSION}-macos-x64.zip"; fi
+          curl -fsSL -o "$RUNNER_TEMP/mobile-runner.zip" \
+            "https://github.com/nassim-arifette/mobile-runner/releases/download/v${MOBILE_RUNNER_VERSION}/${ASSET}"
+          curl -fsSL -o "$RUNNER_TEMP/mobile-runner-sha.txt" \
+            "https://github.com/nassim-arifette/mobile-runner/releases/download/v${MOBILE_RUNNER_VERSION}/SHA256SUMS.txt"
+          (cd "$RUNNER_TEMP" && grep " ${ASSET}$" mobile-runner-sha.txt | sha256sum -c -)
+          unzip -q "$RUNNER_TEMP/mobile-runner.zip" -d "$RUNNER_TEMP/mobile-runner-dist"
+          BIN="$(find "$RUNNER_TEMP/mobile-runner-dist" -name mobile-runner -type f -perm -u+x -print -quit)"
+          chmod +x "$BIN"
+          echo "$(dirname "$BIN")" >> "$GITHUB_PATH"
+          "$BIN" --version
+      - name: Install Appium XCUITest driver and prebuild WebDriverAgent
+        run: |
+          set -euo pipefail
+          export APPIUM_HOME="$RUNNER_TEMP/ios-appium-home"
+          export PATH="$RUNNER_TEMP/ios-tools/bin:$PATH"
+          npm install --global --prefix "$RUNNER_TEMP/ios-tools" --no-audit --no-fund appium@3.9.1
+          appium driver install xcuitest@12.12.4
+          appium driver list --installed
+          project="$(find "$APPIUM_HOME" -name WebDriverAgent.xcodeproj -type d -print -quit)"
+          test -d "$project"
+          xcodebuild -quiet build-for-testing -project "$project" -scheme WebDriverAgentRunner \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$MOBILE_WDA_PREBUILT" \
+            CODE_SIGNING_ALLOWED=NO
+          test -d "$MOBILE_WDA_PREBUILT/Build/Products/Debug-iphonesimulator/WebDriverAgentRunner-Runner.app"
+          echo "APPIUM_HOME=$APPIUM_HOME" >> "$GITHUB_ENV"
+          echo "PATH=$RUNNER_TEMP/ios-tools/bin:$PATH" >> "$GITHUB_ENV"
+      - name: Render iOS scenario and run mobile-runner smoke
+        run: |
+          set -euo pipefail
+          UDID="$(python3 - <<'PY'
+          import json, subprocess
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              for dev in devices:
+                  if dev.get("isAvailable") and dev.get("name", "").startswith("iPhone"):
+                      candidates.append((dev.get("state") == "Shutdown", runtime, dev))
+          if not candidates:
+              raise SystemExit("no available iPhone simulator")
+          shutdown = [c for c in candidates if c[0]]
+          pool = shutdown or candidates
+          pool.sort(key=lambda c: c[1])
+          print(pool[-1][2]["udid"])
+          PY
+          )"
+          echo "Using simulator UDID=$UDID"
+          xcrun simctl shutdown "$UDID" 2>/dev/null || true
+          APP="$PWD/mobile/ios/build/sim/Build/Products/Debug-iphonesimulator/CampusGuard.app"
+          python3 - "$UDID" "$APP" <<'PY'
+          import pathlib, sys
+          udid, app = sys.argv[1], sys.argv[2]
+          text = pathlib.Path("mobile-runner/ios-smoke.json").read_text()
+          pathlib.Path("mobile-runner/ios-smoke.generated.json").write_text(
+              text.replace("__IOS_UDID__", udid).replace("__IOS_APP__", app))
+          PY
+          mkdir -p artifacts/mobile-runner-ios
+          mobile-runner run mobile-runner/ios-smoke.generated.json artifacts/mobile-runner-ios | tee "$RUNNER_TEMP/ios-smoke.jsonl"
+      - name: Upload iOS verification artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-runner-ios
+          path: |
+            artifacts/mobile-runner-ios
+            ${{ runner.temp }}/ios-smoke.jsonl
+          if-no-files-found: warn

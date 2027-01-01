@@ -52,6 +52,8 @@
     </dict>
     <key>NSLocalNetworkUsageDescription</key>
     <string>用于探测并连接校园网认证门户与自助服务内网地址。</string>
+    <key>NSCameraUsageDescription</key>
+    <string>仅用于扫描 CampusGuard 加密配置档案二维码，不会录制或上传画面。</string>
     <key>UIBackgroundModes</key>
     <array>
         <string>fetch</string>

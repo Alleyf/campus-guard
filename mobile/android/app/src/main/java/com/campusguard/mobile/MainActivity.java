@@ -50,6 +50,9 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.google.zxing.integration.android.IntentIntegrator;
+import com.google.zxing.integration.android.IntentResult;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -205,6 +208,12 @@ public class MainActivity extends Activity {
     private Bitmap schoolLogoBitmap = null;
     private String schoolLogoForId = "";
 
+    // 加密档案扫码导入
+    private static final int REQ_SCAN_ARCHIVE = 4107;
+    private static final int REQ_CAMERA_ARCHIVE = 4108;
+    private Dialog archiveDialog = null;
+    private EditText archivePayloadInput = null;
+
     @FunctionalInterface
     private interface CoreCall {
         JSONObject apply(String payload) throws Exception;
@@ -227,6 +236,59 @@ public class MainActivity extends Activity {
         renderAll();
         registerNetworkEvents();
         refresh();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_SCAN_ARCHIVE) {
+            IntentResult result = IntentIntegrator.parseActivityResult(resultCode, data);
+            if (result != null && result.getContents() != null) {
+                String payload = result.getContents().trim();
+                if (!payload.isEmpty()) {
+                    if (archivePayloadInput != null) {
+                        archivePayloadInput.setText(payload);
+                        archivePayloadInput.setSelection(archivePayloadInput.getText().length());
+                    }
+                    toast("已识别档案二维码，请核对口令后点击导入档案");
+                }
+            } else if (resultCode != RESULT_OK) {
+                toast("已取消扫码");
+            }
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_CAMERA_ARCHIVE) {
+            boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (granted) {
+                launchArchiveScanner();
+            } else {
+                toast("需要相机权限才能扫描二维码；也可以手动粘贴档案文本");
+            }
+        }
+    }
+
+    private void requestArchiveScan() {
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA_ARCHIVE);
+        } else {
+            launchArchiveScanner();
+        }
+    }
+
+    private void launchArchiveScanner() {
+        IntentIntegrator integrator = new IntentIntegrator(this);
+        integrator.setDesiredBarcodeFormats(IntentIntegrator.QR_CODE);
+        integrator.setPrompt("将 CampusGuard 配置档案二维码置于取景框内");
+        integrator.setBeepEnabled(false);
+        integrator.setBarcodeImageEnabled(false);
+        integrator.setOrientationLocked(true);
+        integrator.setCaptureActivity(ArchiveScanActivity.class);
+        integrator.setRequestCode(REQ_SCAN_ARCHIVE);
+        integrator.initiateScan();
     }
 
     @Override
@@ -1282,6 +1344,13 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(MATCH, dp(120));
         tlp.topMargin = dp(10);
         root.addView(text, tlp);
+        archivePayloadInput = text;
+        archiveDialog = dialog;
+
+        TextView scanBtn = outlinedButton("扫描档案二维码", v -> requestArchiveScan());
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        slp.topMargin = dp(10);
+        root.addView(scanBtn, slp);
 
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
@@ -1330,6 +1399,12 @@ public class MainActivity extends Activity {
         blp2.leftMargin = dp(8);
         actions.addView(importBtn, blp2);
         root.addView(actions, alp);
+        dialog.setOnDismissListener(d -> {
+            if (archiveDialog == dialog) {
+                archiveDialog = null;
+                archivePayloadInput = null;
+            }
+        });
         dialog.setContentView(root);
         dialog.show();
     }

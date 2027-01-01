@@ -29,11 +29,72 @@ fn default_kind_eportal() -> String {
     "eportal".into()
 }
 
+/// 自助服务在线设备页的 HTML 解析规则。
+///
+/// 不同学校可能使用不同的 SAM+ 版本或页面结构；把这组标记沉淀到适配器后，
+/// 解析器不再内置 HUST 专有标记，新增学校只需提供自己的字段/模板即可。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeviceParseSpec {
+    /// 在线设备表格容器标记（用于区分普通会话与无感认证设备）
+    #[serde(default = "default_container_marker")]
+    pub container_marker: String,
+    /// IP 地址单元格 title 属性标记
+    #[serde(default = "default_ip_title_marker")]
+    pub ip_title_marker: String,
+    /// MAC 地址单元格 title 属性标记
+    #[serde(default = "default_mac_title_marker")]
+    pub mac_title_marker: String,
+    /// 上线时间单元格 title 属性标记
+    #[serde(default = "default_online_time_title_marker")]
+    pub online_time_title_marker: String,
+    /// 无感认证开启时间单元格 title 属性标记
+    #[serde(default = "default_nosense_time_title_marker")]
+    pub nosense_time_title_marker: String,
+    /// 设备分类图标前缀
+    #[serde(default = "default_category_prefix")]
+    pub category_prefix: String,
+    /// 无法识别分类时的默认值
+    #[serde(default = "default_category")]
+    pub default_category: String,
+    /// 设备自定义标签容器标记
+    #[serde(default = "default_label_marker")]
+    pub label_marker: String,
+    /// 设备无名称时的默认展示名
+    #[serde(default = "default_device_name")]
+    pub default_name: String,
+}
+
+fn default_container_marker() -> String { "mainNSDeviceDiv".into() }
+fn default_ip_title_marker() -> String { "title=\"IP地址\"".into() }
+fn default_mac_title_marker() -> String { "title=\"MAC地址\"".into() }
+fn default_online_time_title_marker() -> String { "title=\"上线时间\"".into() }
+fn default_nosense_time_title_marker() -> String { "title=\"无感认证的开启时间\"".into() }
+fn default_category_prefix() -> String { "<img title=\"".into() }
+fn default_category() -> String { "终端".into() }
+fn default_label_marker() -> String { "class=\"devicelabel\"".into() }
+fn default_device_name() -> String { "我的设备".into() }
+
+impl Default for DeviceParseSpec {
+    fn default() -> Self {
+        Self {
+            container_marker: default_container_marker(),
+            ip_title_marker: default_ip_title_marker(),
+            mac_title_marker: default_mac_title_marker(),
+            online_time_title_marker: default_online_time_title_marker(),
+            nosense_time_title_marker: default_nosense_time_title_marker(),
+            category_prefix: default_category_prefix(),
+            default_category: default_category(),
+            label_marker: default_label_marker(),
+            default_name: default_device_name(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SelfServiceSpec {
-    /// 自助服务根地址
+    /// 自助服务根地址（可以带或不带 `/selfservice/` 后缀）
     pub base: String,
-    /// 在线设备列表页相对路径
+    /// 在线设备列表页相对路径（旧版兼容字段）
     #[serde(default = "default_device_list_path")]
     pub device_list_path: String,
     /// 登录页相对路径
@@ -42,6 +103,30 @@ pub struct SelfServiceSpec {
     /// 页面编码（`gbk` / `utf-8`）
     #[serde(default = "default_encoding")]
     pub encoding: String,
+    /// 在线设备列表页实际请求路径（相对于自助服务根地址）
+    #[serde(default = "default_device_page_path")]
+    pub device_page_path: String,
+    /// SAM 登录表单页相对路径
+    #[serde(default = "default_login_form_path")]
+    pub login_form_path: String,
+    /// SAM 登录提交相对路径
+    #[serde(default = "default_login_judge_path")]
+    pub login_judge_path: String,
+    /// 统一身份认证入口相对路径
+    #[serde(default = "default_sso_path")]
+    pub sso_path: String,
+    /// 设备操作 AJAX 路径模板，`{method}` 会被替换为方法名
+    #[serde(default = "default_ajax_path")]
+    pub ajax_path: String,
+    /// 请求设备页时携带的 Referer 相对路径
+    #[serde(default = "default_referer_path")]
+    pub referer_path: String,
+    /// CAS 登录地址模板，`{service}` 会被替换为 URL 编码后的 SSO 地址
+    #[serde(default = "default_cas_login_url_template")]
+    pub cas_login_url_template: String,
+    /// 在线设备页 HTML 解析规则
+    #[serde(default)]
+    pub device_parse: DeviceParseSpec,
 }
 
 fn default_device_list_path() -> String {
@@ -52,6 +137,71 @@ fn default_login_path() -> String {
 }
 fn default_encoding() -> String {
     "gbk".into()
+}
+fn default_device_page_path() -> String {
+    "/module/webcontent/web/onlinedevice_list_hk.jsf".into()
+}
+fn default_login_form_path() -> String {
+    "/module/scgroup/web/login_self_hk.jsf".into()
+}
+fn default_login_judge_path() -> String {
+    "/module/scgroup/web/login_judge.jsf".into()
+}
+fn default_sso_path() -> String {
+    "/module/scgroup/web/sso.jsf".into()
+}
+fn default_ajax_path() -> String {
+    "/module/userself/web/userself_ajax.jsf?methodName={method}".into()
+}
+fn default_referer_path() -> String {
+    "/module/scgroup/web/".into()
+}
+fn default_cas_login_url_template() -> String {
+    "http://pass.hust.edu.cn/cas/login?service={service}".into()
+}
+
+impl Default for SelfServiceSpec {
+    fn default() -> Self {
+        Self {
+            base: String::new(),
+            device_list_path: default_device_list_path(),
+            login_path: default_login_path(),
+            encoding: default_encoding(),
+            device_page_path: default_device_page_path(),
+            login_form_path: default_login_form_path(),
+            login_judge_path: default_login_judge_path(),
+            sso_path: default_sso_path(),
+            ajax_path: default_ajax_path(),
+            referer_path: default_referer_path(),
+            cas_login_url_template: default_cas_login_url_template(),
+            device_parse: DeviceParseSpec::default(),
+        }
+    }
+}
+
+impl SelfServiceSpec {
+    /// 规范化后的自助服务根地址（始终以 `/selfservice/` 结尾）。
+    pub fn normalized_base(&self) -> String {
+        let mut s = self.base.trim().trim_end_matches('/').to_string();
+        if s.is_empty() {
+            return String::new();
+        }
+        if !s.ends_with("/selfservice") && !s.contains("/selfservice/") {
+            s.push_str("/selfservice");
+        }
+        s.push('/');
+        s
+    }
+
+    /// 拼接相对于自助服务根地址的路径（自动处理前导斜杠）。
+    pub fn endpoint(&self, path: &str) -> String {
+        format!("{}{}", self.normalized_base(), path.trim_start_matches('/'))
+    }
+
+    pub fn cas_login_url(&self, sso: &str) -> String {
+        self.cas_login_url_template
+            .replace("{service}", &crate::net::enc_component(sso))
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -90,10 +240,8 @@ impl SchoolAdapter {
             None
         } else {
             Some(SelfServiceSpec {
-                base: p.self_service.trim_end_matches('/').to_string(),
-                device_list_path: default_device_list_path(),
-                login_path: default_login_path(),
-                encoding: default_encoding(),
+                base: p.self_service.trim().to_string(),
+                ..SelfServiceSpec::default()
             })
         };
         Self {
@@ -127,10 +275,8 @@ impl SchoolAdapter {
     pub fn hust() -> Self {
         let mut a = Self::from_profile(&crate::schools::hust());
         a.self_service = Some(SelfServiceSpec {
-            base: "http://myself.hust.edu.cn".into(),
-            device_list_path: "/selfservice/onlinedevice_list.jsp".into(),
-            login_path: "/selfservice/index.jsp".into(),
-            encoding: "gbk".into(),
+            base: "http://myself.hust.edu.cn:8080".into(),
+            ..SelfServiceSpec::default()
         });
         a
     }
@@ -185,9 +331,13 @@ impl SchoolAdapter {
         if self.probes.is_empty() {
             errs.push("probes 至少需要一个在线探测地址".into());
         }
+        let mut seen_probes = std::collections::BTreeSet::new();
         for p in &self.probes {
             if !is_http_url(p) {
                 errs.push(format!("probes 包含非法地址：{p}"));
+            }
+            if !seen_probes.insert(p.trim().to_ascii_lowercase()) {
+                errs.push(format!("probes 存在重复地址：{p}"));
             }
         }
         if self.online_marker.trim().is_empty() {
@@ -199,6 +349,33 @@ impl SchoolAdapter {
             }
             if !matches!(ss.encoding.to_ascii_lowercase().as_str(), "gbk" | "utf-8" | "utf8") {
                 errs.push(format!("self_service.encoding 不受支持：{}", ss.encoding));
+            }
+            if ss.device_page_path.trim().is_empty() || !ss.device_page_path.trim().starts_with('/') {
+                errs.push("self_service.device_page_path 必须以 / 开头且不能为空".into());
+            }
+            if ss.sso_path.trim().is_empty() || !ss.sso_path.trim().starts_with('/') {
+                errs.push("self_service.sso_path 必须以 / 开头且不能为空".into());
+            }
+            if ss.login_form_path.trim().is_empty() || !ss.login_form_path.trim().starts_with('/') {
+                errs.push("self_service.login_form_path 必须以 / 开头且不能为空".into());
+            }
+            if ss.login_judge_path.trim().is_empty() || !ss.login_judge_path.trim().starts_with('/') {
+                errs.push("self_service.login_judge_path 必须以 / 开头且不能为空".into());
+            }
+            if !ss.ajax_path.contains("{method}") {
+                errs.push("self_service.ajax_path 必须包含 {method} 占位符".into());
+            }
+            if ss.cas_login_url_template.trim().is_empty()
+                || !ss.cas_login_url_template.contains("{service}")
+            {
+                errs.push("self_service.cas_login_url_template 必须包含 {service} 占位符".into());
+            }
+            let dp = &ss.device_parse;
+            if dp.container_marker.trim().is_empty()
+                || dp.ip_title_marker.trim().is_empty()
+                || dp.mac_title_marker.trim().is_empty()
+            {
+                errs.push("self_service.device_parse 的容器/IP/MAC 标记不能为空".into());
             }
         }
         if let Some(api) = &self.device_api {
@@ -225,22 +402,82 @@ impl SchoolAdapter {
     /// 自动提取首个 http(s) 地址作为门户、提取 `xx大学/学院/学校` 作为名称；
     /// 生成后仍必须通过 `validate()` 与人工确认才可导入。
     pub fn compile_draft(description: &str) -> Self {
-        let url = extract_first_url(description).unwrap_or_default();
-        let name = extract_school_name(description).unwrap_or_else(|| "新学校".into());
-        let id = crate::schools::safe_id(&name);
-        let base = if url.is_empty() {
-            String::new()
-        } else if url.ends_with('/') {
-            url.clone()
-        } else {
-            format!("{url}/")
-        };
+        Self::compile_draft_report(description).0
+    }
+
+    /// 从自然语言描述生成适配器草案，同时返回需要人工确认的提示。
+    pub fn compile_draft_report(description: &str) -> (Self, Vec<String>) {
+        let urls = extract_all_urls(description);
+        let mut notes = Vec::new();
+        let portal_url = urls.first().cloned().unwrap_or_default();
+        let base = normalize_portal_base(&portal_url);
         let index_url = if base.is_empty() {
             String::new()
+        } else if base.contains("/eportal/") {
+            format!("{base}index.jsp")
         } else {
             format!("{base}eportal/index.jsp")
         };
-        Self {
+        if !portal_url.is_empty() && !portal_url.contains("eportal") {
+            notes.push("未在门户地址中识别到 /eportal/，已按 ePortal 约定补全 /eportal/index.jsp，请核验".into());
+        }
+
+        let mentions_self = description.contains("自助")
+            || description.to_ascii_lowercase().contains("selfservice");
+        let self_url = urls
+            .iter()
+            .skip(1)
+            .find(|u| {
+                let low = u.to_ascii_lowercase();
+                low.contains("selfservice") || low.contains("myself") || mentions_self
+            })
+            .cloned()
+            .or_else(|| {
+                urls.iter().skip(1).next().cloned().filter(|_| mentions_self)
+            });
+        let self_service = self_url.as_ref().map(|u| SelfServiceSpec {
+            base: normalize_self_service_base(u),
+            ..SelfServiceSpec::default()
+        });
+        if self_service.is_some() {
+            notes.push("已识别自助服务地址，默认沿用 SAM/ePortal 标准路径与 HUST 页面标记，请按目标学校实际页面核对".into());
+        } else {
+            notes.push("未识别到自助服务地址；如学校提供在线设备管理，请补充 self_service 配置".into());
+        }
+
+        let name = extract_school_name(description).unwrap_or_else(|| "新学校".into());
+        if name == "新学校" {
+            notes.push("未识别到学校名称，已暂用“新学校”，请手动修改 id/name/short".into());
+        }
+        let mut id = crate::schools::safe_id(&name);
+        if id.chars().all(|c| c == '_' || c == '-' || c.is_ascii_digit()) {
+            // 纯中文校名经 ASCII 规范化后会全是下划线，生成稳定的短哈希 ID 便于选择与落盘
+            let mut hash: u32 = 0x811c_9dc5;
+            for b in name.as_bytes() {
+                hash ^= *b as u32;
+                hash = hash.wrapping_mul(0x0100_0193);
+            }
+            id = format!("school-{hash:08x}");
+            notes.push(format!("已自动生成学校 ID「{id}」，可按需改为更易记的字母/数字标识"));
+        }
+        let mut probes = vec![
+            "http://www.msftconnecttest.com/connecttest.txt".to_string(),
+            "http://www.baidu.com".to_string(),
+        ];
+        probes.dedup();
+        let auth_mode = if description.contains("portal") && description.contains("cas") {
+            "portal+cas".to_string()
+        } else {
+            "eportal".into()
+        };
+        if auth_mode != "eportal" {
+            notes.push(format!("根据描述推断 auth_mode={auth_mode}，请确认门户登录接口是否兼容 ePortal"));
+        }
+        notes.push("online_marker 默认使用 Microsoft Connect Test；如学校使用自定义在线检测页，请修改探测地址与标记".into());
+        if !urls.is_empty() {
+            notes.push("请用目标学校真实抓包/响应测试 probes 与 online_marker 后再发布".into());
+        }
+        let adapter = Self {
             schema_version: ADAPTER_SCHEMA_VERSION,
             id,
             name: name.clone(),
@@ -250,16 +487,17 @@ impl SchoolAdapter {
                 index_url,
                 kind: "eportal".into(),
             },
-            self_service: None,
-            probes: vec![
-                "http://www.msftconnecttest.com/connecttest.txt".into(),
-                "http://www.baidu.com".into(),
-            ],
+            self_service,
+            probes,
             online_marker: "Microsoft Connect Test".into(),
             device_api: None,
-            auth_mode: "eportal".into(),
+            auth_mode,
             extra: BTreeMap::new(),
+        };
+        if adapter.portal.base.is_empty() {
+            notes.push("未识别到 http(s) 门户地址，请补充 portal.base 与 portal.index_url".into());
         }
+        (adapter, notes)
     }
 }
 
@@ -330,14 +568,48 @@ fn is_http_url(s: &str) -> bool {
     (t.starts_with("http://") && t.len() > 7) || (t.starts_with("https://") && t.len() > 8)
 }
 
-fn extract_first_url(text: &str) -> Option<String> {
+fn extract_all_urls(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
     for token in text.split_whitespace() {
-        let candidate = token.trim_matches(|c: char| matches!(c, '，' | ',' | '。' | '；' | ';' | '）' | ')' | '（' | '('));
+        let candidate = token.trim_matches(|c: char| {
+            matches!(c, '，' | ',' | '。' | '；' | ';' | '）' | ')' | '（' | '(' | '"' | '\'' | '“' | '”')
+        });
         if is_http_url(candidate) {
-            return Some(candidate.trim_end_matches('/').to_string() + "/");
+            let mut url = candidate.trim_end_matches('/').to_string();
+            if url.is_empty() {
+                continue;
+            }
+            if !out.iter().any(|u: &String| u.eq_ignore_ascii_case(&url)) {
+                out.push(std::mem::take(&mut url));
+            }
         }
     }
-    None
+    out
+}
+
+fn normalize_portal_base(url: &str) -> String {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let mut s = trimmed.split(['?', '#']).next().unwrap_or(trimmed).trim_end_matches('/').to_string();
+    if s.to_ascii_lowercase().ends_with("/index.jsp") {
+        if let Some(pos) = s.rfind('/') {
+            s.truncate(pos);
+        }
+    }
+    if s.is_empty() {
+        return String::new();
+    }
+    format!("{s}/")
+}
+
+fn normalize_self_service_base(url: &str) -> String {
+    let mut s = url.trim().trim_end_matches('/').to_string();
+    if s.to_ascii_lowercase().ends_with("/selfservice") {
+        s.truncate(s.len() - "/selfservice".len());
+    }
+    s.trim_end_matches('/').to_string()
 }
 
 fn extract_school_name(text: &str) -> Option<String> {
@@ -420,6 +692,7 @@ mod tests {
                 device_list_path: "/".into(),
                 login_path: "/".into(),
                 encoding: "latin1".into(),
+                ..SelfServiceSpec::default()
             }),
             probes: vec!["not-a-url".into()],
             online_marker: String::new(),
@@ -470,7 +743,40 @@ mod tests {
     fn compile_draft_extracts_url_and_school_name() {
         let a = SchoolAdapter::compile_draft("帮我接入 武汉理工大学 门户是 http://10.1.1.1:8080/eportal/ 的校园网");
         assert_eq!(a.name, "武汉理工大学");
+        assert!(a.id.starts_with("school-"), "中文校名不应生成全下划线 ID：{}", a.id);
         assert_eq!(a.portal.base, "http://10.1.1.1:8080/eportal/");
         assert!(a.validate().is_empty(), "{:?}", a.validate());
+    }
+
+    #[test]
+    fn compile_draft_extracts_self_service_and_normalizes_full_index_url() {
+        let (a, notes) = SchoolAdapter::compile_draft_report(
+            "接入 华中农业大学，门户 http://10.2.2.2/eportal/index.jsp?wlanuserip=1，自助服务 http://myself.example.edu.cn:8080/selfservice/",
+        );
+        assert_eq!(a.name, "华中农业大学");
+        assert!(a.id.starts_with("school-"), "中文校名不应生成全下划线 ID：{}", a.id);
+        assert_eq!(a.portal.base, "http://10.2.2.2/eportal/");
+        assert_eq!(a.portal.index_url, "http://10.2.2.2/eportal/index.jsp");
+        let ss = a.self_service.as_ref().unwrap();
+        assert_eq!(ss.base, "http://myself.example.edu.cn:8080");
+        assert_eq!(ss.normalized_base(), "http://myself.example.edu.cn:8080/selfservice/");
+        assert!(ss.endpoint("/module/webcontent/web/onlinedevice_list_hk.jsf").ends_with("/selfservice/module/webcontent/web/onlinedevice_list_hk.jsf"));
+        assert!(a.validate().is_empty(), "{:?}", a.validate());
+        assert!(!notes.is_empty());
+    }
+
+    #[test]
+    fn adapter_validation_rejects_duplicate_probes_and_bad_templates() {
+        let mut a = SchoolAdapter::hust();
+        a.probes.push(a.probes[0].clone());
+        let ss = a.self_service.as_mut().unwrap();
+        ss.ajax_path = "/ajax".into();
+        ss.cas_login_url_template = "http://cas/login".into();
+        ss.device_page_path = "no-slash".into();
+        let errs = a.validate();
+        assert!(errs.iter().any(|e| e.contains("重复")), "{errs:?}");
+        assert!(errs.iter().any(|e| e.contains("ajax_path")), "{errs:?}");
+        assert!(errs.iter().any(|e| e.contains("cas_login_url_template")), "{errs:?}");
+        assert!(errs.iter().any(|e| e.contains("device_page_path")), "{errs:?}");
     }
 }
