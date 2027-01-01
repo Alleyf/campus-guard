@@ -193,7 +193,6 @@ public class MainActivity extends Activity {
     private int overviewTickCount = 0;
     private long overviewTickerStart = 0L;
     private long lastAutoProbeMs = 0L;
-    private int autoProbesSinceDevice = 0;
     private ConnectivityManager.NetworkCallback defaultNetCallback = null;
     private long lastNetEventProbeMs = 0L;
     private long countdownBaseMs = 0L;
@@ -808,7 +807,7 @@ public class MainActivity extends Activity {
     }
 
     private void onTopRefresh() {
-        if (tab == TAB_DEVICES) loadDevices();
+        if (tab == TAB_DEVICES) loadDevices(true);
         else refreshLogs();
     }
 
@@ -1151,10 +1150,12 @@ public class MainActivity extends Activity {
         LinearLayout guardList = new LinearLayout(this);
         guardList.setOrientation(LinearLayout.VERTICAL);
         guardList.addView(switchRow(cfg, "enabled", R.drawable.ic_bolt, "自动探测与自愈", "关闭后停止周期探测与自动登录，仅保留手动探测"));
-        guardList.addView(switchRow(cfg, "keepalive", R.drawable.ic_shield, "会话保活", "关闭后不再定期刷新在线会话与账号信息"));
         guardList.addView(switchRow(cfg, "wifi_reconnect", R.drawable.ic_wifi, "Wi‑Fi 链路重连", "关闭后链路断开不再尝试重连校园 Wi‑Fi"));
         guardList.addView(switchRow(cfg, "notify", R.drawable.ic_bell, "系统通知", "关闭后不再推送自愈结果与异常提醒"));
         contentHost.addView(guardList, new LinearLayout.LayoutParams(MATCH, WRAP));
+        TextView accessNote = hintText("自动门户保活已停用：守护只做外网连通性探测，仅在掉线认证或手动刷新账号/设备时访问学校接口，降低账号风控风险。");
+        accessNote.setPadding(dp(4), dp(8), dp(4), dp(4));
+        contentHost.addView(accessNote, new LinearLayout.LayoutParams(MATCH, WRAP));
 
         // 账号
         contentHost.addView(sectionTitle("账号", "自动续期"));
@@ -1582,7 +1583,6 @@ public class MainActivity extends Activity {
         overviewTickerStart = nowMs;
         lastAutoProbeMs = nowMs;
         overviewTickCount = 0;
-        autoProbesSinceDevice = 0;
         if (tab == TAB_OVERVIEW) updateLiveStats();
         overviewTicker = new Runnable() {
             @Override
@@ -1604,12 +1604,7 @@ public class MainActivity extends Activity {
                         lastAutoProbeMs = t;
                         overviewTickerStart = t;
                         overviewTickCount++;
-                        autoProbesSinceDevice++;
                         autoProbe();
-                        if (autoProbesSinceDevice >= 8) {
-                            autoProbesSinceDevice = 0;
-                            loadDevices(true);
-                        }
                     }
                 }
                 overviewHandler.postDelayed(this, OVERVIEW_TICK_MS);
@@ -1966,7 +1961,7 @@ public class MainActivity extends Activity {
             boolean emptyAll = devicesSynced ? deviceCount() == 0 : true;
             if (emptyAll && searchQuery.isEmpty() && deviceFilter == 0) {
                 contentHost.addView(emptyView("还没有设备记录",
-                        "连接校园网后会自动同步；若自助服务密码不同，可在「自助」页导入会话或验证码登录"),
+                        "点击右上角刷新按钮手动同步在线设备；后台不会自动请求学校接口"),
                         new LinearLayout.LayoutParams(MATCH, WRAP));
                 LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(MATCH, dp(52));
                 blp.topMargin = dp(12);
@@ -2956,9 +2951,12 @@ public class MainActivity extends Activity {
             if (resp.optBoolean("ok")) {
                 JSONObject data = resp.optJSONObject("data");
                 devices = data != null ? data : new JSONObject();
-                devicesSynced = true;
-                markDeviceSync();
-                if (!silent) toast("设备列表已更新");
+                boolean fromCache = data != null && data.optBoolean("cached", false);
+                if (!fromCache) {
+                    devicesSynced = true;
+                    markDeviceSync();
+                    if (!silent) toast("设备列表已更新");
+                }
             } else if (!silent) {
                 toastError(resp);
             }
@@ -3214,7 +3212,7 @@ public class MainActivity extends Activity {
                 selectedIds.clear();
                 toast("批量完成：成功 " + finalOk + " / " + ids.size());
                 renderAll();
-                loadDevices(true);
+                loadDevices(false);
             });
         }).start();
     }
@@ -3251,7 +3249,7 @@ public class MainActivity extends Activity {
                 JSONObject data = resp.optJSONObject("data");
                 String msg = data != null ? data.optString("message", "") : "";
                 toast(msg.isEmpty() ? "操作成功" : msg);
-                loadDevices(true);
+                loadDevices(false);
             } else {
                 toastError(resp);
             }
@@ -3327,7 +3325,7 @@ public class MainActivity extends Activity {
                 }
                 toast("Cookie 已导入，已同步 " + count + " 台设备");
                 renderAll();
-                loadDevices(true);
+                loadDevices(false);
             } else {
                 String err = resp.optString("error", "");
                 lastImportError = err.isEmpty() ? "Cookie 未通过自助服务校验" : err;
@@ -3401,7 +3399,7 @@ public class MainActivity extends Activity {
                 }
                 toast("自助服务会话已导入");
                 renderAll();
-                loadDevices(true);
+                loadDevices(false);
             } else {
                 String err = resp.optString("error", "未知错误");
                 captchaMsg = "登录失败：" + err + "（详情已记入日志）";
@@ -4139,7 +4137,7 @@ public class MainActivity extends Activity {
                     if (resp.optBoolean("ok")) {
                         JSONObject data = resp.optJSONObject("data");
                         toast("已下线：" + (data != null ? data.optString("message", "本机") : "本机"));
-                        loadDevices(true);
+                        loadDevices(false);
                     } else {
                         toastError(resp);
                     }

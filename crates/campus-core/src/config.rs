@@ -142,7 +142,7 @@ impl Default for Config {
             offline_interval_sec: 5,
             max_backoff_sec: 60,
             timeout_sec: 3,
-            keepalive: true,
+            keepalive: false,
             keepalive_interval_sec: 600,
             max_failures: 5,
             auth_cooldown_sec: 30,
@@ -441,6 +441,10 @@ pub fn clamp(mut cfg: Config) -> Config {
     cfg.offline_interval_sec = cfg.offline_interval_sec.clamp(2, 300);
     cfg.max_backoff_sec = cfg.max_backoff_sec.clamp(cfg.offline_interval_sec, 900);
     cfg.timeout_sec = cfg.timeout_sec.clamp(1, 20);
+    // 防封策略：门户自动保活与周期性账号刷新已永久停用。
+    // 守护只做外网连通性探测；仅在掉线需要认证，或用户手动刷新账号/设备时访问学校接口。
+    // 字段保留用于兼容旧版 config.json，但运行时一律关闭。
+    cfg.keepalive = false;
     cfg.keepalive_interval_sec = cfg.keepalive_interval_sec.clamp(60, 7200);
     cfg.max_failures = cfg.max_failures.clamp(1, 50);
     cfg.auth_cooldown_sec = cfg.auth_cooldown_sec.clamp(5, 600);
@@ -480,6 +484,16 @@ mod tests {
         cfg.apply_portal_base("http://10.0.0.1:8080/eportal");
         assert_eq!(cfg.portal_base, "http://10.0.0.1:8080/eportal/");
         assert_eq!(cfg.portal_url, "http://10.0.0.1:8080/eportal/index.jsp");
+    }
+
+    #[test]
+    fn clamp_always_disables_auto_portal_keepalive() {
+        let mut cfg = Config::default();
+        cfg.keepalive = true;
+        cfg.keepalive_interval_sec = 600;
+        let clamped = clamp(cfg);
+        assert!(!clamped.keepalive);
+        assert_eq!(clamped.keepalive_interval_sec, 600);
     }
 
     #[test]

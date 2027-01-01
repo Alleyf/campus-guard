@@ -456,7 +456,6 @@ struct ContentView: View {
 
     // 总览页动态统计与倒计时动画
     @State private var now = Date()
-    @State private var tickCount = 0
     @State private var countdownBase = Date()
     @State private var countdownTotal: TimeInterval = 0
     @State private var overviewTickerStart = Date()
@@ -594,8 +593,9 @@ struct ContentView: View {
         logSelecting = false
         selectedLogIds.removeAll()
         if tab == .overview { now = Date() }
-        if tab == .devices && devices.isEmpty {
-            loadDevices(announce: true)
+        if tab == .devices {
+            // 只读取共享核心内存缓存，不访问门户/自助服务；真正请求只在手动刷新（按钮或下拉）时发生。
+            loadDevices(announce: false)
         }
     }
 
@@ -625,7 +625,7 @@ struct ContentView: View {
 
             sectionTitle("守护项", top: 22)
             guardianCard
-            footNote("「自动探测」开启时，后台守护会按周期探测并自愈；关闭后周期探测与进度条即停止，仅保留手动探测。其余三项开关独立生效。")
+            footNote("「自动探测」开启时，后台守护会按周期探测并自愈；关闭后周期探测与进度条即停止，仅保留手动探测。自动门户保活已停用，剩余开关独立生效。")
 
             sectionTitle("账号", top: 22)
             accountCard
@@ -1063,7 +1063,6 @@ struct ContentView: View {
     private var guardianCard: some View {
         VStack(spacing: 0) {
             toggleRow(icon: "bolt.fill", color: HIG.blue, title: "自动探测与自愈", key: "enabled", first: true)
-            toggleRow(icon: "shield.fill", color: HIG.green, title: "会话保活", key: "keepalive", first: false)
             toggleRow(icon: "wifi", color: HIG.teal, title: "Wi‑Fi 链路重连", key: "wifi_reconnect", first: false)
             toggleRow(icon: "bell.fill", color: HIG.indigo, title: "系统通知", key: "notify", first: false)
         }
@@ -1073,7 +1072,6 @@ struct ContentView: View {
     private func toggleHint(_ key: String, _ on: Bool) -> String {
         switch key {
         case "enabled": return on ? "周期探测与自动自愈运行中" : "已停止周期探测，仅保留手动探测"
-        case "keepalive": return on ? "定期刷新在线会话与账号信息" : "不再定期保活与刷新账号"
         case "wifi_reconnect": return on ? "链路断开时提示并引导重连校园 Wi‑Fi" : "链路断开不主动重连"
         case "notify": return on ? "自愈结果与异常会发送系统通知" : "不发送系统通知"
         case "quiet_enabled": return on ? "夜间暂停自动探测与通知（手动不受影响）" : "全天保持守护与通知"
@@ -1178,6 +1176,15 @@ struct ContentView: View {
                     .tracking(-0.7)
                     .foregroundColor(HIG.label)
                 Spacer(minLength: 0)
+                Button(action: { loadDevices(announce: true) }) {
+                    Text("刷新")
+                        .font(.system(size: 17))
+                        .foregroundColor(HIG.blue)
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 8)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
                 Button(action: {
                     withAnimation(.easeInOut(duration: 0.18)) {
                         editing.toggle()
@@ -1298,7 +1305,7 @@ struct ContentView: View {
             Text(searchText.isEmpty && deviceFilter == 0 ? "尚未同步在线设备" : "没有匹配的设备")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundColor(HIG.label)
-            Text(searchText.isEmpty && deviceFilter == 0 ? "导入自助服务会话后同步，或下拉刷新" : "试着切换筛选条件，或更换设备名、IP、MAC")
+            Text(searchText.isEmpty && deviceFilter == 0 ? "点击右上角「刷新」或下拉刷新时才同步，不会在后台自动请求学校接口" : "试着切换筛选条件，或更换设备名、IP、MAC")
                 .font(.system(size: 15))
                 .foregroundColor(HIG.secondary)
                 .multilineTextAlignment(.center)
@@ -1564,7 +1571,7 @@ struct ContentView: View {
                     if resp["ok"] as? Bool == true {
                         let msg = str(((resp["data"] as? [String: Any])?["message"]))
                         self.showToast(msg.isEmpty ? "已下线本机" : "已下线：" + msg)
-                        self.loadDevices(announce: false)
+                        self.loadDevices(announce: true)
                     } else {
                         let err = str(resp["error"])
                         self.showToast(err.isEmpty ? "下线失败" : err)
@@ -3014,7 +3021,7 @@ struct ContentView: View {
                 .foregroundColor(HIG.label)
                 .fixedSize(horizontal: false, vertical: true)
             if pausedUntil > 0 {
-                Text("自动守护已暂停，可在下方恢复；网络可用性探测与保活仍持续监测。")
+                Text("自动守护已暂停，可在下方恢复；网络可用性探测仍持续进行，不再自动保活。")
                     .font(.system(size: 12))
                     .foregroundColor(HIG.orange)
                     .fixedSize(horizontal: false, vertical: true)
@@ -3407,7 +3414,7 @@ struct ContentView: View {
     private func toggleLabel(_ key: String) -> String {
         switch key {
         case "enabled": return "自动探测与自愈"
-        case "keepalive": return "会话保活"
+        case "keepalive": return "会话保活（已停用）"
         case "wifi_reconnect": return "Wi‑Fi 链路重连"
         case "notify": return "系统通知"
         default: return "配置"
@@ -3788,13 +3795,8 @@ struct ContentView: View {
         let due = probeIntervalSec
         guard Date().timeIntervalSince(lastAutoProbeAt) >= Double(due) else { return }
         lastAutoProbeAt = Date()
-        tickCount += 1
         probe(silent: true)
-        // 设备列表不需要每轮都拉：设备页约每 2 分钟刷新，其他页面约每 10 分钟低频刷新，减少移动端流量与耗电。
-        let deviceEvery = selectedTab == .devices ? 8 : 40
-        if tickCount % deviceEvery == 0 {
-            loadDevices(announce: false)
-        }
+        // 设备列表不再随探测周期自动刷新：仅进入设备页展示缓存，手动刷新（按钮或下拉）时才请求学校接口。
     }
 
     private func requestNotifyPermission() {
@@ -4020,11 +4022,15 @@ struct ContentView: View {
                    let list = data["devices"] as? [[String: Any]] {
                     devices = list
                     lastDevicesData = data
-                    devicesSynced = true
-                    let valid = Set(list.map { str($0["identifier"]) })
-                    selectedIds = selectedIds.intersection(valid)
-                    markDeviceSync()
-                    if announce { showToast("已同步 \(list.count) 台设备") }
+                    selectedIds = selectedIds.intersection(Set(list.map { str($0["identifier"]) }))
+                    let responseCached = boolValue(data["cached"])
+                    if !responseCached {
+                        devicesSynced = true
+                        markDeviceSync()
+                        if announce { showToast("已同步 \(list.count) 台设备") }
+                    } else if announce {
+                        showToast("当前为缓存列表，请稍后重试刷新")
+                    }
                 } else if announce {
                     let err = str(resp["error"])
                     showToast(err.isEmpty ? "查询设备失败" : err)
@@ -4083,7 +4089,7 @@ struct ContentView: View {
             DispatchQueue.main.async {
                 selectedIds.removeAll()
                 showToast("批量完成：成功 \(okCount) / \(targets.count)")
-                loadDevices(announce: false)
+                loadDevices(announce: true)
             }
         }
     }
@@ -4101,7 +4107,7 @@ struct ContentView: View {
                     showToast("Cookie 已导入，已同步 \(count) 台设备")
                     activeSheet = nil
                     refresh()
-                    loadDevices(announce: false)
+                    loadDevices(announce: true)
                 } else {
                     let err = str(resp["error"])
                     let msg = err.isEmpty ? "导入失败，请检查 Cookie 是否来自自助服务已登录页面" : err

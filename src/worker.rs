@@ -453,22 +453,10 @@ impl Guard {
         self.wake();
     }
 
-    /// 从自助服务系统同步同账号在线设备清单（失败自动冷却，避免账号锁定）
+    /// 从自助服务系统同步同账号在线设备清单（仅手动刷新时请求，避免频繁访问学校接口）
     fn maybe_refresh_devices(&mut self, manual: bool) {
-        if !manual
-            && self.cfg.self_service_cookie.trim().is_empty()
-            && self.cfg.self_service_password.trim().is_empty()
-        {
-            return;
-        }
         if !manual {
-            let due = self
-                .last_device_refresh
-                .map(|t| t.elapsed().as_secs() >= self.cfg.device_refresh_sec)
-                .unwrap_or(true);
-            if !due {
-                return;
-            }
+            return;
         }
         if self
             .snap
@@ -1406,7 +1394,6 @@ impl Guard {
                         self.log("休眠唤醒即时补探".into());
                     }
                     self.cycle(false);
-                    self.maybe_refresh_devices(false);
                     next_delay = self.schedule_next(None);
                 }
                 Err(RecvTimeoutError::Disconnected) => break,

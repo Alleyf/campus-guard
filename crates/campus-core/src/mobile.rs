@@ -123,6 +123,9 @@ pub struct MobileCore {
     paused_until: Option<u64>,
     /// 同账号多设备租约账本（Epic C）
     lease: crate::lease::LeaseBook,
+    /// 设备列表缓存：(设备清单, 最近一次手动同步的 HH:MM:SS)。
+    /// 进入设备页只展示缓存，不访问门户/自助服务；只有 manual=true 才真正请求。
+    devices_cache: Option<(Vec<OnlineDevice>, String)>,
 }
 
 /// 日志滚动清理：始终只保留最新 limit 条，并限制单条长度，防止状态文件无限增长。
@@ -239,6 +242,7 @@ impl MobileCore {
             last_save: Instant::now(),
             paused_until,
             lease: crate::lease::LeaseBook::load_or_init(&config::data_dir()),
+            devices_cache: None,
         }
     }
 
@@ -953,7 +957,7 @@ impl MobileCore {
             NetStatus::Online => {
                 self.set_net(&NetStatus::Online, &detail);
                 if !self.cfg.keepalive {
-                    action = "会话保活已关闭".into();
+                    // 自动门户保活与定时账号刷新已停用：在线期间只做外网连通性探测，不访问学校接口。
                 } else if let Some(reason) = wifi_block.as_deref() {
                     action = format!("{reason}，已跳过保活");
                 } else if self.portal_detached && self.state.account.is_none() {
@@ -1304,9 +1308,15 @@ impl MobileCore {
             .portal_base
             .trim_end_matches('/')
             .eq_ignore_ascii_case(cfg.portal_base.trim_end_matches('/'));
+        let identity_changed = base_changed
+            || self.cfg.username.trim() != cfg.username.trim()
+            || self.cfg.school_id != cfg.school_id;
         cfg = clamp(cfg);
         if base_changed {
             cfg.clear_portal_query();
+        }
+        if identity_changed {
+            self.devices_cache = None;
         }
         cfg.save().map_err(|e| format!("保存配置失败：{e}"))?;
         self.cfg = cfg;
@@ -1337,6 +1347,30 @@ impl MobileCore {
 
     fn do_devices(&mut self, payload: &Value) -> Result<Value, String> {
         let manual = payload.get("manual").and_then(|v| v.as_bool()).unwrap_or(false);
+        // 非手动进入设备页：只返回内存缓存，不访问门户/自助服务（降低请求频率，避免账号风控）。
+        if !manual {
+            if let Some((list, fetched_at)) = self.devices_cache.clone() {
+                let (devices, current_device) = self.annotate_devices(list);
+                return Ok(json!({
+                    "devices": devices,
+                    "source": "cache",
+                    "hint": format!("缓存于 {fetched_at} · 仅手动刷新时访问学校接口"),
+                    "local_ip": self.local_ip,
+                    "current_device": current_device,
+                    "cached": true,
+                    "fetched_at": fetched_at,
+                }));
+            }
+            return Ok(json!({
+                "devices": [],
+                "source": "cache",
+                "hint": "尚未同步设备列表 · 点击刷新或下拉刷新时才访问学校接口",
+                "local_ip": self.local_ip,
+                "current_device": "",
+                "cached": true,
+                "fetched_at": "",
+            }));
+        }
         // 门户 getOnlineUserInfo 会随着会话直接下发当前设备 + mabInfo 无感认证设备清单，
         // 因此即使未登录自助服务也能立即展示真实设备，绝不伪造数据。
         // 已确认处于无门户网页会话状态时不再反复请求门户（省电、减少无效网络请求），
@@ -1361,6 +1395,8 @@ impl MobileCore {
                         merged.push(d);
                     }
                 }
+                let fetched_at = now_hms();
+                self.devices_cache = Some((merged.clone(), fetched_at.clone()));
                 let (devices, current_device) = self.annotate_devices(merged);
                 Ok(json!({
                     "devices": devices,
@@ -1368,6 +1404,8 @@ impl MobileCore {
                     "hint": "",
                     "local_ip": self.local_ip,
                     "current_device": current_device,
+                    "cached": false,
+                    "fetched_at": fetched_at,
                 }))
             }
             Err(e) => {
@@ -1379,12 +1417,16 @@ impl MobileCore {
                             "hint": "自助服务暂未连接；需要时可手动刷新设备列表",
                             "local_ip": self.local_ip,
                             "current_device": "",
+                            "cached": false,
+                            "fetched_at": "",
                         }));
                     }
                     let msg = diagnostics::public_message(&e.message, self.cfg.debug_mode);
                     return Err(msg);
                 }
                 let count = portal.len();
+                let fetched_at = now_hms();
+                self.devices_cache = Some((portal.clone(), fetched_at.clone()));
                 let (devices, current_device) = self.annotate_devices(portal);
                 let hint = if self.cfg.debug_mode && !e.message.is_empty() {
                     format!("免登录读取门户已登记 {count} 台设备；{}", e.message)
@@ -1397,6 +1439,8 @@ impl MobileCore {
                     "hint": hint,
                     "local_ip": self.local_ip,
                     "current_device": current_device,
+                    "cached": false,
+                    "fetched_at": fetched_at,
                 }))
             }
         }
@@ -1784,6 +1828,26 @@ mod tests {
         assert_eq!(data["guard_paused"], true);
         assert_eq!(data["state"]["checks"], 0);
         assert!(data["action"].as_str().unwrap().contains("已关闭"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn devices_without_manual_returns_cached_empty_without_network() {
+        let dir = std::env::temp_dir().join(format!(
+            "campusguard-devices-cache-test-{}-{}",
+            now_epoch(),
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut core = MobileCore::new(dir.to_str().unwrap());
+        assert!(!core.cfg.keepalive);
+        let resp: Value =
+            serde_json::from_str(&core.call("devices", r#"{"manual":false}"#)).unwrap();
+        assert_eq!(resp["ok"], true);
+        let data = resp["data"].as_object().unwrap();
+        assert_eq!(data["cached"], true);
+        assert!(data["devices"].as_array().unwrap().is_empty());
+        assert!(core.devices_cache.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1049,19 +1049,8 @@ fn probe_mode_label(mode: ProbeMode, failures: u32) -> String {
     }
 }
 
-fn keepalive_label(cfg: &Config, snap: &Snapshot) -> String {
-    if !cfg.enabled {
-        "自愈已关闭，暂不保活".into()
-    } else if !cfg.keepalive {
-        "会话保活已在配置中关闭".into()
-    } else if snap.next_keepalive_at.is_none() {
-        match snap.status {
-            NetStatus::Online => "保活失败，下轮在线探测时重试".into(),
-            _ => "离线状态暂不保活，恢复在线后自动开启".into(),
-        }
-    } else {
-        format!("在线每 {} 秒保活一次，并顺带刷新账号信息", cfg.keepalive_interval_sec)
-    }
+fn keepalive_label(_cfg: &Config, _snap: &Snapshot) -> String {
+    "自动门户保活已停用 · 仅外网探测，账号/设备按需手动刷新".into()
 }
 
 fn tray_icon_for(label: &str, profile: &SchoolProfile) -> (Bitmap, String, u8) {
@@ -2765,8 +2754,8 @@ impl GuardApp {
             snap.last_probe_ms
         );
         let keepalive_sub = format!(
-            "保活周期 {}s · 累计保活 {} 次",
-            self.cfg.keepalive_interval_sec, snap.keepalives
+            "自动门户保活已停用 · 历史累计 {} 次",
+            snap.keepalives
         );
         let auth_sub = format!(
             "近 5 分钟认证 {}/{} 次 · 最小间隔 {}s · 随机抖动{}",
@@ -3201,7 +3190,7 @@ impl GuardApp {
                         task_row(
                             ui,
                             &p,
-                            "下次会话保活",
+                            "会话保活（已停用）",
                             &keepalive_cd,
                             &keepalive_desc,
                             None,
@@ -3337,7 +3326,7 @@ impl GuardApp {
             let Some(a) = &snap.account else {
                 studio_panel(ui, &p, |ui| {
                     ui.text("暂无账号元信息").text_size(14.0).font_bold().text_color(p.fg);
-                    ui.text("在线保活或点击「刷新信息」后，将从门户读取当前账号信息。")
+                    ui.text("点击「刷新信息」后，将从门户读取当前账号信息（不再自动保活刷新）。")
                         .text_size(12.0)
                         .text_color(p.muted);
                 });
@@ -3572,7 +3561,7 @@ impl GuardApp {
                     } else {
                         ui.text(format_args!(
                             "暂无设备数据 · {}",
-                            if cache.fetched_at.is_empty() { "等待首次同步" } else { cache.fetched_at.as_str() }
+                            if cache.fetched_at.is_empty() { "点击「立即刷新设备」手动同步" } else { cache.fetched_at.as_str() }
                         ))
                         .muted()
                         .text_sm();
@@ -3851,10 +3840,9 @@ impl GuardApp {
 
     fn settings(&mut self, ui: &mut Ui<'_>) {
         let p = Palette::of(&ui.theme());
-        page_heading(ui, &p, "自愈配置", "网络探测、会话保活、开机自启、防封策略与外观");
+        page_heading(ui, &p, "自愈配置", "网络探测、门户访问策略、开机自启、防封策略与外观");
         let snap = self.worker.as_ref().map(|w| w.snapshot()).unwrap_or_default();
         let probe_cd = fmt_countdown(snap.next_probe_at);
-        let keepalive_cd = fmt_countdown(snap.next_keepalive_at);
         ui.scroll().w_fill().h_fill().px(28).pt(16).pb(20).children(|ui| {
             let s = self.school().clone();
             ui.container(studio_card_style(&p)).children(|ui| {
@@ -3900,10 +3888,9 @@ impl GuardApp {
             ui.container(studio_card_style(&p).mt(10)).children(|ui| {
                 ui.text("当前调度状态").text_size(13.5).font_bold().text_color(p.fg);
                 ui.text(format_args!(
-                    "{} · 下次探测 {probe_cd}（间隔 {}s）· 下次保活 {keepalive_cd}（周期 {}s）· 认证冷却 {} · 近 5 分钟认证 {}/{} 次 · 已守护 {}",
+                    "{} · 下次探测 {probe_cd}（间隔 {}s）· 自动门户保活已停用 · 认证冷却 {} · 近 5 分钟认证 {}/{} 次 · 已守护 {}",
                     probe_mode_label(snap.probe_mode, snap.failures),
                     snap.probe_total_sec,
-                    self.cfg.keepalive_interval_sec,
                     fmt_countdown(snap.auth_cooldown_at),
                     snap.auth_window_count,
                     self.cfg.auth_window_max,
@@ -4023,26 +4010,21 @@ impl GuardApp {
             });
 
             ui.container(studio_card_style(&p).mt(10)).children(|ui| {
-                ui.text("会话保活与外观").text_size(13.5).font_bold().text_color(p.fg);
-                ui.checkbox(&mut self.draft.keepalive, "在线时定期保活（同时刷新账号元信息）");
-                ui.row().w_fill().gap(12).mt(6).children(|ui| {
-                    ui.column().w_fill().children(|ui| {
-                        ui.text("保活间隔（秒）").text_sm().muted();
-                        ui.number_input(&mut self.draft.keepalive_interval_sec, 60..=7200)
-                            .disabled(!self.draft.keepalive);
-                    });
-                    ui.column().w_fill().children(|ui| {
-                        ui.text("外观").text_sm().muted();
-                        ui.select(
-                            &mut self.draft.appearance,
-                            &[
-                                (0, "按时间自动"),
-                                (1, "浅色"),
-                                (2, "深色"),
-                                (3, "跟随系统"),
-                            ],
-                        );
-                    });
+                ui.text("门户访问策略与外观").text_size(13.5).font_bold().text_color(p.fg);
+                ui.text("自动门户保活已停用：守护只做外网连通性探测，仅在掉线需要认证，或手动刷新账号/设备时访问学校接口，降低账号风控风险。")
+                    .muted()
+                    .text_sm();
+                ui.column().mt(6).children(|ui| {
+                    ui.text("外观").text_sm().muted();
+                    ui.select(
+                        &mut self.draft.appearance,
+                        &[
+                            (0, "按时间自动"),
+                            (1, "浅色"),
+                            (2, "深色"),
+                            (3, "跟随系统"),
+                        ],
+                    );
                 });
                 ui.checkbox(&mut self.draft.reduce_motion, "关闭动效（进一步降低 CPU 消耗）");
                 ui.checkbox(&mut self.draft.notify, "断线与自愈成功时发送系统通知");

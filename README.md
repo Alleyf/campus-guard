@@ -5,7 +5,7 @@
 <h1 align="center">CampusGuard</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.9.5-0D7E74?style=flat-square" alt="version">
+  <img src="https://img.shields.io/badge/version-v1.9.6-0D7E74?style=flat-square" alt="version">
   <img src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20macOS%20%C2%B7%20Android%20%C2%B7%20iOS-0A4E4B?style=flat-square" alt="platforms">
   <img src="https://img.shields.io/badge/core-Rust%20%2B%20single%20source-dea584?style=flat-square" alt="rust">
   <img src="https://img.shields.io/badge/privacy-local%20only-4FE0BD?style=flat-square" alt="privacy">
@@ -31,7 +31,7 @@
 
 它始于一个很朴素的念头：校园网应该像空气一样自然存在，而不是每天需要照料的一件小事。
 
-于是有了 CampusGuard —— 安静地守在后台，留意每一次连接，在断开的那一刻替你轻轻接好；登录、保活、重连、设备管理，都在你不经意间完成。不打扰，也不喧哗。你只管去上课、去开会、去听一首歌，剩下的交给它。
+于是有了 CampusGuard —— 安静地守在后台，留意每一次连接，在断开的那一刻替你轻轻接好；登录、探测、重连与按需设备管理，都在你不经意间完成。不打扰，也不喧哗。你只管去上课、去开会、去听一首歌，剩下的交给它。
 
 | 我们坚持的三件事 | |
 |---|---|
@@ -168,7 +168,7 @@
 
 > **第一份内置档案只是起点，不是边界。**
 
-CampusGuard 从一所学校的校园网起步，面向的是更多校园网。产品品牌与学校品牌分层：内核负责认证、保活、自愈与设备管理，学校档案负责告诉它「连的是哪一张网」。每所学校都可以按自己的门户接入，而不必等着被写进发行版。
+CampusGuard 从一所学校的校园网起步，面向的是更多校园网。产品品牌与学校品牌分层：内核负责外网探测、认证、自愈与按需设备管理，学校档案负责告诉它「连的是哪一张网」。每所学校都可以按自己的门户接入，而不必等着被写进发行版。
 
 | 接入方式 | 需要做什么 | 效果 |
 |---|---|---|
@@ -200,7 +200,7 @@ Windows 双击 `campus_guard.exe` 不会挂起终端（GUI 子系统）；配置
 
 | 能力 | Windows 桌面 | macOS 桌面 | Android | iOS |
 |---|:---:|:---:|:---:|:---:|
-| 门户探测 / 登录 / 会话保活 | ✓ | ✓ | ✓ | ✓ |
+| 外网探测 / 门户登录 / 手动刷新（不自动保活） | ✓ | ✓ | ✓ | ✓ |
 | Wi‑Fi 链路自动重连 | ✓（WLAN API） | ✓（networksetup） | 前台服务 + 系统设置联动 | 系统 Wi‑Fi 绑定与直连 DNS |
 | 有线以太网识别 | ✓ | ✓ | —（仅 Wi‑Fi） | —（仅 Wi‑Fi） |
 | 后台守护与开机自启 | ✓（计划任务） | ✓（LaunchAgent） | ✓（前台服务 + 开机广播） | ✓（BGTaskScheduler，周期受系统调度） |
@@ -223,7 +223,7 @@ Windows 双击 `campus_guard.exe` 不会挂起终端（GUI 子系统）；配置
 - **签名更新**：发布产物附带 Ed25519 签名清单 `release.json`，客户端下载前验签、安装前二次校验 SHA-256；Windows / macOS 安装失败自动回滚上一版本。
 - **连接医生**：四端共用 9 状态连接状态机（链路 / IP / 门户 / 会话 / 冷却 / 多设备让出 / 在线 / 无感在线），给出所在层级、下一步建议与一键修复，并支持「暂停 1 小时 / 到明天」；Windows / macOS 桌面与 Android / iOS 均已接入连接医生卡片、暂停守护与让出提示，移动端周期探测按核心输出的 `probe_interval_sec` 自适应调度；技术日志仅在调试模式下展示。
 - **同账号多设备仲裁**：本机匿名 Guard ID + 租约账本；检测到被同账号其他设备挤掉后主动让出 30 分钟，避免互踢循环；手动重连立即收回租约。
-- **系统网络事件**：Windows `NotifyIpInterfaceChange`、macOS `nw_path_monitor`、Android `ConnectivityManager.registerDefaultNetworkCallback`、iOS `NWPathMonitor` 四端均监听系统网络变化并立即补探，与定时轮询、休眠唤醒补探组成多触发；网络可用性探测与保活仍持续定期监测。
+- **系统网络事件**：Windows `NotifyIpInterfaceChange`、macOS `nw_path_monitor`、Android `ConnectivityManager.registerDefaultNetworkCallback`、iOS `NWPathMonitor` 四端均监听系统网络变化并立即补探，与定时轮询、休眠唤醒补探组成多触发；在线期间只探测外网连通性，不再自动访问门户保活。
 - **声明式学校适配器**：`schema_version = 1` 的 `SchoolAdapter` + 本地回环 mock 门户合同测试；支持 `--school-validate=<id|file>`、`--school-test`、`--school-compile="<描述>"` 命令，并接入三平台 CI 与 24h soak / 空载资源基准脚本。
 - **加密档案迁移**：配置档案使用 PBKDF2-HMAC-SHA256 + ChaCha20-Poly1305 口令加密，可导出文件或 `campusguard://archive?d=...` 二维码载荷；错误口令或篡改内容会拒绝导入。桌面 CLI（`--export-archive` / `--import-archive`）与 Android / iOS「更多 → 加密档案迁移」使用同一格式。
 - 分发与签名评估见 [docs/distribution.md](docs/distribution.md)，版本节奏与验收清单见 [docs/release-plan.md](docs/release-plan.md)，本地验收记录见 [docs/release-acceptance.md](docs/release-acceptance.md)。
@@ -235,10 +235,10 @@ Windows 双击 `campus_guard.exe` 不会挂起终端（GUI 子系统）；配置
 
 CampusGuard 把「探测、判定、自愈、验证」做成一条运行在本机的闭环：
 
-1. **周期探测**：在线时每 15 秒探测，离线时每 5 秒探测；会话保活周期 600 秒，休眠唤醒后立即补探，勿扰时段暂停自动动作。
+1. **周期探测**：在线时每 15 秒探测外网连通性，离线时每 5 秒探测；不再自动做门户会话保活或定时刷新账号，自助服务设备清单仅在用户手动刷新时请求；休眠唤醒后立即补探，勿扰时段暂停自动动作。
 2. **状态判定**：结合出口连通性、门户会话、本机 IP 与链路类型，区分正常在线、会话失效或被挤、链路断开、无门户会话等状态。
 3. **自愈执行**：按状态选择门户认证、会话刷新或 Wi‑Fi / 有线链路重连；必要时触发无感认证接管，重新触发门户认证取回会话。
-4. **防封约束**：所有自动认证都经过认证冷却、滑动窗口限流、指数退避、随机抖动与连续失败熔断，避免反复请求门户。
+4. **防封约束**：所有自动认证都经过认证冷却、滑动窗口限流、指数退避、随机抖动与连续失败熔断；同时移除后台自动保活与账号/设备定时轮询，只在掉线认证或用户手动刷新时访问门户，避免反复请求门户。
 5. **结果沉淀**：状态回写本机配置与日志，驱动总览倒计时、设备清单、守护报告与一键脱敏诊断包；配置、状态与日志仅保存在本机，不上传云端。
 
 桌面端同一份 CPUI 原生界面在 Windows 与 macOS 上复用：Windows 通过 WLAN API 与登录计划任务接管无线和自启，macOS 通过 `networksetup` 与用户级 LaunchAgent 接管，并在应用内升级时由独立脚本替换 `.app` 后重新打开。
@@ -251,7 +251,7 @@ Windows / macOS 桌面端、Android 与 iOS 复用同一套 Rust 业务逻辑，
 
 | 层 | 路径 | 职责 |
 |---|---|---|
-| 共享核心 | `crates/campus-core` | 门户探测/登录/保活、账号信息、自助服务设备与验证码、配置持久化、`mobile::MobileCore` JSON API |
+| 共享核心 | `crates/campus-core` | 外网探测/门户登录、账号手动刷新、自助服务按需设备与验证码、配置持久化、`mobile::MobileCore` JSON API |
 | FFI 桥接 | `crates/campus-mobile` | C ABI（`cg_init` / `cg_call` / `cg_free`）+ Android JNI，编译为 `.so` 与 `.a` |
 | Windows 桌面 | `src/` | CPUI 原生界面、托盘、WLAN 自愈、计划任务自启 |
 | macOS 桌面 | `src/`（与 Windows 共用） | CPUI 原生界面、托盘、`networksetup` Wi‑Fi / 以太网、LaunchAgent 自启、应用内更新 |
@@ -366,8 +366,8 @@ bash mobile/ios/build_ios.sh
 `.github/workflows/release.yml` 在发布 Release 或手动 `Run workflow` 时并行构建四端（Windows / macOS / Android / iOS），并把 `Setup.exe` / `Portable.zip` / `macOS.zip` / `.apk` / `.ipa` 自动挂到该 Release：
 
 ```bash
-git tag v1.9.5 && git push origin v1.9.5
-gh release create v1.9.5 --generate-notes
+git tag v1.9.6 && git push origin v1.9.6
+gh release create v1.9.6 --generate-notes
 ```
 
 iOS 与 macOS 构建均无需配置 Secrets，任一 iOS 构建池成功即可完成发布。
