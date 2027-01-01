@@ -51,6 +51,7 @@ public class GuardService extends Service {
     private Runnable tick;
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
+    private volatile boolean foregroundStarted = false;
 
     /** 用户是否期望后台守护常驻。手动停止后置 false，重启/重开 App 不强制拉起。 */
     public static boolean isDesired(Context ctx) {
@@ -126,12 +127,22 @@ public class GuardService extends Service {
         super.onCreate();
         stopped = false;
         running = true;
+        boolean fgOk = false;
         try {
             createChannels();
-            startForegroundCompat(buildNotification(
+            fgOk = startForegroundCompat(buildNotification(
                     "CampusGuard · 锁屏守护", "正在读取守护配置", false));
-        } catch (Exception e) {
+        } catch (Throwable e) {
             Log.w(TAG, "startForeground failed", e);
+        }
+        if (!fgOk) {
+            // 绝不能在前台服务未成功转前台时继续运行：系统会在数秒后以
+            // "did not then call startForeground" 直接杀掉整个进程（表现为打开即卡死退出）。
+            Log.w(TAG, "foreground service could not start; stopping safely");
+            stopped = true;
+            running = false;
+            stopSelf();
+            return;
         }
         // 前台服务只保证进程优先级；锁屏后 CPU/Wi‑Fi 休眠仍需显式持锁，才能真正按周期探测与保活。
         acquireLocks();
@@ -234,11 +245,30 @@ public class GuardService extends Service {
         worker.postDelayed(tick, 1_000L);
     }
 
-    private void startForegroundCompat(Notification notification) {
+    private boolean startForegroundCompat(Notification notification) {
         if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIFY_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-        } else {
+            try {
+                startForeground(NOTIFY_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                foregroundStarted = true;
+                return true;
+            } catch (Throwable t) {
+                Log.w(TAG, "specialUse startForeground failed, fallback to dataSync", t);
+            }
+            try {
+                startForeground(NOTIFY_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+                foregroundStarted = true;
+                return true;
+            } catch (Throwable t) {
+                Log.w(TAG, "dataSync startForeground failed", t);
+            }
+        }
+        try {
             startForeground(NOTIFY_ID, notification);
+            foregroundStarted = true;
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "startForeground failed", t);
+            return false;
         }
     }
 

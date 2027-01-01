@@ -13,6 +13,7 @@ import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.net.wifi.WifiNetworkSpecifier;
 import android.os.Build;
+import android.os.Looper;
 import android.provider.Settings;
 import android.util.Log;
 
@@ -20,6 +21,8 @@ import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import org.json.JSONObject;
 
@@ -30,6 +33,12 @@ final class NetworkState {
     private static boolean vpnActive = false;
     private static long lastReconnectAt = 0L;
     private static ConnectivityManager.NetworkCallback activeCallback = null;
+    /** 单线程上报网络状态；绝不能在主线程同步调用 Core（GuardService 的探测会长时间持有核心锁）。 */
+    private static final ExecutorService SYNC_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "campusguard-network-sync");
+        t.setDaemon(true);
+        return t;
+    });
 
     private NetworkState() {}
 
@@ -110,6 +119,20 @@ final class NetworkState {
     }
 
     static void sync(Context ctx) {
+        Context app = ctx.getApplicationContext();
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            // 主线程只做异步派发，避免 Core.call 的全局锁被后台探测占用时卡死 UI 触发 ANR。
+            try {
+                SYNC_EXECUTOR.execute(() -> syncBlocking(app));
+            } catch (Exception e) {
+                Log.w(TAG, "schedule network sync failed: " + e);
+            }
+            return;
+        }
+        syncBlocking(app);
+    }
+
+    private static void syncBlocking(Context ctx) {
         bindWifi(ctx);
         boolean wifi = false;
         String ssid = "";

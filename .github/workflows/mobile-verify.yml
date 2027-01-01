@@ -120,6 +120,7 @@ jobs:
           name: mobile-runner-android
           path: |
             artifacts/mobile-runner-android
+            artifacts/campusguard-android.apk
             ${{ runner.temp }}/android-smoke.jsonl
           if-no-files-found: warn
 

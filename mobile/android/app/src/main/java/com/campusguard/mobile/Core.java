@@ -11,13 +11,16 @@ public final class Core {
 
     private static native void nativeInit(String dataDir);
     private static native String nativeCall(String method, String payload);
+    private static volatile boolean initialized = false;
 
     private Core() {}
 
     public static synchronized void init(Context ctx) {
+        if (initialized) return;
         NetworkState.bindWifi(ctx.getApplicationContext());
         SecretVault.init(ctx.getApplicationContext());
         nativeInit(ctx.getFilesDir().getAbsolutePath());
+        initialized = true;
     }
 
     public static synchronized JSONObject call(String method, String payload) throws Exception {
