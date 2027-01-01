@@ -3119,6 +3119,7 @@ public class MainActivity extends Activity {
     private void maybePromptBatteryExemption() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
         if (isIgnoringBatteryOptimizations()) return;
+        if (config().optString("username", "").trim().isEmpty()) return;
         if (prefs().getBoolean(KEY_BATTERY_PROMPTED, false)) return;
         prefs().edit().putBoolean(KEY_BATTERY_PROMPTED, true).apply();
         if (isFinishing()) return;
